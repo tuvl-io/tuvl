@@ -6,7 +6,9 @@ token comes from ``TUVL_CLIENT_TOKEN``, standard input or a saved login, never f
 
 from __future__ import annotations
 
+import json
 import logging
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,6 +20,8 @@ from rich.console import Console
 from rich.markup import escape
 from rich.panel import Panel
 
+from tuvl.contract import presence
+from tuvl_insight import approvals
 from tuvl_insight.cli import cloud, webui
 
 console = Console()
@@ -27,6 +31,52 @@ err = Console(stderr=True)
 def _fail(message: str, code: int = 1) -> typer.Exit:
     err.print(f"[red]{escape(message)}[/red]")
     return typer.Exit(code)
+
+
+#: exit status while a deploy waits for a person's approval
+WAITING = 3
+KEEP_DIR = ".tuvl/deploy"
+
+
+def _gate(
+    project_dir: Path,
+    *,
+    action: str,
+    digest: str,
+    target: str,
+    what: str,
+    keep: Path | None = None,
+    ui_dir: Path | None = None,
+) -> None:
+    """A person at a terminal deploys directly. An agent or a script needs a person's approval of this exact digest."""
+    agent = presence.agent_marker()
+    if not agent and (presence.interactive() or presence.in_ci()):
+        return
+    project = project_dir.resolve()
+    found = approvals.find(project, action, digest, target)
+    if found:
+        approvals.consume(project, found)
+        console.print(f"Approved by {escape(found.get('detail', ''))}; deploying {escape(what)}.")
+        return
+    code = approvals.short(digest)
+    waiting = project / KEEP_DIR / f"{code}.json"
+    waiting.parent.mkdir(parents=True, exist_ok=True)
+    waiting.write_text(json.dumps({"digest": digest, "target": target, "what": what}))
+    lines = [
+        f"[yellow bold]Waiting for a person's approval.[/yellow bold] {escape(what)} goes to {escape(target)}.",
+        f"Digest {code}. A person runs, in their own terminal:",
+        f"  [bold]tuvl approve deploy {code} -d {escape(str(project))}[/bold]",
+    ]
+    if keep is not None:
+        kept = project / KEEP_DIR / f"{code}.tar.gz"
+        if keep.resolve() != kept.resolve():
+            shutil.copyfile(keep, kept)
+        again = f"tuvl deploy -d {project} --archive {kept}" + (f" --ui {ui_dir}" if ui_dir else "")
+        lines.append(f"Then deploy exactly this archive: [bold]{escape(again)}[/bold]")
+    else:
+        lines.append("Then run the same `tuvl deploy` command again.")
+    console.print(Panel("\n".join(lines), title="tuvl deploy", border_style="yellow"))
+    raise typer.Exit(WAITING)
 
 
 def _ship(
@@ -239,6 +289,13 @@ def deploy_cmd(
                 ok = _print_check(api.check_hostname(set_hostname or hostname or "", slug))
                 raise typer.Exit(0 if ok else 1)
             new_name = (set_hostname or "").strip().lower()
+            _gate(
+                project_dir,
+                action="deploy",
+                digest=approvals.digest_bytes(f"rename:{slug}:{new_name}".encode()),
+                target=base,
+                what=f"renaming {slug} to {new_name}",
+            )
             console.print(
                 f"Changing the name of [bold]{escape(slug)}[/bold] to [bold]{escape(new_name)}[/bold]..."
             )
@@ -247,6 +304,15 @@ def deploy_cmd(
             return
         if ui_only:
             slug = project or _project_slug(project_dir)
+            _gate(
+                project_dir,
+                action="deploy",
+                digest=approvals.digest_bytes(b"ui:" + slug.encode() + b":" + ui_pack[0])
+                if ui_pack
+                else "",
+                target=base,
+                what=f"the web UI of {slug}",
+            )
             result = _deploy_ui(api, slug, ui_pack, no_follow=no_follow)
             if result is None:
                 return
@@ -272,6 +338,20 @@ def deploy_cmd(
                 )
             )
             slug = _slug_of(built)
+            digest = approvals.digest_file(built)
+            if ui_pack:
+                digest = approvals.digest_bytes(
+                    (digest + approvals.digest_bytes(ui_pack[0])).encode()
+                )
+            _gate(
+                project_dir,
+                action="deploy",
+                digest=digest,
+                target=base,
+                what=f"{slug or built.name}" + (" with its web UI" if ui_pack else ""),
+                keep=built,
+                ui_dir=ui_pack[3] if ui_pack else None,
+            )
             if (
                 not email
                 and not no_admin
@@ -482,3 +562,43 @@ def _login_or_logout(base: str, *, login: bool, token_stdin: bool) -> typer.Exit
         f"Saved. [bold]{escape(me.get('label', ''))}[/bold] for {escape(me.get('customer', ''))} on {escape(base)}."
     )
     return typer.Exit(0)
+
+
+def approve_cmd(
+    code: str = typer.Argument(..., help="The digest `tuvl deploy` printed while it waited."),
+    project_dir: Path = typer.Option(
+        Path("."), "--project-dir", "-d", help="Path to the tuvl project."
+    ),
+) -> None:
+    """Approve one waiting deploy: exactly what it will send, to that cloud, once, within 30 minutes."""
+    project = project_dir.resolve()
+    retry = f"tuvl approve deploy {code} -d {project}"
+    try:
+        presence.refuse_agent("Approving a deploy", retry)
+        if not presence.interactive():
+            raise presence.PersonRequiredError(
+                f"Approving a deploy needs a person at a terminal. Run: {retry}"
+            )
+    except presence.PersonRequiredError as exc:
+        raise _fail(str(exc)) from None
+    record = project / KEEP_DIR / f"{code}.json"
+    if len(code) != approvals.SHORT or not record.is_file():
+        raise _fail(f"No waiting deploy with digest {code} in {project / KEEP_DIR}.")
+    waiting = json.loads(record.read_text())
+    if not str(waiting.get("digest", "")).startswith(code):
+        raise _fail(f"The record for {code} does not match its digest; run the deploy again.")
+    console.print(
+        Panel(
+            f"{escape(waiting.get('what', ''))}\nto [bold]{escape(waiting.get('target', ''))}[/bold]\ndigest {code}",
+            title="Deploy waiting for approval",
+        )
+    )
+    if not typer.confirm("Approve this deploy?", default=False):
+        raise _fail("Not approved.")
+    from tuvl_insight.cli.commands.spec import _who
+
+    approvals.record(project, "deploy", waiting["digest"], waiting["target"], by=_who(project))
+    record.unlink()
+    console.print(
+        f"[green]Approved.[/green] It can be deployed once, within {approvals.TTL_SECONDS // 60} minutes."
+    )

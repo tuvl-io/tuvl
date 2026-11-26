@@ -205,6 +205,18 @@ Create project.yaml for a project that predates it. Never changes an existing id
 | `--new-id` |  |  | Replace the id (copied project) and clear its registration. |
 
 
+### `tuvl upgrade self`
+
+Install another tuvl version from PyPI on this machine. A person confirms in their terminal.
+
+| Option | Value | Default | What it does |
+|---|---|---|---|
+| `--to` | TEXT |  | The version to install (default: the latest stable). |
+| `--pre` |  |  | Consider pre-releases for the latest version. |
+| `--check` |  |  | Show the plan and change nothing. |
+| `--json` |  |  | Print the plan as JSON (with --check). |
+
+
 ## `tuvl register`
 
 
@@ -366,6 +378,17 @@ Write ui/specs/: how to build the UI on this backend (zero tokens).
 
 
 ## `tuvl approve`
+
+
+### `tuvl approve deploy`
+
+Approve one waiting deploy: exactly what it will send, to that cloud, once, within 30 minutes.
+
+Arguments: `<code>`
+
+| Option | Value | Default | What it does |
+|---|---|---|---|
+| `--project-dir`, `-d` | PATH | `.` | Path to the tuvl project. |
 
 
 ### `tuvl approve spec`

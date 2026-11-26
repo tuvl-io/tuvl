@@ -12,6 +12,19 @@ release below is the current one.
 
 ## [Unreleased]
 
+### Added
+
+- **Person-only approvals for coding agents.** tuvl tells a person from a coding agent (`tuvl.contract.presence`: the
+  `TUVL_AGENT_SESSION` variable tuvl sets for the agents it launches, Claude Code's `CLAUDECODE`, and whether there is a
+  terminal). `tuvl approve spec` refuses inside an agent's shell.
+- **`tuvl deploy` waits for a person when an agent runs it.** A person at a terminal and CI deploy as before. Inside an
+  agent's shell, or with no terminal, the deploy keeps the archive under `.tuvl/deploy/`, prints its digest and exits 3;
+  a person runs `tuvl approve deploy DIGEST` (one use, 30 minutes, recorded in the audit ledger as `action.approved` /
+  `action.consumed`) and the deploy of exactly that archive then goes through.
+- **`tuvl upgrade self`** moves this machine's tuvl to another PyPI version (`--to`, `--pre`; `--check` changes
+  nothing). It detects uv tool, pipx or a venv, shows the command and how to undo it, and a person confirms by typing
+  the version. It works on a bare install, without the toolchain.
+
 ### Fixed
 
 - **README links work on PyPI.** The README linked to the changelog, the docs, `LICENSE` and other files with relative paths, so on the PyPI page they resolved to

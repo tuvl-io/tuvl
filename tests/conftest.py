@@ -32,6 +32,16 @@ import pytest
 
 from tuvl.core.auth.schemas import TokenUser
 
+
+@pytest.fixture(autouse=True)
+def _not_inside_an_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The suite may run inside a coding agent's shell; person-only commands must behave as for a person."""
+    from tuvl.contract import presence
+
+    for var in presence.AGENT_MARKERS:
+        monkeypatch.delenv(var, raising=False)
+
+
 # ── In-memory session mock ────────────────────────────────────────────────────
 
 
