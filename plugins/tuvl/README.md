@@ -5,8 +5,9 @@ Antigravity to do tuvl work end to end: check the machine, install or upgrade [t
 start a project, write the spec, build through the task loop, test, review, ship and deploy. Every outward step waits
 for your go.
 
-> This repository is published from [tuvl-io/tuvl](https://github.com/tuvl-io/tuvl) (`plugins/tuvl/`) with each tuvl
-> release. Send issues and pull requests there.
+> This repository is a copy of `plugins/tuvl/` in [tuvl-io/tuvl](https://github.com/tuvl-io/tuvl), synced on every
+> merge to tuvl's `main` and tagged with each stable tuvl release. Send issues and pull requests there; changes made
+> only here are overwritten.
 
 ## Install
 

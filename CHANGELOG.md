@@ -34,7 +34,7 @@ release below is the current one.
   `parallel`, deep for `loop` and `decide`, one tier up after two failed attempts. `--model` still wins; each attempt
   records its model in the audit ledger.
 - **The tuvl agent as a plugin for every coding agent**, published to
-  [tuvl-io/tuvl-agents](https://github.com/tuvl-io/tuvl-agents) from `plugins/tuvl` with each stable release: Claude
+  [tuvl-io/tuvl-agents](https://github.com/tuvl-io/tuvl-agents) from `plugins/tuvl` on every merge to `main` and tagged with each stable release: Claude
   Code (`/plugin marketplace add tuvl-io/tuvl-agents`), Codex, GitHub Copilot CLI, Cursor, Gemini CLI and Antigravity.
   Every agent gets the `tuvl-agent` and `tuvl-install` skills; Claude Code also gets the `tuvl` agent with haiku,
   sonnet and opus helpers, a capability banner, and a guard hook that lets read-only checks through, asks before

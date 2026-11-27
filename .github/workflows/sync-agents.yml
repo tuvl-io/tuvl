@@ -1,0 +1,60 @@
+name: Sync tuvl-agents
+
+# plugins/tuvl is the source of the public repository tuvl-io/tuvl-agents. Every merge to main that touches it is copied
+# there. Release tags are added by publish.yml once tuvl is on PyPI.
+# Needs the secret TUVL_AGENTS_DEPLOY_KEY: the private half of a deploy key with write access on tuvl-io/tuvl-agents.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "plugins/tuvl/**"
+      - "LICENSE"
+      - "scripts/publish_agents.sh"
+      - ".github/workflows/sync-agents.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-tuvl-agents
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Copy plugins/tuvl to tuvl-io/tuvl-agents
+    if: github.repository == 'tuvl-io/tuvl'
+    runs-on: ubuntu-latest
+    steps:
+      # a missing key fails the run: a skipped sync would leave the two repositories apart without anyone noticing
+      - name: The deploy key must be set
+        env:
+          HAS_KEY: ${{ secrets.TUVL_AGENTS_DEPLOY_KEY != '' }}
+        run: |
+          if [[ "$HAS_KEY" != "true" ]]; then
+            echo "::error::TUVL_AGENTS_DEPLOY_KEY is not set; tuvl-agents was not updated"
+            exit 1
+          fi
+
+      # always the tip of main, so a re-run of an old run cannot publish old files
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: main
+          path: tuvl
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: tuvl-io/tuvl-agents
+          ref: main
+          path: agents
+          ssh-key: ${{ secrets.TUVL_AGENTS_DEPLOY_KEY }}
+
+      - name: Copy, commit and push
+        env:
+          GIT_AUTHOR_NAME: "github-actions[bot]"
+          GIT_AUTHOR_EMAIL: "41898282+github-actions[bot]@users.noreply.github.com"
+          GIT_COMMITTER_NAME: "github-actions[bot]"
+          GIT_COMMITTER_EMAIL: "41898282+github-actions[bot]@users.noreply.github.com"
+        run: tuvl/scripts/publish_agents.sh "$PWD/agents"

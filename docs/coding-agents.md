@@ -68,7 +68,7 @@ args = ["serve", "mcp"]
 ## The tuvl agent plugin
 
 For the work before a project exists (installing tuvl, choosing a version), install the tuvl agent as a plugin. It is
-published at [tuvl-io/tuvl-agents](https://github.com/tuvl-io/tuvl-agents) with each stable release.
+published at [tuvl-io/tuvl-agents](https://github.com/tuvl-io/tuvl-agents) and tagged there with each stable tuvl release.
 
 | Coding agent | Install |
 |---|---|
@@ -84,6 +84,8 @@ and three helpers on fixed models (haiku for look-ups, sonnet for building, opus
 capability banner, and a guard that lets read-only checks through, asks before installs, deploys, pushes and
 publishing, and blocks destructive commands.
 
-The source is `plugins/tuvl/` in this repository. The release workflow copies it to tuvl-agents
-(`scripts/publish_agents.sh`) after tuvl reaches PyPI, so the plugin always matches a released tuvl. Its two skills
-are copies of the shipped ones and its versions follow `make bump`; `tests/test_agent_plugin.py` checks both.
+The source is `plugins/tuvl/` in this repository, and tuvl-agents is a one-way copy of it. Every merge to `main`
+that touches the plugin is synced (`.github/workflows/sync-agents.yml`, `scripts/publish_agents.sh`); after a stable
+release reaches PyPI, the release workflow tags tuvl-agents with the plugin as released. To get the plugin that
+matches one release, install that tag. The plugin's two skills are copies of the shipped ones and its versions follow
+`make bump`; `tests/test_agent_plugin.py` checks both.
