@@ -11,7 +11,10 @@ DENY = [
     (r"\bsudo\b.*\bpip3?\b", "installing Python packages with sudo"),
     (r"--break-system-packages", "installing into the system Python"),
     (r"\bdocker\s+(system|image|volume|builder|container)\s+prune\b", "pruning Docker data"),
-    (r"\bgit\s+push\b.*(--force\b|-f\b|--force-with-lease\b).*\b(main|develop)\b", "force-pushing main or develop"),
+    (
+        r"\bgit\s+push\b.*(--force\b|-f\b|--force-with-lease\b).*\b(main|develop)\b",
+        "force-pushing main or develop",
+    ),
     (r"\brm\s+-[a-z]*r[a-z]*f?\s+(/|~|\$HOME)(\s|$)", "deleting a home or root folder"),
 ]
 
@@ -24,12 +27,15 @@ ASK = [
     (r"\btuvl\s+approve\b", "records an approval: the person's decision"),
     (r"\btuvl\s+(deploy|register)\b", "publishes the project"),
     (r"\btuvl\s+upgrade\s+self\b(?!.*--check)", "changes the installed tuvl"),
-    (r"\bgh\s+api\b.*pending_deployments", "approves a protected deployment (e.g. the PyPI publish)"),
+    (
+        r"\bgh\s+api\b.*pending_deployments",
+        "approves a protected deployment (e.g. the PyPI publish)",
+    ),
     (r"\bgit\s+push\b.*(--tags\b|\bv\d+\.\d+)", "pushes a version tag (a tag publishes to PyPI)"),
     (r"\bgit\s+push\b", "pushes to a shared repository"),
     (r"\bgh\s+(pr\s+merge|release)\b", "merges or releases on GitHub"),
     (r"\b(uv\s+publish|twine\s+upload|npm\s+publish)\b", "publishes a package"),
-    (r"\b(ssh|scp|rsync)\b.*130\.210\.32\.1", "touches the shared host"),
+    (r"^\s*(ssh|scp)\b|\brsync\b.*\S+:", "reaches another machine"),
 ]
 
 

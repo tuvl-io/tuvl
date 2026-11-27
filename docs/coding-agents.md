@@ -65,18 +65,25 @@ args = ["serve", "mcp"]
 
 `tuvl ship` keeps all of these files, and the agents' folders, out of the production image.
 
-## The Claude Code plugin
+## The tuvl agent plugin
 
-For Claude Code there is also a plugin with the tuvl agent itself: a main agent and three helpers on fixed models
-(haiku for look-ups, sonnet for building, opus for specs, reviews and plans), a capability banner, and a guard that
-lets read-only checks through, asks before installs, deploys, pushes and publishing, and blocks destructive commands.
-It works before tuvl is installed, so it can install tuvl.
+For the work before a project exists (installing tuvl, choosing a version), install the tuvl agent as a plugin. It is
+published at [tuvl-io/tuvl-agents](https://github.com/tuvl-io/tuvl-agents) with each stable release.
 
-```
-/plugin marketplace add tuvl-io/tuvl
-/plugin install tuvl@tuvl
-claude --agent tuvl
-```
+| Coding agent | Install |
+|---|---|
+| Claude Code | `/plugin marketplace add tuvl-io/tuvl-agents`, then `/plugin install tuvl@tuvl`, then `claude --agent tuvl` |
+| OpenAI Codex | `codex plugin marketplace add tuvl-io/tuvl-agents`, then install **tuvl** from `/plugins` |
+| GitHub Copilot CLI | `copilot plugin install tuvl-io/tuvl-agents` |
+| Cursor | import `https://github.com/tuvl-io/tuvl-agents` as a team marketplace |
+| Gemini CLI | `gemini extensions install https://github.com/tuvl-io/tuvl-agents` |
+| Antigravity | `agy plugin install https://github.com/tuvl-io/tuvl-agents` |
 
-The plugin lives in this repository under `plugins/claude-code/` and is released with tuvl. Its two skills are copies
-of the shipped `tuvl-agent` and `tuvl-install`; a test keeps them identical.
+Every agent gets the `tuvl-agent` and `tuvl-install` skills. Claude Code also gets the tuvl agent itself: a main agent
+and three helpers on fixed models (haiku for look-ups, sonnet for building, opus for specs, reviews and plans), a
+capability banner, and a guard that lets read-only checks through, asks before installs, deploys, pushes and
+publishing, and blocks destructive commands.
+
+The source is `plugins/tuvl/` in this repository. The release workflow copies it to tuvl-agents
+(`scripts/publish_agents.sh`) after tuvl reaches PyPI, so the plugin always matches a released tuvl. Its two skills
+are copies of the shipped ones and its versions follow `make bump`; `tests/test_agent_plugin.py` checks both.

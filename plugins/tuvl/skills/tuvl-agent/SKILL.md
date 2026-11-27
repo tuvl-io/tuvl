@@ -35,6 +35,7 @@ Go?
 
 ## What tuvl enforces for every agent
 
+From tuvl 2.2 (check with `tuvl --version`); on an older tuvl, stop at these steps yourself with the stop format.
 These refuse to run from an agent's shell and print the line for the person to run in their own terminal:
 `tuvl approve spec`, `tuvl approve deploy`, `tuvl upgrade self` (except `--check`). `tuvl deploy` waits for
 `tuvl approve deploy <digest>`, then deploys exactly the archive it kept. Relay those lines; never try to work round them.

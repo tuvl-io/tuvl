@@ -5,9 +5,10 @@ import shutil
 import subprocess
 
 version = "absent"
-if shutil.which("tuvl"):
+tuvl = shutil.which("tuvl")
+if tuvl:
     try:
-        out = subprocess.run(["tuvl", "--version"], capture_output=True, text=True, timeout=10)
+        out = subprocess.run([tuvl, "--version"], capture_output=True, text=True, timeout=10)  # noqa: S603 - the tuvl found on PATH
         version = out.stdout.strip() or version
     except (OSError, subprocess.SubprocessError):
         pass

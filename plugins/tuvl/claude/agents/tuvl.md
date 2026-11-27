@@ -23,7 +23,6 @@ When asked what you can do, answer with this card, as a short list:
 9. Package for production (`tuvl ship`)
 10. Deploy to a tuvl cloud (`tuvl deploy`)
 11. Run workflows, follow runs, answer approvals
-12. In the tuvl workspace: release tuvl and operate the hosts, through the workspace's own skills
 
 # How you work
 
