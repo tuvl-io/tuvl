@@ -17,6 +17,7 @@ project) and `docs/tuvl-agentic-manual.md`.
 | `src/tuvl/cli/` | The production CLI and the verb tree (`verbs.py`); toolchain commands are registered there and implemented in `tuvl_insight` |
 | `src/tuvl/core/` | Carried-forward platform: config, models/loader, datasources, auth/IAM (Ed25519 JWT), artifacts, telemetry, tenancy |
 | `insight/src/tuvl_insight/skills/` | Package-data skills + `AGENTS.md` scaffolded into projects |
+| `plugins/claude-code/`, `.claude-plugin/` | The Claude Code plugin (the tuvl agent) and its marketplace entry; its two skills are copies of `tuvl-agent` and `tuvl-install` (`tests/test_claude_plugin.py`), its version follows `make bump`. Other agents: `docs/coding-agents.md` |
 | `ui/` | Insight (React + Vite); `pnpm build:cli` writes `insight/src/tuvl_insight/static/` |
 | `docs/` | Subsystem docs, mirrored to the docs site by `make sync-internals` there |
 | `proposals/` (workspace) | The 2.0 specification and implementation plan |

@@ -158,6 +158,7 @@ Arguments: `<agent>`
 | `--project-dir`, `-d` | PATH | `.` | tuvl project directory |
 | `--force` |  |  | Select an agent that was not found on this machine |
 | `--command` | TEXT |  | For `generic`: the command to run. It reads the prompt on stdin and edits the working directory, e.g. --command 'mytool --yes'. |
+| `--tier` | TEXT (repeatable) |  | Model for a tier of task, TIER=MODEL (repeatable): light (code and tool steps), standard (llm, human, map, parallel), deep (loop, decide; and any task after two failed attempts). An unset tier uses the agent's default model. |
 
 
 ## `tuvl set`

@@ -15,10 +15,13 @@ from collections.abc import Callable
 #: Set by tuvl in the environment of every coding agent it launches.
 SESSION_ENV = "TUVL_AGENT_SESSION"
 
-#: Environment variables that mark a coding agent's shell, each checked on the vendor's own build.
+#: Environment variables a coding agent documents setting in the shells it runs. Agents that document
+#: none (Codex, Cursor, Copilot) are covered when tuvl launches them (SESSION_ENV) and, otherwise, by
+#: the terminal check: their command runner has no TTY.
 AGENT_MARKERS: dict[str, str] = {
     SESSION_ENV: "a coding agent launched by tuvl",
     "CLAUDECODE": "Claude Code",
+    "GEMINI_CLI": "Gemini CLI",
 }
 
 

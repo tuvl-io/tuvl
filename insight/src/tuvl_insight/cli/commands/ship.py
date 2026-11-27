@@ -116,6 +116,7 @@ _DEV_NAMES = frozenset(
     {
         "AGENTS.md",
         "CLAUDE.md",
+        "GEMINI.md",
         ".mcp.json",
         "compose.yaml",
         "compose.yml",
@@ -128,6 +129,10 @@ _DEV_DIRS = (
     "tests/",
     ".agents/",
     ".claude/",
+    ".gemini/",
+    ".cursor/",
+    ".codex/",
+    ".github/skills/",
     ".git/",
     ".tuvl/audit/",
     ".tuvl/trace/",

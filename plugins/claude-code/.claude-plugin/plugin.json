@@ -1,0 +1,8 @@
+{
+  "name": "tuvl",
+  "version": "2.1.0",
+  "description": "The tuvl agent for Claude Code: install, build, test, ship and deploy tuvl projects, with approval gates.",
+  "homepage": "https://tuvl.org",
+  "repository": "https://github.com/tuvl-io/tuvl",
+  "license": "Apache-2.0"
+}

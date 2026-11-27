@@ -14,6 +14,8 @@ from tuvl.contract.schema import Effect
 from tuvl_insight import skills
 
 EXPECTED = {
+    "tuvl-agent",
+    "tuvl-install",
     "tuvl-spec",
     "tuvl-plan",
     "tuvl-task-loop",
@@ -77,6 +79,7 @@ def test_install_update_and_legacy_removal(tmp_path: Path) -> None:
     assert (tmp_path / ".agents/skills/my-own-skill").exists()  # not ours: untouched
     assert (tmp_path / ".claude/skills/tuvl-task-loop/SKILL.md").is_file()
     assert (tmp_path / "CLAUDE.md").read_text() == "@AGENTS.md\n\nProject notes.\n"
+    assert (tmp_path / "GEMINI.md").read_text() == "@AGENTS.md\n"
     assert skills.plan(tmp_path) == []  # idempotent
     (tmp_path / "AGENTS.md").write_text("old rules\n")
     assert [(str(c.path), c.action) for c in skills.plan(tmp_path)] == [("AGENTS.md", "update")]

@@ -99,9 +99,25 @@ def use_cmd(
             "working directory, e.g. --command 'mytool --yes'.",
         ),
     ] = None,
+    tier: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--tier",
+            help="Model for a tier of task, TIER=MODEL (repeatable): light (code and tool steps), "
+            "standard (llm, human, map, parallel), deep (loop, decide; and any task after two failed "
+            "attempts). An unset tier uses the agent's default model.",
+        ),
+    ] = None,
 ) -> None:
     """Choose the coding agent tuvl may run for you, or `none`. Stored in `.tuvl/agent.yaml`."""
+    from tuvl_insight.coding_agents import tiers
+
     project = project_dir.resolve()
+    try:
+        new_tiers = tiers.parse(tier or [])
+    except ValueError as exc:
+        console.print(f"[red]--tier {escape(str(exc))}[/red]")
+        raise typer.Exit(2) from None
     choice = agent.strip().lower()
     argv: tuple[str, ...] = ()
     if choice == "generic":
@@ -142,13 +158,17 @@ def use_cmd(
                 "(its headless mode cannot limit writes to one folder). Choose a writer for those."
             )
     current = read_settings(project) or Settings()
-    write_settings(project, Settings(current.initials, choice, current.consent, argv))
+    kept = current.tier_map() if current.agent == choice else {}
+    merged = tuple({**kept, **new_tiers}.items())
+    write_settings(project, Settings(current.initials, choice, current.consent, argv, merged))
     from tuvl_insight import audit
 
     audit.emit(
         project, "agent.selected", command="use agent", detail=choice, refs={"agent": choice}
     )
     console.print(f"Coding agent: [bold]{choice}[/bold]")
+    if merged:
+        console.print("Models: " + ", ".join(f"{k}={escape(v)}" for k, v in merged))
 
 
 @agent_app.command("test")

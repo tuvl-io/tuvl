@@ -24,6 +24,18 @@ release below is the current one.
 - **`tuvl upgrade self`** moves this machine's tuvl to another PyPI version (`--to`, `--pre`; `--check` changes
   nothing). It detects uv tool, pipx or a venv, shows the command and how to undo it, and a person confirms by typing
   the version. It works on a bare install, without the toolchain.
+- **The tuvl agent, for every coding agent.** Two new shipped skills: `tuvl-agent` (which route a request takes, which
+  skills to read, when it is done, what waits for a person) and `tuvl-install`; `AGENTS.md` gains the capability list
+  and the stop rules. `tuvl init` / `tuvl update skills` also write a `GEMINI.md` that imports `AGENTS.md`, and the gates
+  recognise Gemini CLI (`GEMINI_CLI`). `tuvl ship` keeps `.gemini/`, `.cursor/`, `.codex/`, `.github/skills/` and
+  `GEMINI.md` out of images. See `docs/coding-agents.md`.
+- **Model tiers per task.** `tuvl use agent <agent> --tier light=… --tier standard=… --tier deep=…` sets the model
+  `tuvl generate code --spec` uses per task: light for `code` and `tool` steps, standard for `llm`, `human`, `map` and
+  `parallel`, deep for `loop` and `decide`, one tier up after two failed attempts. `--model` still wins; each attempt
+  records its model in the audit ledger.
+- **A Claude Code plugin** (`plugins/claude-code`, marketplace in this repository: `/plugin marketplace add tuvl-io/tuvl`):
+  the `tuvl` agent with haiku, sonnet and opus helpers, a capability banner, and a guard hook that lets read-only checks
+  through, asks before installs, deploys, pushes and publishing, and blocks destructive commands.
 
 ### Fixed
 

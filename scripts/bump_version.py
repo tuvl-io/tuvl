@@ -48,6 +48,11 @@ SITES: tuple[Site, ...] = (
         re.compile(r'"tuvl==([0-9][^"]*)"'),
     ),
     Site(
+        "Claude Code plugin version",
+        "plugins/claude-code/.claude-plugin/plugin.json",
+        re.compile(r'"version": "([^"]+)"'),
+    ),
+    Site(
         "tuvl init fallback pin",
         "insight/src/tuvl_insight/cli/commands/init.py",
         re.compile(r'"tuvl\[standard\]>=([0-9][^"]*)"'),

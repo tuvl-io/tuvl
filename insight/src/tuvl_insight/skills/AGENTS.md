@@ -35,9 +35,21 @@ write your own notes only below the notes marker. A browser app on another origi
    && tuvl run tests --strict && tuvl verify spec --strict && tuvl list tasks --strict && tuvl review code --strict` (the CI gate).
 7. PII fields are `secure: true` and never reach a model (V020). Secrets live in `.env`, never in YAML.
 
+## What you can do, and what waits for a person
+Asked what you can do, answer: install or upgrade tuvl, create a project, write and check specs, plan and build
+through the task loop, test and harden, review, build the UI, move the project to the latest tuvl, ship, deploy, run
+workflows and answer their approvals. Route every request through skill `tuvl-agent` first and read only the skills it names.
+
+Installing or upgrading software, deploying, publishing, tagging, merging and touching shared servers each wait for
+the person: show what you found, the exact command, what it changes and how to undo it, then stop. tuvl enforces the
+same from your shell: `tuvl approve …` and `tuvl upgrade self` refuse to run there, and `tuvl deploy` waits for
+`tuvl approve deploy <digest>`. Print the line for the person to run in their own terminal.
+
 ## Skills (`.agents/skills/`)
 | Skill | Use it when |
 |---|---|
+| `tuvl-agent` | **always first** — which route a request takes, which skills to read, when it is done, what waits for the person |
+| `tuvl-install` | checking the machine, installing or upgrading tuvl |
 | `tuvl-spec` | writing or changing `specs/<name>.md` |
 | `tuvl-plan` | writing and maintaining the task list from a checked spec |
 | `tuvl-task-loop` | **always** — the core loop for implementing tasks |

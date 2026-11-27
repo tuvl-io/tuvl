@@ -8,6 +8,7 @@ def test_agent_marker() -> None:
     assert presence.agent_marker({"CLAUDECODE": "1"}) == "Claude Code"
     assert presence.agent_marker({"TUVL_AGENT_SESSION": "abc"}) == "a coding agent launched by tuvl"
     assert presence.agent_marker({"CLAUDECODE": "0"}) is None
+    assert presence.agent_marker({"GEMINI_CLI": "1"}) == "Gemini CLI"
 
 
 def test_in_ci() -> None:

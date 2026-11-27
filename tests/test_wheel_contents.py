@@ -67,6 +67,7 @@ def test_the_engine_wheel_keeps_only_the_production_commands(wheels: dict[str, l
         "keys",
         "memory",
         "retention",
+        "selfupgrade",  # `tuvl upgrade self` must work on a bare install
         "storage",
     }
 
