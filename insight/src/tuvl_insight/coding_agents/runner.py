@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from tuvl.contract import presence
+
 
 class AgentError(RuntimeError):
     pass
@@ -349,6 +351,12 @@ def binary_for(agent_id: str, command: tuple[str, ...] = ()) -> str:
     raise AgentError(f"{agent_id} was not found on PATH")
 
 
+def _session_id() -> str:
+    import uuid
+
+    return uuid.uuid4().hex[:12]
+
+
 def run_agent(
     adapter: Adapter,
     binary: str,
@@ -381,7 +389,7 @@ def run_agent(
             text=True,
             cwd=workdir,
             timeout=limits.timeout,
-            env={**os.environ, **(env or {})},
+            env={**os.environ, presence.SESSION_ENV: _session_id(), **(env or {})},
             check=False,
             **stdio,
         )

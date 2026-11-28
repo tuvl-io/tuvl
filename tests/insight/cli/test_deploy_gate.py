@@ -1,0 +1,100 @@
+import json
+from pathlib import Path
+
+import pytest
+import typer
+from typer.testing import CliRunner
+
+from tuvl.contract import presence
+
+pytestmark = pytest.mark.requires_insight
+
+approvals = pytest.importorskip("tuvl_insight.approvals")
+deploy = pytest.importorskip("tuvl_insight.cli.commands.deploy")
+
+TARGET = "https://cloud.example"
+
+
+def _archive(tmp_path: Path) -> Path:
+    path = tmp_path / "app.tar.gz"
+    path.write_bytes(b"archive bytes")
+    return path
+
+
+def _gate(project: Path, archive: Path) -> None:
+    deploy._gate(
+        project,
+        action="deploy",
+        digest=approvals.digest_file(archive),
+        target=TARGET,
+        what="app",
+        keep=archive,
+    )
+
+
+def test_person_at_terminal_deploys_directly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(presence, "interactive", lambda: True)
+    _gate(tmp_path, _archive(tmp_path))
+    assert not (tmp_path / deploy.KEEP_DIR).exists()
+
+
+def test_ci_deploys_directly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(presence, "interactive", lambda: False)
+    monkeypatch.setenv("CI", "true")
+    _gate(tmp_path, _archive(tmp_path))
+
+
+def test_agent_waits_then_deploys_once_after_approval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive = _archive(tmp_path)
+    code = approvals.short(approvals.digest_file(archive))
+    monkeypatch.setenv("CLAUDECODE", "1")
+    monkeypatch.setenv("CI", "true")  # an agent never counts as CI
+    with pytest.raises(typer.Exit) as stop:
+        _gate(tmp_path, archive)
+    assert stop.value.exit_code == deploy.WAITING
+    kept = tmp_path / deploy.KEEP_DIR / f"{code}.tar.gz"
+    assert kept.read_bytes() == archive.read_bytes()
+    waiting = json.loads((tmp_path / deploy.KEEP_DIR / f"{code}.json").read_text())
+    assert waiting["target"] == TARGET
+
+    app = typer.Typer()
+    app.command()(deploy.approve_cmd)
+    refused = CliRunner().invoke(app, [code, "-d", str(tmp_path)])
+    assert refused.exit_code == 1 and "own terminal" in refused.output
+
+    monkeypatch.delenv("CLAUDECODE")
+    monkeypatch.setattr(presence, "interactive", lambda: True)
+    monkeypatch.setattr("tuvl_insight.cli.commands.spec._who", lambda _p: "Pat <pat@example.com>")
+    approved = CliRunner().invoke(app, [code, "-d", str(tmp_path)], input="y\n")
+    assert approved.exit_code == 0, approved.output
+
+    monkeypatch.setenv("CLAUDECODE", "1")
+    _gate(tmp_path, kept)  # approved: passes, and uses the approval up
+    with pytest.raises(typer.Exit):
+        _gate(tmp_path, kept)
+
+
+def test_approval_matches_only_its_digest_target_and_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    approvals.record(tmp_path, "deploy", "a" * 64, TARGET, by="Pat")
+    assert approvals.find(tmp_path, "deploy", "b" * 64, TARGET) is None
+    assert approvals.find(tmp_path, "deploy", "a" * 64, "https://other") is None
+    assert approvals.find(tmp_path, "deploy", "a" * 64, TARGET) is not None
+    monkeypatch.setattr(approvals.time, "time", lambda: 10**12)
+    assert approvals.find(tmp_path, "deploy", "a" * 64, TARGET) is None
+
+
+def test_approve_spec_refuses_an_agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tuvl_insight.cli.commands import spec
+
+    monkeypatch.setenv("TUVL_AGENT_SESSION", "abc")
+    app = typer.Typer()
+    app.command()(spec.approve_cmd)
+    result = CliRunner().invoke(app, ["S1", "-d", str(tmp_path)])
+    assert result.exit_code == 1
+    assert "own terminal" in result.output

@@ -11,6 +11,7 @@ it. tuvl opens the pull requests and never merges them.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import importlib.resources
 import re
 import shutil
@@ -24,7 +25,7 @@ import yaml
 from tuvl_insight import audit, gitflow
 from tuvl_insight.audit import live, trace
 from tuvl_insight.codegen import scaffold
-from tuvl_insight.coding_agents import runner
+from tuvl_insight.coding_agents import read_settings, runner, tiers
 from tuvl_insight.spec import ids, lifecycle
 from tuvl_insight.spec.derive import _sequence
 
@@ -564,6 +565,8 @@ def _one_task(
     )
     feedback: list[str] | None = None
     history: list[dict[str, Any]] = []
+    settings = read_settings(project)
+    tier_map = settings.tier_map() if settings else {}
 
     def failed_attempt(number: int, gate: str, problems: list[str], output: str = "") -> None:
         history.append(
@@ -601,7 +604,11 @@ def _one_task(
                 feedback=feedback,
             )
             prompt_sha = trace.store(project, prompt)
-            result = run(adapter, binary, prompt, workdir=wt, limits=limits)
+            attempt_limits = dataclasses.replace(
+                limits,
+                model=tiers.model_for(step.engine if step else "", number, tier_map, limits.model),
+            )
+            result = run(adapter, binary, prompt, workdir=wt, limits=attempt_limits)
             outcome.cost_usd += result.cost_usd or 0.0
             audit.emit(
                 project,
@@ -615,6 +622,7 @@ def _one_task(
                     "output_sha256": trace.store(project, result.stdout or result.error),
                     "cost_usd": result.cost_usd,
                     "agent": agent_label,
+                    "model": attempt_limits.model,
                 },
             )
             if not result.ok:

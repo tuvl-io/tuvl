@@ -1,0 +1,17 @@
+{
+  "name": "tuvl",
+  "owner": {
+    "name": "tuvl",
+    "url": "https://tuvl.org"
+  },
+  "metadata": {
+    "description": "The tuvl agent and its skills for Claude Code."
+  },
+  "plugins": [
+    {
+      "name": "tuvl",
+      "source": "./",
+      "description": "The tuvl agent: install tuvl, then spec, build, test, ship and deploy tuvl projects, with approval gates."
+    }
+  ]
+}

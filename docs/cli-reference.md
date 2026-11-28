@@ -158,6 +158,7 @@ Arguments: `<agent>`
 | `--project-dir`, `-d` | PATH | `.` | tuvl project directory |
 | `--force` |  |  | Select an agent that was not found on this machine |
 | `--command` | TEXT |  | For `generic`: the command to run. It reads the prompt on stdin and edits the working directory, e.g. --command 'mytool --yes'. |
+| `--tier` | TEXT (repeatable) |  | Model for a tier of task, TIER=MODEL (repeatable): light (code and tool steps), standard (llm, human, map, parallel), deep (loop, decide; and any task after two failed attempts). An unset tier uses the agent's default model. |
 
 
 ## `tuvl set`
@@ -203,6 +204,18 @@ Create project.yaml for a project that predates it. Never changes an existing id
 | `--project-dir`, `-d` | DIRECTORY | `.` | Project directory. |
 | `--name` | TEXT |  | Defaults to the directory name. |
 | `--new-id` |  |  | Replace the id (copied project) and clear its registration. |
+
+
+### `tuvl upgrade self`
+
+Install another tuvl version from PyPI on this machine. A person confirms in their terminal.
+
+| Option | Value | Default | What it does |
+|---|---|---|---|
+| `--to` | TEXT |  | The version to install (default: the latest stable). |
+| `--pre` |  |  | Consider pre-releases for the latest version. |
+| `--check` |  |  | Show the plan and change nothing. |
+| `--json` |  |  | Print the plan as JSON (with --check). |
 
 
 ## `tuvl register`
@@ -366,6 +379,17 @@ Write ui/specs/: how to build the UI on this backend (zero tokens).
 
 
 ## `tuvl approve`
+
+
+### `tuvl approve deploy`
+
+Approve one waiting deploy: exactly what it will send, to that cloud, once, within 30 minutes.
+
+Arguments: `<code>`
+
+| Option | Value | Default | What it does |
+|---|---|---|---|
+| `--project-dir`, `-d` | PATH | `.` | Path to the tuvl project. |
 
 
 ### `tuvl approve spec`

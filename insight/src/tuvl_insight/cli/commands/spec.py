@@ -840,10 +840,16 @@ def approve_cmd(
     ] = False,
 ) -> None:
     """Approve a spec: record who, when and a hash of the body. Any later edit makes it a draft again."""
+    from tuvl.contract import presence
     from tuvl_insight.spec import lifecycle
     from tuvl_insight.spec.check import check_project
 
     project = project_dir.resolve()
+    try:
+        presence.refuse_agent("Approving a spec", f"tuvl approve spec {spec} -d {project}")
+    except presence.PersonRequiredError as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(1) from None
     file = _resolve(project, spec)
     text = file.read_text()
     try:

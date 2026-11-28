@@ -253,8 +253,8 @@ tuvl lint spec && tuvl lint project --strict && tuvl generate code --check && tu
   `spec_check`, `spec_verify`, `spec_status`, `spec_diff`, `get_contract`, `list_agents`,
   `explain_error`, `get_run`, `get_run_events`, `codegen`, `test`; with `--allow-write` also
   `codegen_write`, `run_workflow`, `pin_fixture`. It refuses `TUVL_ENV=production`.
-- `.agents/skills/` (refreshed by `tuvl update skills [--diff]`, mirrored to `.claude/skills/`):
-  `tuvl-spec`, `tuvl-plan`, `tuvl-task-loop`, `agent-code`, `agent-tool`, `agent-llm`, `agent-loop`,
+- `.agents/skills/` (refreshed by `tuvl update skills [--diff]`, mirrored to `.claude/skills/`; `CLAUDE.md` and
+  `GEMINI.md` import `AGENTS.md`, see [coding agents](coding-agents.md)): `tuvl-agent`, `tuvl-install`, `tuvl-spec`, `tuvl-plan`, `tuvl-task-loop`, `agent-code`, `agent-tool`, `agent-llm`, `agent-loop`,
   `agent-decide`, `agent-human`, `agent-map`, `agent-parallel`, `tuvl-data`, `tuvl-test`, `tuvl-harden`, `tuvl-ship`, plus a root
   `AGENTS.md` with the non-negotiable rules.
 - Every read command has `--json` with a documented schema (`/dev/schema/cli` in dev mode).

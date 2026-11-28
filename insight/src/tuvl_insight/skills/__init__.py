@@ -1,9 +1,10 @@
 """Coding-agent skills (spec §20.3), shipped with tuvl and installed into a
 project by ``tuvl init`` and ``tuvl update skills``.
 
-A project gets ``AGENTS.md``, ``.agents/skills/<name>/SKILL.md`` and, for
-Claude Code, a ``.claude/skills/`` mirror plus a ``CLAUDE.md`` that imports
-``AGENTS.md``. Updating overwrites the managed files with this tuvl version's
+A project gets ``AGENTS.md`` and ``.agents/skills/<name>/SKILL.md``, which
+Codex, Cursor, GitHub Copilot, Gemini CLI and Antigravity read as they are; for
+Claude Code a ``.claude/skills/`` mirror; and a ``CLAUDE.md`` and a ``GEMINI.md``
+that import ``AGENTS.md``, for the two agents whose own file is not ``AGENTS.md``. Updating overwrites the managed files with this tuvl version's
 copies and removes the nine 1.x skills; other skills in ``.agents/skills/``
 are left alone.
 """
@@ -33,6 +34,8 @@ LEGACY = frozenset(
 )
 SKILL_DIRS = (Path(".agents/skills"), Path(".claude/skills"))
 CLAUDE_IMPORT = "@AGENTS.md"
+#: Each agent's own instructions file, made to import AGENTS.md (the developer's own lines are kept below).
+IMPORTERS = (Path("CLAUDE.md"), Path("GEMINI.md"))
 
 
 @dataclass
@@ -84,17 +87,14 @@ def plan(project: Path) -> list[Change]:
             changes.append(
                 Change(path, "update" if target.exists() else "create", _diff(path, current, text))
             )
-    claude = project / "CLAUDE.md"
-    current = claude.read_text() if claude.is_file() else ""
-    if CLAUDE_IMPORT not in current:
-        new = f"{CLAUDE_IMPORT}\n" + (f"\n{current}" if current else "")
-        changes.append(
-            Change(
-                Path("CLAUDE.md"),
-                "update" if current else "create",
-                _diff(Path("CLAUDE.md"), current, new),
+    for importer in IMPORTERS:
+        file = project / importer
+        current = file.read_text() if file.is_file() else ""
+        if CLAUDE_IMPORT not in current:
+            new = f"{CLAUDE_IMPORT}\n" + (f"\n{current}" if current else "")
+            changes.append(
+                Change(importer, "update" if current else "create", _diff(importer, current, new))
             )
-        )
     for base in SKILL_DIRS:
         for name in sorted(LEGACY):
             if (project / base / name).is_dir():
@@ -108,7 +108,7 @@ def apply(project: Path, changes: list[Change]) -> None:
         target = project / change.path
         if change.action == "delete":
             shutil.rmtree(target, ignore_errors=True)
-        elif change.path == Path("CLAUDE.md"):
+        elif change.path in IMPORTERS:
             current = target.read_text() if target.is_file() else ""
             target.write_text(f"{CLAUDE_IMPORT}\n" + (f"\n{current}" if current else ""))
         else:

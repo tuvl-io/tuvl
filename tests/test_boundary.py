@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 ENGINE_SURFACE: dict[str, str] = {
     # ── the contract: the language both sides speak ──
     "tuvl.contract.schema": "the document models the tooling reads, writes and validates",
+    "tuvl.contract.presence": "person-or-agent checks shared by `tuvl upgrade self` and the tooling's approvals",
     "tuvl.contract.registry": "the loaded workflows/tests, which lint, spec checks and the canvas read",
     "tuvl.contract.types": "the field type grammar: type checks, code generation, UI specs",
     "tuvl.contract.tel": "the expression language: expression checks and spec checks",

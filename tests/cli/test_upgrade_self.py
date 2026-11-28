@@ -1,0 +1,120 @@
+import json
+
+import pytest
+from typer.testing import CliRunner
+
+from tuvl.cli.commands import selfupgrade
+from tuvl.contract import presence
+
+runner = CliRunner()
+
+
+def _app():
+    import typer
+
+    app = typer.Typer()
+    app.command()(selfupgrade.upgrade_self_cmd)
+    return app
+
+
+def test_install_method() -> None:
+    assert selfupgrade.install_method("/Users/a/.local/share/uv/tools/tuvl", "/usr") == "uv-tool"
+    assert selfupgrade.install_method("/Users/a/.local/pipx/venvs/tuvl", "/usr") == "pipx"
+    assert selfupgrade.install_method("/p/.venv", "/usr") == "venv"
+    assert selfupgrade.install_method("/usr", "/usr") == "system"
+
+
+def test_version_order_and_prereleases(monkeypatch: pytest.MonkeyPatch) -> None:
+    releases = {
+        v: [{"yanked": False}]
+        for v in ("2.0.3", "2.1.0b6", "2.1.0", "2.1.1rc1", "2.10.0a1", "junk")
+    }
+    releases["2.0.9"] = [{"yanked": True}]
+
+    class Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return json.dumps({"releases": releases}).encode()
+
+    monkeypatch.setattr(selfupgrade.urllib.request, "urlopen", lambda *a, **k: Resp())
+    assert selfupgrade.latest() == "2.1.0"
+    assert selfupgrade.latest(pre=True) == "2.10.0a1"
+
+
+def _plan(monkeypatch: pytest.MonkeyPatch, method: str, current: str = "2.1.0b6") -> None:
+    def fake(target, *, pre=False):
+        return selfupgrade.Plan(
+            current,
+            target or "2.1.0",
+            method,
+            ["uv", "tool", "install"],
+            ["uv"],
+            current == (target or "2.1.0"),
+        )
+
+    monkeypatch.setattr(selfupgrade, "plan", fake)
+
+
+def test_check_changes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    _plan(monkeypatch, "uv-tool")
+    monkeypatch.setattr(
+        selfupgrade.subprocess, "run", lambda *a, **k: pytest.fail("ran an installer")
+    )
+    result = runner.invoke(_app(), ["--check"])
+    assert result.exit_code == 0
+    assert "2.1.0b6 → 2.1.0" in result.output
+
+
+def test_agent_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    _plan(monkeypatch, "uv-tool")
+    monkeypatch.setenv("CLAUDECODE", "1")
+    monkeypatch.setattr(selfupgrade.shutil, "which", lambda _: "/bin/uv")
+    monkeypatch.setattr(
+        selfupgrade.subprocess, "run", lambda *a, **k: pytest.fail("ran an installer")
+    )
+    result = runner.invoke(_app(), [])
+    assert result.exit_code == 3
+    assert "own terminal" in result.output
+
+
+def test_system_python_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    _plan(monkeypatch, "system")
+    result = runner.invoke(_app(), [])
+    assert result.exit_code == 1
+    assert "system Python" in result.output
+
+
+def test_person_confirms_and_installs(monkeypatch: pytest.MonkeyPatch) -> None:
+    _plan(monkeypatch, "uv-tool")
+    monkeypatch.setattr(selfupgrade.shutil, "which", lambda _: "/bin/uv")
+    monkeypatch.setattr(presence, "interactive", lambda: True)
+    monkeypatch.setattr(presence, "confirm", lambda *a, **k: None)
+    calls = []
+
+    class Done:
+        returncode = 0
+        stdout = "tuvl v2.1.0"
+
+    monkeypatch.setattr(
+        selfupgrade.subprocess, "run", lambda argv, **k: calls.append(argv) or Done()
+    )
+    result = runner.invoke(_app(), [])
+    assert result.exit_code == 0, result.output
+    assert calls[0] == ["uv", "tool", "install"]
+    assert "Installed" in result.output
+
+
+def test_venv_uses_uv_pip_when_uv_is_there(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(selfupgrade, "install_method", lambda: "venv")
+    monkeypatch.setattr(selfupgrade, "latest", lambda pre=False: "9.9.9")
+    monkeypatch.setattr(
+        selfupgrade.shutil, "which", lambda name: "/bin/uv" if name == "uv" else None
+    )
+    p = selfupgrade.plan(None)
+    assert p.command[:4] == ["uv", "pip", "install", "--python"]
+    assert p.command[-1].endswith("==9.9.9")

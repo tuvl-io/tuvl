@@ -48,6 +48,31 @@ SITES: tuple[Site, ...] = (
         re.compile(r'"tuvl==([0-9][^"]*)"'),
     ),
     Site(
+        "agent plugin version (Claude Code)",
+        "plugins/tuvl/.claude-plugin/plugin.json",
+        re.compile(r'"version": "([^"]+)"'),
+    ),
+    Site(
+        "agent plugin version (Agent Plugins)",
+        "plugins/tuvl/plugin.json",
+        re.compile(r'"version": "([^"]+)"'),
+    ),
+    Site(
+        "agent plugin version (Cursor)",
+        "plugins/tuvl/.cursor-plugin/plugin.json",
+        re.compile(r'"version": "([^"]+)"'),
+    ),
+    Site(
+        "agent plugin version (Antigravity)",
+        "plugins/tuvl/.antigravity-plugin/plugin.json",
+        re.compile(r'"version": "([^"]+)"'),
+    ),
+    Site(
+        "agent plugin version (Gemini CLI)",
+        "plugins/tuvl/gemini-extension.json",
+        re.compile(r'"version": "([^"]+)"'),
+    ),
+    Site(
         "tuvl init fallback pin",
         "insight/src/tuvl_insight/cli/commands/init.py",
         re.compile(r'"tuvl\[standard\]>=([0-9][^"]*)"'),

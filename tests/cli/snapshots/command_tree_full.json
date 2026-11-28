@@ -1,5 +1,9 @@
 [
  {
+  "command": "approve deploy",
+  "hidden": false
+ },
+ {
   "command": "approve spec",
   "hidden": false
  },
@@ -309,6 +313,10 @@
  },
  {
   "command": "upgrade project",
+  "hidden": false
+ },
+ {
+  "command": "upgrade self",
   "hidden": false
  },
  {
