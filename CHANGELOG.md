@@ -46,7 +46,7 @@ pip install "tuvl==2.1.1"                         # the production engine only
   a person runs `tuvl approve deploy DIGEST` (one use, 30 minutes, recorded in the audit ledger as `action.approved` /
   `action.consumed`) and the deploy of exactly that archive then goes through.
 - **`tuvl upgrade self`** moves this machine's tuvl to another PyPI version (`--to`, `--pre`; `--check` changes
-  nothing). It detects uv tool, pipx or a venv, shows the command and how to undo it, and a person confirms by typing
+  nothing; only `--to` moves to an older version). It detects uv tool, pipx or a venv, shows the command and how to undo it, and a person confirms by typing
   the version. It works on a bare install, without the toolchain.
 - **The tuvl agent, for every coding agent.** Two new shipped skills: `tuvl-agent` (which route a request takes, which
   skills to read, when it is done, what waits for a person) and `tuvl-install`; `AGENTS.md` gains the capability list
