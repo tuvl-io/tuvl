@@ -10,7 +10,24 @@ release below is the current one.
 
 ---
 
-## [Unreleased]
+## [2.1.1] — 2026-11-28
+
+**Coding agents get tuvl's knowledge and stop at the decisions that belong to a person.** Also safer dependency
+minimums and fixed links on PyPI. `tuvl` and `tuvl-insight` are released together.
+
+```bash
+uv tool install "tuvl[standard]==2.1.1"           # the CLI and Insight
+pip install "tuvl[standard]==2.1.1"               # or into an environment
+pip install "tuvl==2.1.1"                         # the production engine only
+```
+
+**Read before upgrading from 2.1.0** (nothing in your YAML has to change):
+
+- **`tuvl deploy` can now stop for approval.** Run by a coding agent, or by a script with no terminal and neither
+  `CI=true` nor `GITHUB_ACTIONS=true`, it exits 3 until a person runs `tuvl approve deploy DIGEST`. A deploy from cron
+  or from a CI system that sets neither variable is affected. A person at a terminal and GitHub Actions see no change.
+- **`cryptography>=50.0.0` is required.** An environment that pins an older one has to lift the pin.
+- In a project, run `tuvl update skills` to get the new skills.
 
 ### Security
 
