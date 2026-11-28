@@ -118,3 +118,21 @@ def test_venv_uses_uv_pip_when_uv_is_there(monkeypatch: pytest.MonkeyPatch) -> N
     p = selfupgrade.plan(None)
     assert p.command[:4] == ["uv", "pip", "install", "--python"]
     assert p.command[-1].endswith("==9.9.9")
+
+
+@pytest.mark.parametrize(
+    ("current", "to", "target"),
+    [
+        ("2.2.0b1", None, "2.2.0b1"),
+        ("2.1.0", None, "2.1.1"),
+        ("2.2.0b1", "2.1.1", "2.1.1"),
+    ],
+)
+def test_only_to_moves_to_an_older_version(
+    monkeypatch: pytest.MonkeyPatch, current: str, to: str | None, target: str
+) -> None:
+    monkeypatch.setattr(selfupgrade.importlib.metadata, "version", lambda _: current)
+    monkeypatch.setattr(selfupgrade, "install_method", lambda: "uv-tool")
+    monkeypatch.setattr(selfupgrade, "latest", lambda pre=False: "2.1.1")
+    p = selfupgrade.plan(to)
+    assert (p.target, p.up_to_date) == (target, current == target)

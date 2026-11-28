@@ -170,19 +170,63 @@ Key invariants to respect (the agentic manual's golden rules are the contract):
 Maintainers cut releases by hand. All work lands on `develop`; `main` only receives a release from it, and a
 `vX.Y.Z` tag on `main` of [tuvl-io/tuvl](https://github.com/tuvl-io/tuvl) starts the PyPI publish workflow (it runs nowhere else).
 
-1. On `develop`, `make bump VERSION=2.0.1` sets the version in both `pyproject.toml` files, their cross-pins and
-   the fallback pin in `tuvl init`, then refreshes `uv.lock`. `make check-version` (and the test
-   suite) fail when those files disagree.
-2. Move the `[Unreleased]` entries of `CHANGELOG.md` under the new version.
-3. Commit on a branch, open a PR into `develop`, merge when CI is green.
-4. Open a PR from `develop` to `main` and merge it with a **merge commit**, not a squash, so the two branches keep one history.
-5. Tag the merge commit on `main` and push the tag (`git fetch && git tag vX.Y.Z origin/main && git push origin vX.Y.Z`). Pushing the tag
-   starts the PyPI workflow, so confirm first.
-6. In the other repositories: bump `@tuvl/client` in `tuvl-npm`, update the install page and
-   "what's new" in the docs repository, then merge `develop` into `main` in the docs and portal repositories (a merge to `main` is live).
+### Before you start
+
+- The secret `TUVL_AGENTS_DEPLOY_KEY` must exist on this repository: the private half of a deploy key with write access on
+  [tuvl-io/tuvl-agents](https://github.com/tuvl-io/tuvl-agents). Without it, `sync-agents.yml` fails when the release
+  reaches `main`, and the release workflow only warns and leaves tuvl-agents untagged.
+- Publishing to PyPI uses the `pypi` environment, which needs a reviewer's approval. Admins cannot bypass it.
+
+### Prepare
+
+1. On a release branch from `develop`, `make bump VERSION=2.0.1` sets the version in both `pyproject.toml` files, their
+   cross-pins, the fallback pin in `tuvl init` and the manifests under `plugins/tuvl/`, then refreshes `uv.lock`.
+   `make check-version` (and the test suite) fail when those files disagree.
+2. Move the `[Unreleased]` entries of `CHANGELOG.md` under the new version, with the install lines and what to check
+   before upgrading. The heading's date is the day of the release.
+3. Audit what an install can resolve to, not only the lockfile. CI audits `uv.lock`; a declared minimum can still allow a
+   version with a known vulnerability:
+
+   ```bash
+   uv pip compile pyproject.toml insight/pyproject.toml --all-extras --resolution lowest-direct --python-version 3.13 \
+     --no-header --no-annotate -o /tmp/floors.txt
+   grep -vE '^(tuvl|tuvl-insight)($|[=@ ])|^-e|^\.' /tmp/floors.txt > /tmp/floors-external.txt
+   uvx pip-audit -r /tmp/floors-external.txt --no-deps --disable-pip
+   ```
+
+4. `make check`, `make typecheck`, and `make smoke`, which installs the built wheels into a throwaway environment.
+5. Open a PR into `develop` and merge it when CI is green.
+
+### Publish
+
+6. Open a PR from `develop` to `main` and merge it with a **merge commit**, not a squash, so the two branches keep one history.
+   The merge syncs `plugins/tuvl/` to tuvl-agents `main`: check that `sync-agents.yml` passed.
+7. Tag the merge commit on `main` and push the tag (`git fetch && git tag vX.Y.Z origin/main && git push origin vX.Y.Z`). Pushing the tag
+   starts the PyPI workflow, so confirm first. A release on PyPI cannot be replaced; a mistake needs a new version.
+8. Approve the `pypi` deployments in the workflow run. It lints and tests, builds both packages, publishes `tuvl` and then
+   `tuvl-insight`, and for a stable release tags tuvl-agents.
+9. Check that PyPI serves both packages at the new version, and that a clean install reports it.
 
 The publish workflow refuses a tag that is not on `main`, or whose version does not match `pyproject.toml`
 (`v2.0.1-beta.2` is `2.0.1b2`), before it lints, tests, builds and uploads.
+
+### The other repositories
+
+10. [tuvl-npm](https://github.com/tuvl-io/tuvl-npm): release `@tuvl/client` by the steps in its `CONTRIBUTING.md`.
+11. [tuvl-docs](https://github.com/tuvl-io/tuvl-docs): prepare on `develop`. Add the "What's new" entry and update the
+    guides; run `make sync-internals ENGINE_DOCS=<this repository>/docs`; copy
+    `insight/src/tuvl_insight/skills/AGENTS.md` to `docs/assets/AGENTS.txt`; and rebuild `docs/assets/skills.zip` from the
+    skill folders:
+
+    ```bash
+    cd insight/src/tuvl_insight/skills
+    rm <tuvl-docs>/docs/assets/skills.zip
+    zip -qrXD <tuvl-docs>/docs/assets/skills.zip . -x AGENTS.md __init__.py '*__pycache__*' '*.DS_Store'
+    ```
+
+    Merge `develop` into `main` only when the version is on PyPI: a push to `main` publishes tuvl.dev.
+12. [tuvl-org](https://github.com/tuvl-io/tuvl-org) builds tuvl.org/docs from tuvl-docs `main` when it deploys. After the
+    docs are published, release it or run its **Deploy Portal to GitHub Pages** workflow by hand.
 
 ## Getting Help
 

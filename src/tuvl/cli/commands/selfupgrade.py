@@ -78,7 +78,11 @@ def latest(pre: bool = False) -> str:
 def plan(target: str | None, *, pre: bool = False) -> Plan:
     current = importlib.metadata.version("tuvl")
     method = install_method()
-    target = target or latest(pre)
+    if target is None:
+        target = latest(pre)
+        installed, newest = version_key(current), version_key(target)
+        if installed and newest and newest < installed:
+            target = current  # going back takes --to
     spec = "tuvl[standard]" if importlib.util.find_spec("tuvl_insight") else "tuvl"
 
     def install(version: str) -> list[str]:
@@ -112,7 +116,7 @@ def upgrade_self_cmd(
         raise typer.Exit(0)
     console.print(f"tuvl {p.current} → [bold]{p.target}[/bold]  (installed with {p.method})")
     if p.up_to_date:
-        console.print("[green]Already at that version.[/green]")
+        console.print("[green]Nothing to change.[/green]")
         raise typer.Exit(0)
     console.print(f"Will run: [bold]{escape(' '.join(p.command))}[/bold]")
     console.print(f"Undo:     {escape(' '.join(p.undo))}")

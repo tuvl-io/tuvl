@@ -10,7 +10,31 @@ release below is the current one.
 
 ---
 
-## [Unreleased]
+## [2.1.1] — 2026-11-28
+
+**Coding agents get tuvl's knowledge and stop at the decisions that belong to a person.** Also safer dependency
+minimums and fixed links on PyPI. `tuvl` and `tuvl-insight` are released together.
+
+```bash
+uv tool install "tuvl[standard]==2.1.1"           # the CLI and Insight
+pip install "tuvl[standard]==2.1.1"               # or into an environment
+pip install "tuvl==2.1.1"                         # the production engine only
+```
+
+**Read before upgrading from 2.1.0** (nothing in your YAML has to change):
+
+- **`tuvl deploy` can now stop for approval.** Run by a coding agent, or by a script with no terminal and neither
+  `CI=true` nor `GITHUB_ACTIONS=true`, it exits 3 until a person runs `tuvl approve deploy DIGEST`. A deploy from cron
+  or from a CI system that sets neither variable is affected. A person at a terminal and GitHub Actions see no change.
+- **`cryptography>=50.0.0` is required.** An environment that pins an older one has to lift the pin.
+- In a project, run `tuvl update skills` to get the new skills.
+
+### Security
+
+- **Installs can no longer resolve to a `cryptography` or `opentelemetry-api` with a known vulnerability.** The declared
+  minimums are now `cryptography>=50.0.0` (was `43.0.0`) and `opentelemetry-api>=1.45.2` (was `1.45.1`). The 2.1.0
+  lockfile already used fixed versions; the old minimums still let an environment keep or pick an affected one. An
+  environment that pins an older `cryptography` has to lift that pin.
 
 ### Added
 
@@ -22,7 +46,7 @@ release below is the current one.
   a person runs `tuvl approve deploy DIGEST` (one use, 30 minutes, recorded in the audit ledger as `action.approved` /
   `action.consumed`) and the deploy of exactly that archive then goes through.
 - **`tuvl upgrade self`** moves this machine's tuvl to another PyPI version (`--to`, `--pre`; `--check` changes
-  nothing). It detects uv tool, pipx or a venv, shows the command and how to undo it, and a person confirms by typing
+  nothing; only `--to` moves to an older version). It detects uv tool, pipx or a venv, shows the command and how to undo it, and a person confirms by typing
   the version. It works on a bare install, without the toolchain.
 - **The tuvl agent, for every coding agent.** Two new shipped skills: `tuvl-agent` (which route a request takes, which
   skills to read, when it is done, what waits for a person) and `tuvl-install`; `AGENTS.md` gains the capability list

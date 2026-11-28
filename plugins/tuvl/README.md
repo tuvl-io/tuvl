@@ -55,13 +55,18 @@ Undo:     uv tool install --force "tuvl[standard]==2.1.0b6"
 Go?
 ```
 
-From tuvl 2.2, tuvl itself holds the decisions that belong to a person, whichever agent is driving:
+From tuvl 2.1.1, tuvl itself holds the decisions that belong to a person, whichever agent is driving:
 
 - `tuvl approve spec`, `tuvl approve deploy` and `tuvl upgrade self` run only for a person at a terminal. Inside an
   agent's shell they print the line for you to run.
 - `tuvl deploy` from an agent's shell waits (exit 3) for `tuvl approve deploy <digest>`, then deploys exactly the
   archive you approved.
 - Approvals are recorded in the project's hash-chained audit ledger.
+
+This stops an agent acting on its own initiative; it is not a security boundary. Codex, Cursor, Copilot CLI and
+Antigravity are recognised only by having no terminal, and a shell without a terminal that has `CI=true` set counts as
+CI, so `tuvl deploy` goes through there. Do not set `CI` in an agent's shell. Put the stop that must hold on the remote
+side.
 
 ## What each agent gets
 
@@ -94,7 +99,7 @@ tuvl use agent claude --tier light=haiku --tier standard=sonnet --tier deep=opus
 ```
 
 Light covers `code` and `tool` steps, standard `llm`, `human`, `map` and `parallel`, deep `loop` and `decide`. A task
-moves up one tier after two failed attempts. From tuvl 2.2.
+moves up one tier after two failed attempts. From tuvl 2.1.1.
 
 ## Requirements
 
