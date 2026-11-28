@@ -143,6 +143,11 @@ tuvl review code && tuvl ship --format both      # gate, image and a runnable ar
 `tuvl dev` shows the same path in a terminal UI, and every step is in a local audit ledger. Details:
 [docs/authoring.md](https://github.com/tuvl-io/tuvl/blob/main/docs/authoring.md).
 
+The tuvl agent is also a plugin for Claude Code, Codex, GitHub Copilot CLI, Cursor, Gemini CLI and Antigravity
+([tuvl-io/tuvl-agents](https://github.com/tuvl-io/tuvl-agents)), so your agent can install tuvl and pick the right
+route. Spec approval, deploys an agent starts, and upgrades wait for a person; what that does and does not stop is in
+[docs/coding-agents.md](https://github.com/tuvl-io/tuvl/blob/main/docs/coding-agents.md).
+
 ## Surfaces
 
 - **REST + SSE:** each workflow's route, `POST /api/workflows/{name}/runs`, runs, journal events,

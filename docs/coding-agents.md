@@ -23,7 +23,14 @@ the same knowledge, the same tools and the same gates:
 | Antigravity | `AGENTS.md` | `.agents/skills/` | no terminal in its shell |
 | any agent tuvl starts | the prompt tuvl gives it | as above | `TUVL_AGENT_SESSION`, set by tuvl |
 
-`tuvl deploy` and `tuvl upgrade self` need a terminal, so every agent above is held at them. `tuvl approve spec`
+`tuvl upgrade self` and `tuvl approve deploy` need a terminal, so every agent above is held at them. `tuvl deploy` is
+held for every agent that sets one of the variables above, whether or not `CI` is set. An agent recognised only by
+having no terminal is held **unless `CI=true` (or `GITHUB_ACTIONS=true`) is set in its shell**: it then counts as CI,
+and the deploy goes through. Do not set `CI` in an agent's shell, and check that the agent does not set it itself.
+
+These checks stop an agent acting on its own initiative. They are not a security boundary: an agent runs as your user
+and can forge the signal. Put the stop that must hold on the remote side (a protected environment in CI, approval on
+the deploy target). `tuvl approve spec`
 checks only the shell variables: an agent that sets none of them and that a developer started themselves can approve a
 spec. Keep spec approval in your own terminal, and keep your agent's own prompt for shell commands switched on.
 

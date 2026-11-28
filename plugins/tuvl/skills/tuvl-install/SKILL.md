@@ -19,13 +19,13 @@ df -h ~
 tuvl upgrade self --check --json
 ```
 
-On a tuvl older than 2.2, `upgrade self` is absent; read the latest stable version with `python3 -m pip index versions tuvl` (first line; add `--pre` for betas).
+On a tuvl older than 2.1.1, `upgrade self` is absent; read the latest stable version with `python3 -m pip index versions tuvl` (first line; add `--pre` for betas).
 
 tuvl needs Python 3.13 or 3.14. Postgres and Redis run in Docker for local work.
 
 ## 2. Plan
 
-If tuvl is installed (2.2 or later), let it make the plan: `tuvl upgrade self --check --json` (add `--pre` for betas). The person then runs `tuvl upgrade self --to <version>` in their own terminal; tuvl refuses it inside an agent's shell. On older versions, or with no tuvl, plan by hand:
+If tuvl is installed (2.1.1 or later), let it make the plan: `tuvl upgrade self --check --json` (add `--pre` for betas). The person then runs `tuvl upgrade self --to <version>` in their own terminal; tuvl refuses it inside an agent's shell. On older versions, or with no tuvl, plan by hand:
 
 
 - How tuvl is installed now: `uv tool` (the expected way), pipx, a venv, or absent. A system-Python install is moved to `uv tool`.

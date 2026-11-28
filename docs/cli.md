@@ -133,6 +133,9 @@ model providers and blob storage (S3, Azure, GCS, local) are part of `tuvl` and 
 - Using a feature without its extra fails with `pip install 'tuvl[name]'`; the same message appears for
   `tuvl generate code`, `tuvl run tests` and `tuvl serve mcp` on a bare install.
 - `tuvl deploy` ships the project as an archive and deploys it to a tuvl cloud (`https://cloud.tuvl.io` by default, or `--url` / `TUVL_CLOUD_URL`).
+  A person at a terminal, or CI (`CI=true` or `GITHUB_ACTIONS=true`), deploys directly. Inside a recognised coding
+  agent's shell, or with no terminal outside CI, it exits 3 until a person runs `tuvl approve deploy DIGEST`; see
+  [Coding agents](coding-agents.md) for what this does and does not stop.
   It needs a client token, which a cloud's operator makes for your account: set `TUVL_CLIENT_TOKEN`, pipe it with `--token-stdin` in CI, or save
   it with `tuvl deploy --login`. The token is never an argument, is sent only over https (plain http only to localhost) and is never printed.
   `--admin-email` creates an administrator in a new app; its password is made on your machine, sealed for the cloud and shown once.
