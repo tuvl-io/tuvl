@@ -35,6 +35,7 @@ def _a_person_at_a_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(presence, "interactive", lambda: True)
 
+
 runner = CliRunner()
 TOKEN = "tvc_0123456789abcdef_" + "A" * 43
 OTHER = "tvc_fedcba9876543210_" + "B" * 43
