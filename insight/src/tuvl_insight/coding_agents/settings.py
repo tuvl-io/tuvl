@@ -24,6 +24,11 @@ class Settings:
     consent: str = ""
     #: argv of the `generic` agent: any CLI that reads a prompt on stdin and edits the working directory
     command: tuple[str, ...] = ()
+    #: model per tier (light, standard, deep) for tasks this agent runs
+    tiers: tuple[tuple[str, str], ...] = ()
+
+    def tier_map(self) -> dict[str, str]:
+        return dict(self.tiers)
 
 
 def valid_initials(value: str) -> bool:
@@ -50,11 +55,13 @@ def read_settings(project: Path | str) -> Settings | None:
     dev = data.get("developer")
     dev = dev if isinstance(dev, dict) else {}
     command = data.get("command")
+    models = data.get("models")
     return Settings(
         str(dev.get("initials", "")),
         str(data.get("agent") or "none"),
         str(data.get("consent") or ""),
         tuple(str(c) for c in command) if isinstance(command, list) else (),
+        tuple((str(k), str(v)) for k, v in models.items()) if isinstance(models, dict) else (),
     )
 
 
@@ -71,6 +78,8 @@ def write_settings(project: Path | str, settings: Settings) -> Path:
         body["command"] = list(settings.command)
     if settings.consent:
         body["consent"] = settings.consent
+    if settings.tiers:
+        body["models"] = dict(settings.tiers)
     path.write_text(
         "# This developer's settings on this machine; git-ignored.\n"
         + yaml.safe_dump(body, sort_keys=False)
@@ -81,6 +90,6 @@ def write_settings(project: Path | str, settings: Settings) -> Path:
 def grant_consent(project: Path | str, *, now: str) -> Settings:
     """Record that the developer agreed idea and project files may be sent to their coding agent."""
     current = read_settings(project) or Settings()
-    updated = Settings(current.initials, current.agent, now, current.command)
+    updated = Settings(current.initials, current.agent, now, current.command, current.tiers)
     write_settings(project, updated)
     return updated

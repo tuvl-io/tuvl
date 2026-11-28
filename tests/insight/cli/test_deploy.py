@@ -27,6 +27,15 @@ from tuvl_insight.cli.commands import deploy as deploy_mod
 
 pytestmark = pytest.mark.requires_insight
 
+
+@pytest.fixture(autouse=True)
+def _a_person_at_a_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests deploy as a person would; the agent gate has its own tests (test_deploy_gate.py)."""
+    from tuvl.contract import presence
+
+    monkeypatch.setattr(presence, "interactive", lambda: True)
+
+
 runner = CliRunner()
 TOKEN = "tvc_0123456789abcdef_" + "A" * 43
 OTHER = "tvc_fedcba9876543210_" + "B" * 43

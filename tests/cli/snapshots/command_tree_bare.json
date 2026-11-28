@@ -1,5 +1,9 @@
 [
  {
+  "command": "approve deploy",
+  "hidden": true
+ },
+ {
   "command": "approve spec",
   "hidden": true
  },
@@ -310,6 +314,10 @@
  {
   "command": "upgrade project",
   "hidden": true
+ },
+ {
+  "command": "upgrade self",
+  "hidden": false
  },
  {
   "command": "use agent",

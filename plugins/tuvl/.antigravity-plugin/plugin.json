@@ -1,0 +1,14 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "tuvl",
+  "displayName": "tuvl",
+  "version": "2.1.1",
+  "description": "The tuvl agent: install tuvl, then spec, build, test, ship and deploy tuvl projects, with approval gates.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": ["What can the tuvl agent do?", "Install the latest tuvl", "Start a new tuvl project"],
+  "author": { "name": "tuvl", "url": "https://tuvl.org" },
+  "homepage": "https://tuvl.org",
+  "repository": "https://github.com/tuvl-io/tuvl-agents",
+  "license": "Apache-2.0",
+  "keywords": ["tuvl", "workflow", "spec-driven", "agent"]
+}

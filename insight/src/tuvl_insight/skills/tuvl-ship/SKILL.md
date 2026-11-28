@@ -61,3 +61,6 @@ and every model provider need no extra.
   (`TUVL_CLIENT_TOKEN`, standard input or `tuvl deploy --login`; never an argument). The backend is served at `api.<name>`; a `ui/` folder with an `index.html`
   is deployed too, on `<name>` (`--ui FOLDER`, `--no-ui`, `--ui-only`). To run it yourself instead, deploy the chart
   that ship writes with `helm`.
+- From tuvl 2.1.1, `tuvl deploy` run by a coding agent, or with no terminal outside CI, exits 3 and prints
+  `tuvl approve deploy <digest>`. A person runs that in their own terminal; relay the line and wait. Never set `CI` or
+  change the shell's variables to get past it.

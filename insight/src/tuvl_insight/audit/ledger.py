@@ -53,6 +53,8 @@ KINDS: frozenset[str] = frozenset(
         "review.finding",
         "review.completed",
         "ship.packaged",
+        "action.approved",
+        "action.consumed",
         "ui.spec.generated",
     }
 )

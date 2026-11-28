@@ -351,3 +351,53 @@ jobs:
       - name: Check PyPI kept the provenance
         # PyPI cannot add an attestation to a file after the upload, so a release without one stays without one
         run: scripts/check_provenance.sh dist/*.whl dist/*.tar.gz
+
+  # ── Stage 3: the tuvl agent for coding agents ────────────────────────────────
+  # A stable release tags tuvl-io/tuvl-agents with the plugin as it was in the released commit. tuvl-agents main follows
+  # tuvl main (sync-agents.yml). Needs the secret TUVL_AGENTS_DEPLOY_KEY; without it the job only reports that it skipped.
+  publish-agents:
+    name: Tag the tuvl agent (tuvl-io/tuvl-agents)
+    needs: publish-insight
+    if: ${{ !cancelled() && needs.publish-insight.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Stable releases only
+        id: tag
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          HAS_KEY: ${{ secrets.TUVL_AGENTS_DEPLOY_KEY != '' }}
+        run: |
+          TAG="$GITHUB_REF_NAME"
+          [[ "$EVENT" == "workflow_dispatch" ]] && TAG="$INPUT_TAG"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::notice::$TAG is a pre-release; tuvl-agents follows stable releases"; echo "go=false" >> "$GITHUB_OUTPUT"
+          elif [[ "$HAS_KEY" != "true" ]]; then
+            echo "::warning::TUVL_AGENTS_DEPLOY_KEY is not set; tuvl-agents was not tagged"; echo "go=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "go=true" >> "$GITHUB_OUTPUT"; echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        if: steps.tag.outputs.go == 'true'
+        with:
+          ref: ${{ steps.tag.outputs.tag }}
+          path: tuvl
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        if: steps.tag.outputs.go == 'true'
+        with:
+          repository: tuvl-io/tuvl-agents
+          ref: main
+          path: agents
+          ssh-key: ${{ secrets.TUVL_AGENTS_DEPLOY_KEY }}
+
+      - name: Tag the released plugin
+        if: steps.tag.outputs.go == 'true'
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          GIT_AUTHOR_NAME: "github-actions[bot]"
+          GIT_AUTHOR_EMAIL: "41898282+github-actions[bot]@users.noreply.github.com"
+          GIT_COMMITTER_NAME: "github-actions[bot]"
+          GIT_COMMITTER_EMAIL: "41898282+github-actions[bot]@users.noreply.github.com"
+        run: tuvl/scripts/publish_agents.sh "$PWD/agents" "$TAG"

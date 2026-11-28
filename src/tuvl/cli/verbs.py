@@ -177,7 +177,17 @@ def follow_run(
 
 
 def register(app: typer.Typer) -> None:
-    from tuvl.cli.commands import db, doctor, keys, memory, retention, run, runs, storage
+    from tuvl.cli.commands import (
+        db,
+        doctor,
+        keys,
+        memory,
+        retention,
+        run,
+        runs,
+        selfupgrade,
+        storage,
+    )
 
     toolchain = toolchain_installed()
     tc: Any = None
@@ -188,6 +198,7 @@ def register(app: typer.Typer) -> None:
             agent,
             audit,
             codegen,
+            deploy,
             devtelemetry,
             lock,
             mcp,
@@ -206,6 +217,7 @@ def register(app: typer.Typer) -> None:
             agent=agent,
             audit=audit,
             codegen=codegen,
+            deploy=deploy,
             devtelemetry=devtelemetry,
             lock=lock,
             mcp=mcp,
@@ -233,6 +245,7 @@ def register(app: typer.Typer) -> None:
     g["set"].add("project", fn("project", "set_cmd"))
     g["set"].add("dev-telemetry", fn("devtelemetry", "set_cmd"))
     g["upgrade"].add("project", fn("project", "init_cmd"))
+    g["upgrade"].add("self", selfupgrade.upgrade_self_cmd, toolchain=False)
     g["register"].add("project", fn("project", "register_cmd"))
     g["register"].add("developer", fn("devtelemetry", "register_cmd"))
     g["update"].add("skills", fn("skills", "update_cmd"))
@@ -246,6 +259,7 @@ def register(app: typer.Typer) -> None:
     g["generate"].add("rls", db.generate_rls, toolchain=False)
 
     g["approve"].add("spec", fn("spec", "approve_cmd"))
+    g["approve"].add("deploy", fn("deploy", "approve_cmd"))
     g["reject"].add("spec", fn("spec", "reject_cmd"))
     g["reopen"].add("spec", fn("spec", "reopen_cmd"))
     g["renumber"].add("idea", fn("spec", "renumber_cmd"))
