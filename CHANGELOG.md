@@ -12,6 +12,13 @@ release below is the current one.
 
 ## [Unreleased]
 
+### Security
+
+- **Installs can no longer resolve to a `cryptography` or `opentelemetry-api` with a known vulnerability.** The declared
+  minimums are now `cryptography>=50.0.0` (was `43.0.0`) and `opentelemetry-api>=1.45.2` (was `1.45.1`). The 2.1.0
+  lockfile already used fixed versions; the old minimums still let an environment keep or pick an affected one. An
+  environment that pins an older `cryptography` has to lift that pin.
+
 ### Added
 
 - **Person-only approvals for coding agents.** tuvl tells a person from a coding agent (`tuvl.contract.presence`: the
