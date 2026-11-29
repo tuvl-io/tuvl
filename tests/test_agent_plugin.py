@@ -67,6 +67,37 @@ def test_plugin_skills_are_the_shipped_ones(name: str) -> None:
     ).read_text(), f"copy insight/src/tuvl_insight/skills/{name}/SKILL.md into the plugin"
 
 
+DIRECTORY = PLUGIN / "claude-directory"
+
+
+def test_the_directory_edition_holds_no_scripts_or_hooks() -> None:
+    # Anthropic's directory takes hooks, scripts and other file types only from verified organisations
+    files = sorted(p.relative_to(DIRECTORY).as_posix() for p in DIRECTORY.rglob("*") if p.is_file())
+    assert files == [
+        ".claude-plugin/icon.png",
+        ".claude-plugin/plugin.json",
+        "README.md",
+        "agents/tuvl-architect.md",
+        "agents/tuvl-builder.md",
+        "agents/tuvl-scout.md",
+        "agents/tuvl.md",
+        "skills/tuvl-agent/SKILL.md",
+        "skills/tuvl-install/SKILL.md",
+    ]
+
+
+def test_the_directory_edition_matches_the_full_claude_plugin() -> None:
+    full = _json(".claude-plugin/plugin.json")
+    slim = _json("claude-directory/.claude-plugin/plugin.json")
+    assert slim == {k: v for k, v in full.items() if k not in ("agents", "hooks")}
+    sources = [PLUGIN / a for a in full["agents"]] + sorted((PLUGIN / "skills").rglob("SKILL.md"))
+    for source in sources:
+        relative = source.relative_to(PLUGIN).as_posix().removeprefix("claude/")
+        assert (DIRECTORY / relative).read_text() == source.read_text(), (
+            f"copy {source} into claude-directory"
+        )
+
+
 def _guard():
     spec = importlib.util.spec_from_file_location("guard", PLUGIN / "claude" / "hooks" / "guard.py")
     assert spec and spec.loader

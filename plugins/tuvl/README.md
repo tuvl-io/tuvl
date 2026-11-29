@@ -112,6 +112,7 @@ moves up one tier after two failed attempts. From tuvl 2.1.1.
 ```
 skills/                      tuvl-agent, tuvl-install (copies of the skills tuvl ships)
 claude/agents/, claude/hooks/ Claude Code agent, helpers, banner and guard
+claude-directory/            the edition for Anthropic's plugin directory: agents and skills only, no scripts
 .claude-plugin/              Claude Code plugin and marketplace
 plugin.json                  Agent Plugins manifest (Codex, Copilot, Cursor, Antigravity)
 .agents/plugins/             Codex marketplace

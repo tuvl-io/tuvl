@@ -53,6 +53,11 @@ SITES: tuple[Site, ...] = (
         re.compile(r'"version": "([^"]+)"'),
     ),
     Site(
+        "agent plugin version (Claude directory)",
+        "plugins/tuvl/claude-directory/.claude-plugin/plugin.json",
+        re.compile(r'"version": "([^"]+)"'),
+    ),
+    Site(
         "agent plugin version (Agent Plugins)",
         "plugins/tuvl/plugin.json",
         re.compile(r'"version": "([^"]+)"'),

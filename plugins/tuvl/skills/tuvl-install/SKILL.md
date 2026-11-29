@@ -7,7 +7,7 @@ description: "Check the machine and install or upgrade tuvl from PyPI with uv: p
 
 ## 1. Check (read-only, run freely)
 
-Run each as its own command, one per call (the guard approves these only when they stand alone):
+Run each as its own command, one per call, so each can be checked and approved on its own:
 
 ```bash
 tuvl --version
@@ -30,7 +30,7 @@ If tuvl is installed (2.1.1 or later), let it make the plan: `tuvl upgrade self 
 
 - How tuvl is installed now: `uv tool` (the expected way), pipx, a venv, or absent. A system-Python install is moved to `uv tool`.
 - Target: the latest stable version from PyPI, or the beta the person asked for.
-- If `uv` is absent, the official installer is `curl -LsSf https://astral.sh/uv/install.sh | sh`; it needs the person's go like any install.
+- If `uv` is absent, install it as uv's own instructions describe (https://docs.astral.sh/uv/getting-started/installation/); it needs the person's go like any install.
 - Docker and Postgres need admin rights on the machine: report them as missing and let the person install them.
 
 ## 3. Ask
