@@ -20,7 +20,7 @@ for your go.
 | Gemini CLI | `gemini extensions install https://github.com/tuvl-io/tuvl-agents` |
 | Antigravity | `agy plugin install https://github.com/tuvl-io/tuvl-agents` |
 
-Pin a release with the tag: `--ref v2.1.0` (Codex, Gemini CLI), `tuvl-io/tuvl-agents#v2.1.0` (Copilot).
+Pin a release with its tag: `--ref v2.1.1` (Codex, Gemini CLI), `tuvl-io/tuvl-agents#v2.1.1` (Copilot).
 
 Already in a tuvl project? You may need nothing from here: `tuvl init` and `tuvl update skills` write `AGENTS.md`,
 `CLAUDE.md`, `GEMINI.md` and the skills into the project, and every coding agent above reads them. Install the plugin
@@ -76,7 +76,7 @@ side.
 | Codex | yes | | | |
 | Copilot CLI | yes | | | |
 | Cursor | yes | | | |
-| Gemini CLI | yes | `GEMINI.md` (8 lines) | | |
+| Gemini CLI | yes | `rules/AGENTS.md` (8 lines) | | |
 | Antigravity | yes | `rules/AGENTS.md` (8 lines) | | |
 
 The skills load only when a request needs them, so the plugin costs almost no context until you use it.
@@ -113,11 +113,11 @@ moves up one tier after two failed attempts. From tuvl 2.1.1.
 skills/                      tuvl-agent, tuvl-install (copies of the skills tuvl ships)
 claude/agents/, claude/hooks/ Claude Code agent, helpers, banner and guard
 .claude-plugin/              Claude Code plugin and marketplace
-plugin.json                  Agent Plugins manifest (Codex, Copilot, Cursor)
+plugin.json                  Agent Plugins manifest (Codex, Copilot, Cursor, Antigravity)
 .agents/plugins/             Codex marketplace
 .cursor-plugin/              Cursor plugin
-.antigravity-plugin/, rules/ Antigravity plugin and its rule
-gemini-extension.json        Gemini CLI extension, with GEMINI.md
+rules/                       the always-on rule, for Antigravity and Gemini CLI
+gemini-extension.json        Gemini CLI extension
 ```
 
 ## License
