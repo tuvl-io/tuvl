@@ -183,7 +183,8 @@ Maintainers cut releases by hand. All work lands on `develop`; `main` only recei
    cross-pins, the fallback pin in `tuvl init` and the manifests under `plugins/tuvl/`, then refreshes `uv.lock`.
    `make check-version` (and the test suite) fail when those files disagree.
 2. Move the `[Unreleased]` entries of `CHANGELOG.md` under the new version, with the install lines and what to check
-   before upgrading. The heading's date is the day of the release.
+   before upgrading. The heading's date is the day of the release. The section becomes the notes of the GitHub release
+   (`scripts/release_notes.py vX.Y.Z` prints them), and the publish workflow refuses a tag that has none.
 3. Audit what an install can resolve to, not only the lockfile. CI audits `uv.lock`; a declared minimum can still allow a
    version with a known vulnerability:
 
@@ -204,8 +205,9 @@ Maintainers cut releases by hand. All work lands on `develop`; `main` only recei
 7. Tag the merge commit on `main` and push the tag (`git fetch && git tag vX.Y.Z origin/main && git push origin vX.Y.Z`). Pushing the tag
    starts the PyPI workflow, so confirm first. A release on PyPI cannot be replaced; a mistake needs a new version.
 8. Approve the `pypi` deployments in the workflow run. It lints and tests, builds both packages, publishes `tuvl` and then
-   `tuvl-insight`, and for a stable release tags tuvl-agents.
-9. Check that PyPI serves both packages at the new version, and that a clean install reports it.
+   `tuvl-insight`, creates the GitHub release, and for a stable release tags tuvl-agents.
+9. Check that PyPI serves both packages at the new version, that a clean install reports it, and that the GitHub release
+   is there (a pre-release is marked as one and does not become "Latest").
 
 The publish workflow refuses a tag that is not on `main`, or whose version does not match `pyproject.toml`
 (`v2.0.1-beta.2` is `2.0.1b2`), before it lints, tests, builds and uploads.

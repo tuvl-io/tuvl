@@ -76,6 +76,16 @@ jobs:
         with:
           python-version: "3.13"
 
+      # checked here, before anything is published: PyPI cannot be redone, and the GitHub release needs these notes
+      - name: CHANGELOG.md must describe this release
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          TAG="$GITHUB_REF_NAME"
+          [[ "$EVENT" == "workflow_dispatch" ]] && TAG="$INPUT_TAG"
+          python3 scripts/release_notes.py "$TAG" > /dev/null
+
       - name: Install dev dependencies
         run: uv sync --extra standard --group dev
 
@@ -401,3 +411,32 @@ jobs:
           GIT_COMMITTER_NAME: "github-actions[bot]"
           GIT_COMMITTER_EMAIL: "41898282+github-actions[bot]@users.noreply.github.com"
         run: tuvl/scripts/publish_agents.sh "$PWD/agents" "$TAG"
+
+  # ── After PyPI: the GitHub release ──────────────────────────────────────────
+  github-release:
+    name: Create the GitHub release
+    needs: publish-insight
+    if: ${{ !cancelled() && needs.publish-insight.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Create the release from CHANGELOG.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          TAG="$GITHUB_REF_NAME"
+          [[ "$EVENT" == "workflow_dispatch" ]] && TAG="$INPUT_TAG"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "::notice::the release $TAG already exists; left as it is"
+            exit 0
+          fi
+          python3 scripts/release_notes.py "$TAG" > "$RUNNER_TEMP/notes.md"
+          ARGS=(--verify-tag --title "tuvl ${TAG#v}" --notes-file "$RUNNER_TEMP/notes.md")
+          [[ "$TAG" == *-* ]] && ARGS+=(--prerelease --latest=false)
+          gh release create "$TAG" "${ARGS[@]}"
