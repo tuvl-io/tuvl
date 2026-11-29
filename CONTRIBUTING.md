@@ -17,7 +17,7 @@ Thank you for your interest in contributing to tuvl! By taking part you agree to
 - Python 3.13 or 3.14 (`requires-python = ">=3.13,<3.15"`)
 - [uv](https://docs.astral.sh/uv/) package manager
 - PostgreSQL 16+
-- Node.js 20+ and pnpm (only for Insight UI development)
+- Node.js 26 and pnpm 12, the versions CI uses (only for Insight UI development)
 
 ### Clone and Install
 

@@ -79,7 +79,7 @@ jobs:
       - name: Set up uv (with cache)
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
-          version: "0.13.8"
+          version: "0.13.10"
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
@@ -189,12 +189,12 @@ jobs:
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115  # v6.1.1
         with:
-          version: "10"
+          version: "12"
 
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
         with:
-          node-version: "20"
+          node-version: "26"
           cache: pnpm
           cache-dependency-path: ui/pnpm-lock.yaml
 
@@ -227,7 +227,7 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
-          version: "0.13.8"
+          version: "0.13.10"
 
       - name: Audit the Python dependencies in uv.lock
         run: |
@@ -238,7 +238,7 @@ jobs:
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115  # v6.1.1
         with:
-          version: "10"
+          version: "12"
 
       - name: Audit the UI's production dependencies
         working-directory: ui
@@ -273,7 +273,7 @@ jobs:
       - name: Set up uv (with cache)
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
-          version: "0.13.8"
+          version: "0.13.10"
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
@@ -293,12 +293,12 @@ jobs:
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115  # v6.1.1
         with:
-          version: "10"
+          version: "12"
 
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
         with:
-          node-version: "20"
+          node-version: "26"
           cache: pnpm
           cache-dependency-path: ui/pnpm-lock.yaml
 

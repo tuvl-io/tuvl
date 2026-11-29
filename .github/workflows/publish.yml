@@ -68,7 +68,7 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
-          version: "0.13.8"
+          version: "0.13.10"
 
       - name: Set up Python
         if: runner.environment != 'self-hosted'
@@ -160,7 +160,7 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
-          version: "0.13.8"
+          version: "0.13.10"
 
       - name: Set up Python
         if: runner.environment != 'self-hosted'
@@ -231,7 +231,7 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
-          version: "0.13.8"
+          version: "0.13.10"
 
       - name: Set up Python
         if: runner.environment != 'self-hosted'
@@ -243,13 +243,13 @@ jobs:
         if: runner.environment != 'self-hosted'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115  # v6.1.1
         with:
-          version: 10
+          version: "12"
 
       - name: Set up Node.js
         if: runner.environment != 'self-hosted'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
         with:
-          node-version: "22"
+          node-version: "26"
           cache: "pnpm"
           cache-dependency-path: ui/pnpm-lock.yaml
 

@@ -10,6 +10,21 @@ release below is the current one.
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- **The third-party notices match the bundled Insight UI.** `THIRD_PARTY_LICENSES.txt` in `tuvl-insight` had not been
+  regenerated after UI dependency updates, so up to 2.1.1 it listed older versions than the ones in the bundle (and the
+  old licence of `argparse`).
+
+### Changed
+
+- The Insight UI is built with Node.js 26, pnpm 12 and TypeScript 6, and its dependencies have minor updates. The unused
+  `minimatch` override is gone.
+
+---
+
 ## [2.1.1] — 2026-11-28
 
 **Coding agents get tuvl's knowledge and stop at the decisions that belong to a person.** Also safer dependency
