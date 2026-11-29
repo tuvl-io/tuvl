@@ -12,6 +12,16 @@ release below is the current one.
 
 ## [Unreleased]
 
+### Added
+
+- **An edition of the agent plugin for Anthropic's directory** (`plugins/tuvl/claude-directory/`): the Claude Code
+  agent, its helpers and the two skills, without hooks or scripts, which the directory takes only from verified
+  organisations.
+
+### Changed
+
+- `tuvl-install` points to uv's installation instructions instead of piping a downloaded script into a shell.
+
 ### Fixed
 
 - **The agent plugin passes Antigravity's strict validation.** Antigravity and Gemini CLI now share
