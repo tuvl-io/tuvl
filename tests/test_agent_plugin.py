@@ -16,7 +16,6 @@ MANIFESTS = (
     ".claude-plugin/plugin.json",
     "plugin.json",
     ".cursor-plugin/plugin.json",
-    ".antigravity-plugin/plugin.json",
     "gemini-extension.json",
 )
 
@@ -50,10 +49,15 @@ def test_the_claude_manifest_lists_files_that_exist() -> None:
             assert (PLUGIN / script).is_file(), script
 
 
-def test_the_context_files_stay_small_and_alike() -> None:
-    gemini = (PLUGIN / "GEMINI.md").read_text()
-    assert gemini == (PLUGIN / "rules" / "AGENTS.md").read_text()
-    assert len(gemini.splitlines()) <= 12
+def test_gemini_and_antigravity_share_one_small_context_file() -> None:
+    assert _json("gemini-extension.json")["contextFileName"] == "rules/AGENTS.md"
+    assert len((PLUGIN / "rules" / "AGENTS.md").read_text().splitlines()) <= 12
+
+
+def test_nothing_that_fails_antigravity_strict_validation() -> None:
+    # it loads rules only from rules/, and its own manifest would shadow the root plugin.json
+    assert not (PLUGIN / "GEMINI.md").exists()
+    assert not (PLUGIN / ".antigravity-plugin").exists()
 
 
 @pytest.mark.parametrize("name", ["tuvl-agent", "tuvl-install"])

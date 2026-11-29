@@ -63,11 +63,6 @@ SITES: tuple[Site, ...] = (
         re.compile(r'"version": "([^"]+)"'),
     ),
     Site(
-        "agent plugin version (Antigravity)",
-        "plugins/tuvl/.antigravity-plugin/plugin.json",
-        re.compile(r'"version": "([^"]+)"'),
-    ),
-    Site(
         "agent plugin version (Gemini CLI)",
         "plugins/tuvl/gemini-extension.json",
         re.compile(r'"version": "([^"]+)"'),

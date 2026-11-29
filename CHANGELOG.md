@@ -14,6 +14,9 @@ release below is the current one.
 
 ### Fixed
 
+- **The agent plugin passes Antigravity's strict validation.** Antigravity and Gemini CLI now share
+  `rules/AGENTS.md`, and Antigravity reads the root `plugin.json`, so it shows the plugin with a generic icon. The
+  plugin README's version pins name a tag that exists.
 - **The third-party notices match the bundled Insight UI.** `THIRD_PARTY_LICENSES.txt` in `tuvl-insight` had not been
   regenerated after UI dependency updates, so up to 2.1.1 it listed older versions than the ones in the bundle (and the
   old licence of `argparse`).
