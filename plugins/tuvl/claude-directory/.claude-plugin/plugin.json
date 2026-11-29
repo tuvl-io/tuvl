@@ -1,0 +1,18 @@
+{
+  "name": "tuvl",
+  "version": "2.1.1",
+  "description": "The tuvl agent: install tuvl, then spec, build, test, ship and deploy tuvl projects, with approval gates.",
+  "author": {
+    "name": "tuvl",
+    "url": "https://tuvl.org"
+  },
+  "homepage": "https://tuvl.org",
+  "repository": "https://github.com/tuvl-io/tuvl-agents",
+  "license": "Apache-2.0",
+  "keywords": [
+    "tuvl",
+    "workflow",
+    "spec-driven",
+    "agent"
+  ]
+}
