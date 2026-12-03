@@ -14,6 +14,16 @@ release below is the current one.
 
 ### Added
 
+- **Signed, encrypted plugin bundles.** `tuvl ship --format bundle` writes `dist/<name>-<version>.tuvlpkg`:
+  an uncompressed USTAR tar of a canonical `envelope.json`, its Ed25519 signature and the payload, encrypted
+  to a recipient with X25519 + HKDF-SHA256 + AES-256-GCM (`--encrypt-to`; `--no-encrypt` only on purpose). The
+  deterministic payload holds only runtime contracts, `code` agents and their local helpers, and the locks,
+  plus `bundle-manifest.json` (code agents, environment variables and egress hosts, read statically: agent
+  code is parsed, never imported) with a sha256 per file. Development files, `.env`, keys and symlinks never
+  enter it, and a hardcoded credential stops the ship. `tuvl verify bundle` checks the signature and payload
+  hash before it decrypts, then every file, within size and count limits; `tuvl generate key --type
+  bundle-sign|bundle-encrypt` makes the keypairs. Wire format and a test vector for other readers:
+  [docs/bundles.md](docs/bundles.md).
 - **An edition of the agent plugin for Anthropic's directory** (`plugins/tuvl/claude-directory/`): the Claude Code
   agent, its helpers and the two skills, without hooks or scripts, which the directory takes only from verified
   organisations.

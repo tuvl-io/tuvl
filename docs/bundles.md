@@ -1,0 +1,190 @@
+# Plugin bundles (`.tuvlpkg`)
+
+`tuvl ship --format bundle` packages a validated project as a **signed, encrypted plugin bundle**: only
+the runtime contracts, the Python `code` agents and the dependency locks, plus a static manifest that
+describes them. A host that runs bundles checks the signature and the payload hash before it decrypts
+anything, so a bundle can travel through untrusted storage.
+
+```bash
+tuvl generate key --type bundle-sign --write -o ~/.tuvl/keys/sign        # Ed25519: sign.key, sign.pub
+tuvl generate key --type bundle-encrypt --write -o ~/.tuvl/keys/host     # X25519 (the host keeps host.key)
+
+tuvl ship --format bundle --sign-key ~/.tuvl/keys/sign.key \
+  --encrypt-to ~/.tuvl/keys/host.pub --recipient-key-id host-2026-q4 --json
+
+tuvl verify bundle dist/refund_flow-0.1.0.tuvlpkg \
+  --verify-key ~/.tuvl/keys/sign.pub --decrypt-key ~/.tuvl/keys/host.key
+```
+
+Keep private keys outside the project. A key option takes a file holding the base64 key, a base64
+literal (public keys), or `env:NAME`.
+
+## What ship requires
+
+- **A signing key.** `--sign-key`, or `TUVL_BUNDLE_SIGN_KEY`. Without one nothing is written.
+- **A decision about encryption.** `--encrypt-to` (or `TUVL_BUNDLE_ENCRYPT_TO`) encrypts the payload;
+  `--no-encrypt` writes it in the clear on purpose. With neither, the ship stops.
+- **The usual gate**: validation (`--strict` fails on warnings, `pending` agents are errors), a current
+  `tuvl.lock`, declared imports for `agents/*.py`, the spec gate, a clean git tree, and a current
+  `uv.lock` (`--allow-unlocked-deps` lets a missing or stale one through).
+
+`--recipient-key-id` names the recipient key in the envelope (default: its fingerprint).
+`--json` prints one object on stdout:
+
+| Field | |
+|---|---|
+| `output_path` | the `.tuvlpkg` written |
+| `format` | `tuvl.bundle/v1` |
+| `encrypted` | whether the payload is encrypted |
+| `payload_sha256` | sha256 of the payload entry as stored (ciphertext when encrypted) |
+| `content_sha256` | sha256 of the plain `payload.tar.gz`, the same for the same files |
+| `signer_key_id`, `recipient_key_id` | key fingerprints / names (`recipient_key_id` is `null` unencrypted) |
+| `tuvl_version` | the tuvl version pinned in `tuvl.lock` |
+| `extras` | the tuvl extras the project needs |
+| `has_code_agents` | whether any `@agent` function was found |
+| `file_count` | files in the payload, the manifest included |
+
+A failure prints `{"ok": false, "error": {"code": …, "message": …}}` and exits 1.
+
+## What enters the payload
+
+Only these, and only as regular files (a symlink anywhere stops the ship):
+
+- `pyproject.toml`, `tuvl.lock`, `uv.lock`, `config.yaml`, `.tuvl/system.yaml`, `.tuvl/telemetry.yaml`
+- every YAML file whose documents are all runtime kinds: `Workflow`, `ModelDefinition`, `AgentModel`,
+  `DataSource`, `RedisConfig`, `EmbeddingRegistry`, `EmbeddingConfig`, `CollectionRegistry`,
+  `CollectionConfig`, `FederationProvider`, `RoleSeed`, `EnvConfig`, `Artifact`, `Storage`,
+  `SystemConfig`, `TelemetryConfig`, `ProjectConfig` (a file that mixes these with other kinds stops
+  the ship)
+- prose artifacts `artifacts/**/*.md`
+- `agents/**/*.py` and the project modules agent code imports (followed transitively)
+
+Never: `.env*`, keys and certificates (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `*signing_key*`,
+`id_ed25519*` — one among the collected files stops the ship), `specs/`, `tests/`, `fixtures/`,
+`deploy/`, hidden directories (`.agents/`, `.claude/`, `.git/`, `.github/`, `.venv/`, …), caches,
+`dist/`, `node_modules/`, `AGENTS.md`, `CLAUDE.md`, `README.md`, `RUN.md`, `run.sh`, `Dockerfile`, and
+`Test` / `TaskPlan` documents.
+
+Before packing, every collected file is scanned for hardcoded credentials (`sk-…`, `AKIA…`, `ghp_…`,
+`xox…-`, private key blocks). A match stops the ship and names the file and line, not the value; use
+an `${ENV_VAR}` reference instead.
+
+Agent code is read with `ast.parse` only. Nothing in the project is imported or run while bundling.
+
+## Wire format `tuvl.bundle/v1`
+
+A `.tuvlpkg` is an **uncompressed POSIX USTAR tar** with exactly three regular-file entries, in order:
+
+1. `envelope.json` (at most 64 KiB)
+2. `envelope.sig`: the raw 64-byte Ed25519 signature over the exact bytes of `envelope.json`
+3. `payload.tar.gz.enc` when encrypted, otherwise `payload.tar.gz`
+
+Every header has uid/gid 0, empty user and group names, mtime 0 and mode `0644`.
+
+### `envelope.json`
+
+UTF-8 JSON with sorted keys and no whitespace (`json.dumps(sort_keys=True, separators=(",", ":"))`).
+It names no project files.
+
+```json
+{
+  "created_at": "2026-12-03T14:00:00Z",
+  "encrypted": true,
+  "encryption": {
+    "alg": "X25519-HKDF-SHA256-AES256GCM",
+    "ephemeral_pub": "<base64, 32 bytes>",
+    "nonce": "<base64, 12 bytes>",
+    "recipient_key_id": "host-2026-q4"
+  },
+  "extras": ["mcp"],
+  "format": "tuvl.bundle/v1",
+  "payload_name": "payload.tar.gz.enc",
+  "payload_sha256": "<hex sha256 of entry 3>",
+  "payload_size_bytes": 184320,
+  "project_name": "refund_flow",
+  "project_version": "0.1.0",
+  "signer": {
+    "alg": "Ed25519",
+    "key_id": "<first 16 hex chars of sha256(raw public key)>",
+    "public_key": "<base64, 32 bytes>"
+  },
+  "tuvl_version": "2.1.1"
+}
+```
+
+Unencrypted: `"encrypted": false`, `"encryption": null`, `"payload_name": "payload.tar.gz"`.
+`created_at` follows `SOURCE_DATE_EPOCH` when it is set.
+
+Keys are raw 32-byte values in standard RFC 4648 base64 (with padding).
+
+### Payload
+
+`payload.tar.gz` is a USTAR tar of the collected files plus `bundle-manifest.json`, members sorted by
+path (relative POSIX paths), headers normalized as above, compressed with gzip at level 9 with mtime 0
+and an empty file name. The same files give the same `content_sha256`.
+
+### Encryption
+
+1. A fresh X25519 ephemeral key; `shared = X25519(ephemeral_priv, recipient_pub)`.
+2. `key = HKDF-SHA256(shared, length=32, salt=ephemeral_pub ‖ recipient_pub, info="tuvl.bundle/v1:enc")`.
+3. A random 12-byte nonce.
+4. `aad = "tuvl.bundle/v1|" ‖ recipient_key_id ‖ "|" ‖ signer_key_id ‖ "|" ‖ ephemeral_pub ‖ recipient_pub`
+   (strings UTF-8, keys raw bytes).
+5. `payload.tar.gz.enc = AES-256-GCM(key, nonce, payload.tar.gz, aad)`, the 16-byte tag appended.
+
+The signer's key id is bound into the AAD, so a ciphertext re-signed under another key does not decrypt.
+
+### Reading a bundle
+
+A reader rejects the bundle at the first failure, in this order:
+
+1. The outer tar is USTAR with exactly the three entries above, regular files only, sizes within limits.
+2. `envelope.sig` verifies over the raw `envelope.json` bytes with the **trusted** public key, before
+   the JSON is parsed. The envelope's `signer` must match that key.
+3. `payload_name`, `payload_sha256` and `payload_size_bytes` match entry 3.
+4. Decrypt (recompute the AAD from the envelope and the trusted signer key).
+5. Gunzip with a cap of 50 MiB; the inner tar holds at most 2000 regular files with safe relative
+   names (no `..`, `.`, empty segments, leading `/`, backslashes, or case-insensitive duplicates).
+6. `bundle-manifest.json` lists exactly the other files, and each sha256 matches.
+
+`tuvl verify bundle` does all of this in memory. Without a decryption key it stops after step 3 and
+says the payload was not checked.
+
+## `bundle-manifest.json`
+
+```json
+{
+  "manifest_version": "1",
+  "project": {"name": "refund_flow", "version": "0.1.0", "python_requires": ">=3.13",
+              "tuvl_version": "2.1.1", "extras": ["mcp"]},
+  "locks": {"tuvl_lock_sha256": "…", "uv_lock_sha256": "…", "pyproject_sha256": "…"},
+  "runtime_summary": {
+    "has_code_agents": true,
+    "code_agents": [{"agent_id": "score_ticket", "module": "agents.score_ticket",
+                     "function": "score_ticket", "file": "agents/score_ticket.py",
+                     "is_async": true, "imports": ["decimal", "httpx", "tuvl"]}],
+    "workflows": ["refund_flow"],
+    "models": ["Order", "Refund"],
+    "declared_env_vars": [{"name": "OPENAI_API_KEY", "secret": true, "required": true}],
+    "declared_egress_hosts": ["api.openai.com", "api.stripe.com", "mcp.internal.example.com"]
+  },
+  "file_hashes": {"agents/score_ticket.py": "…", "pyproject.toml": "…"}
+}
+```
+
+- `code_agents`: `@agent("…")` functions in the top-level `agents/*.py` files the runtime loads. The
+  name must be a string literal.
+- `declared_env_vars`: `EnvConfig` variables, then every other `${VAR}` reference in the contracts and
+  each model provider's key variable. Names and flags only, never values. A reference with a default
+  (`${VAR:…}`) is not required; for undeclared variables `secret` is guessed from the name.
+- `declared_egress_hosts`: hosts of literal `http(s)`/`ws(s)` URLs under `url`, `base_url`, `api_base`,
+  `endpoint` and `server_url` keys (`http` tools, MCP artifacts, webhooks), plus each model provider's
+  default endpoint. A host written as `${VAR}` cannot be known statically and is left out.
+- `file_hashes`: every payload file except the manifest.
+
+## Test vector
+
+`tests/bundle/vectors/v1/` holds a fixed encrypted bundle for other implementations:
+`bundle.tuvlpkg`, `verify_key.b64` (Ed25519 public), `decrypt_key.b64` (X25519 private) and
+`expected.json` (the envelope, `content_sha256` and the manifest). Regenerate it with
+`uv run python -m tests.bundle.vector tests/bundle/vectors/v1`.

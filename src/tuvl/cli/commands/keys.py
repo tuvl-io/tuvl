@@ -8,6 +8,8 @@ automatically; production fails closed and points the operator here.
 * ``tuvl generate key`` — print a fresh 64-hex Ed25519 private key (plus the
   ``.env`` line to paste), or write it straight into the project ``.env`` with
   ``--write``.
+* ``tuvl generate key --type bundle-sign|bundle-encrypt`` — an Ed25519 or X25519
+  keypair for ``tuvl ship --format bundle``, as raw 32-byte keys in base64.
 """
 
 from __future__ import annotations
@@ -37,6 +39,71 @@ def _generate_hex() -> str:
     return generate_private_key_hex()
 
 
+_BUNDLE_TYPES = {
+    "bundle-sign": ("Ed25519", "TUVL_BUNDLE_SIGN_KEY", "--verify-key"),
+    "bundle-encrypt": ("X25519", "TUVL_BUNDLE_DECRYPT_KEY", "--encrypt-to"),
+}
+
+
+def _write_secret(path: Path, content: str, *, force: bool) -> None:
+    if path.exists() and not force:
+        console.print(f"[red]{path} exists. Re-run with --force to overwrite.[/red]")
+        raise typer.Exit(1)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(content)
+    os.chmod(path, 0o600)
+
+
+def _bundle_key(
+    key_type: str, *, write: bool, force: bool, out: Path | None, as_json: bool
+) -> None:
+    import json
+
+    from tuvl.bundle import crypto
+
+    alg, private_env, public_flag = _BUNDLE_TYPES[key_type]
+    private, public = (
+        crypto.generate_sign_keypair()
+        if key_type == "bundle-sign"
+        else crypto.generate_encrypt_keypair()
+    )
+    result = {
+        "type": key_type,
+        "alg": alg,
+        "key_id": crypto.key_id(public),
+        "public_key": crypto.b64e(public),
+    }
+    if write:
+        stem = out or Path(key_type)
+        private_path, public_path = stem.with_suffix(".key"), stem.with_suffix(".pub")
+        _write_secret(private_path, crypto.b64e(private) + "\n", force=force)
+        _write_secret(public_path, crypto.b64e(public) + "\n", force=force)
+        os.chmod(public_path, 0o644)
+        result |= {"private_key_path": str(private_path), "public_key_path": str(public_path)}
+    else:
+        result["private_key"] = crypto.b64e(private)
+    if as_json:
+        print(json.dumps(result, sort_keys=True))
+        return
+    lines = [f"[bold]{alg}[/bold] key id [cyan]{result['key_id']}[/cyan]"]
+    if write:
+        lines += [
+            f"private: [bold]{result['private_key_path']}[/bold] (0600)",
+            f"public:  [bold]{result['public_key_path']}[/bold]",
+        ]
+    else:
+        lines += [f"private: {result['private_key']}", f"public:  {result['public_key']}"]
+    lines.append(
+        f"\n[dim]Keep the private key secret (or set it in {private_env}); share the public key "
+        f"for {public_flag}.[/dim]"
+    )
+    console.print(
+        Panel("\n".join(lines), title=f"[green]{key_type} key[/green]", border_style="green")
+    )
+
+
 @keys_app.command("generate")
 def generate_cmd(
     write: bool = typer.Option(
@@ -60,8 +127,28 @@ def generate_cmd(
         help="Project directory whose .env to update (with --write).",
         file_okay=False,
     ),
+    key_type: str = typer.Option(
+        "signing",
+        "--type",
+        help="signing (TUVL_SIGNING_KEY for access tokens), bundle-sign (Ed25519 keypair) or "
+        "bundle-encrypt (X25519 keypair) for `tuvl ship --format bundle`.",
+    ),
+    out: Path | None = typer.Option(
+        None,
+        "--out",
+        "-o",
+        help="Bundle keys with --write: path stem for <stem>.key and <stem>.pub "
+        "(default: ./<type>). Keep it outside the project.",
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Bundle keys: machine-readable output."),
 ) -> None:
-    """Generate a persistent Ed25519 private key for signing access tokens."""
+    """Generate a key: the access-token signing key, or a bundle signing or encryption keypair."""
+    if key_type in _BUNDLE_TYPES:
+        _bundle_key(key_type, write=write, force=force, out=out, as_json=as_json)
+        return
+    if key_type != "signing":
+        console.print("[red]--type is signing, bundle-sign or bundle-encrypt.[/red]")
+        raise typer.Exit(2)
     key_hex = _generate_hex()
     env_line = f"{_ENV_VAR}={key_hex}"
 

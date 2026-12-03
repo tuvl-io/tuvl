@@ -328,6 +328,10 @@
   "hidden": true
  },
  {
+  "command": "verify bundle",
+  "hidden": false
+ },
+ {
   "command": "verify lock",
   "hidden": true
  },

@@ -377,7 +377,7 @@ def ship_cmd(
         "image",
         "--format",
         help="image (a docker image and a Helm chart), archive (the runtime files as a project "
-        "you run with uv) or both.",
+        "you run with uv), both, or bundle (a signed, encrypted .tuvlpkg plugin bundle).",
     ),
     archive_format: str = typer.Option("tar.gz", "--archive-format", help="tar.gz or zip."),
     out: Path = typer.Option(Path("dist"), "--out", help="Where the archive is written."),
@@ -404,12 +404,66 @@ def ship_cmd(
         help="Add a Laya decision server (laya-serve) to the Helm chart. "
         "Default: on when an AgentModel uses provider: laya.",
     ),
+    output: Path | None = typer.Option(
+        None,
+        "--output",
+        "-o",
+        help="bundle: where the .tuvlpkg is written (default dist/<name>-<version>.tuvlpkg).",
+    ),
+    sign_key: str | None = typer.Option(
+        None,
+        "--sign-key",
+        help="bundle: Ed25519 private key (a file holding base64, or env:NAME). "
+        "Default: TUVL_BUNDLE_SIGN_KEY. Required.",
+    ),
+    encrypt_to: str | None = typer.Option(
+        None,
+        "--encrypt-to",
+        help="bundle: recipient X25519 public key (a file holding base64, or base64). "
+        "Default: TUVL_BUNDLE_ENCRYPT_TO.",
+    ),
+    recipient_key_id: str | None = typer.Option(
+        None,
+        "--recipient-key-id",
+        help="bundle: the recipient key's name in the envelope (default: its fingerprint).",
+    ),
+    no_encrypt: bool = typer.Option(
+        False, "--no-encrypt", help="bundle: write the payload unencrypted, on purpose."
+    ),
+    allow_unlocked_deps: bool = typer.Option(
+        False,
+        "--allow-unlocked-deps",
+        help="bundle: ship although uv.lock is missing or stale.",
+    ),
+    as_json: bool = typer.Option(
+        False, "--json", help="bundle: print the result as JSON on stdout (logs go to stderr)."
+    ),
 ) -> None:
-    """Package the project for production — validate, containerize, and emit a Helm chart."""
+    """Package the project for production — validate, containerize, and emit a Helm chart.
+
+    ``--format bundle`` writes a signed (and normally encrypted) .tuvlpkg plugin bundle instead.
+    """
     project_dir = project_dir.resolve()
+    if fmt == "bundle":
+        _ship_bundle(
+            project_dir,
+            strict=strict,
+            extra=tuple(extra),
+            allow_incomplete=allow_incomplete,
+            allow_dirty=allow_dirty,
+            output=output,
+            sign_key=sign_key,
+            encrypt_to=encrypt_to,
+            recipient_key_id=recipient_key_id,
+            no_encrypt=no_encrypt,
+            allow_unlocked_deps=allow_unlocked_deps,
+            as_json=as_json,
+        )
+        return
     if fmt not in ("image", "archive", "both") or archive_format not in ("tar.gz", "zip"):
         console.print(
-            "[red]--format is image, archive or both; --archive-format is tar.gz or zip.[/red]"
+            "[red]--format is image, archive, both or bundle; "
+            "--archive-format is tar.gz or zip.[/red]"
         )
         raise typer.Exit(2)
     want_image, want_archive = fmt in ("image", "both"), fmt in ("archive", "both")
@@ -769,3 +823,121 @@ def _build_archive(
         f"[green]✓ archive[/green] {shown} ({built.files} files, sha256 {built.sha256[:16]}…)"
     )
     return built
+
+
+def _ship_bundle(
+    project_dir: Path,
+    *,
+    strict: bool,
+    extra: tuple[str, ...],
+    allow_incomplete: bool,
+    allow_dirty: bool,
+    output: Path | None,
+    sign_key: str | None,
+    encrypt_to: str | None,
+    recipient_key_id: str | None,
+    no_encrypt: bool,
+    allow_unlocked_deps: bool,
+    as_json: bool,
+) -> None:
+    from tuvl.bundle import BundleError
+    from tuvl_insight.cli.commands import ship_bundle
+
+    global console
+    previous = console
+    if as_json:
+        console = Console(stderr=True)
+    error: BundleError | None = None
+    try:
+        out = _bundle_steps(
+            project_dir,
+            strict=strict,
+            extra=extra,
+            allow_incomplete=allow_incomplete,
+            allow_dirty=allow_dirty,
+            output=output,
+            keys=ship_bundle.resolve_keys(
+                sign_key=sign_key,
+                encrypt_to=encrypt_to,
+                recipient_key_id=recipient_key_id,
+                no_encrypt=no_encrypt,
+            ),
+            allow_unlocked_deps=allow_unlocked_deps,
+        )
+    except BundleError as exc:
+        error = exc
+        console.print(f"[red bold]Ship aborted — {exc.code}:[/red bold] {escape(exc.message)}")
+    except typer.Exit as exc:
+        if not exc.exit_code:
+            raise
+        error = BundleError("gate_failed", "the ship gate failed; details are on stderr")
+    finally:
+        console = previous
+    if error is not None:
+        if as_json:
+            print(json.dumps({"ok": False, "error": error.as_dict()}, sort_keys=True))
+        raise typer.Exit(1)
+    if as_json:
+        print(json.dumps(out, sort_keys=True))
+
+
+def _bundle_steps(
+    project_dir: Path,
+    *,
+    strict: bool,
+    extra: tuple[str, ...],
+    allow_incomplete: bool,
+    allow_dirty: bool,
+    output: Path | None,
+    keys: Any,
+    allow_unlocked_deps: bool,
+) -> dict[str, Any]:
+    from tuvl.bundle import BundleError
+    from tuvl_insight import audit
+    from tuvl_insight.cli.commands import ship_bundle
+
+    if not (project_dir / "pyproject.toml").exists():
+        raise BundleError("missing_file", "pyproject.toml is required")
+    slug, version = _project_meta(project_dir)
+    console.print(f"[bold]tuvl ship --format bundle[/bold] — {slug} v{version}")
+    console.print("\n[bold]Step 1/2 — validate[/bold]")
+    result, known_models, known_agents, known_llms = run_validation(project_dir)
+    for issue in result.issues:
+        if issue.code in _SHIP_ERRORS:
+            issue.severity = "error"
+    if result.errors or (strict and result.warnings):
+        _print_report(result, project_dir, known_models, known_agents, known_llms)
+        raise BundleError("validation_failed", "fix validation issues first")
+    console.print("[green]✓ Validation passed[/green]")
+    locked_version = _check_lock(project_dir)
+    extras = _resolve_extras(project_dir, extra)
+    commit = _run_gate(
+        project_dir,
+        allow_incomplete=allow_incomplete,
+        allow_dirty=allow_dirty,
+        strict_lock=not allow_unlocked_deps,
+    )
+    console.print("\n[bold]Step 2/2 — bundle[/bold]")
+    out = ship_bundle.build(
+        console,
+        project_dir,
+        keys=keys,
+        tuvl_version=locked_version,
+        extras=extras,
+        output=output,
+        allow_unlocked_deps=allow_unlocked_deps,
+    )
+    audit.emit(
+        project_dir,
+        "ship.packaged",
+        command="ship",
+        entities=[slug],
+        detail=f"{slug} {version}",
+        refs={
+            "git_commit": commit,
+            "format": "bundle",
+            "payload_sha256": out["payload_sha256"],
+            "content_sha256": out["content_sha256"],
+        },
+    )
+    return out
