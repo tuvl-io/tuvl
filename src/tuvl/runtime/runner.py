@@ -36,6 +36,7 @@ from tuvl.contract.schema import WorkflowDocument, duration_seconds
 from tuvl.contract.signals import is_reserved
 from tuvl.contract.tel import compile_template
 from tuvl.contract.types import ModelResolver, build_model, registry_resolver
+from tuvl.core import env as runtime_env
 from tuvl.core.engine.hooks import emit_hooks
 from tuvl.runtime import code as _code  # noqa: F401 — registers the code engine
 from tuvl.runtime import decide as _decide  # noqa: F401 — registers the decide engine
@@ -712,7 +713,7 @@ class Runner:
     async def fail(
         self, s: AsyncSession, run_id: uuid.UUID, lease: Lease, error_type: str, message: str
     ) -> None:
-        error = {"error_type": error_type, "message": message, "agent_id": None}
+        error = {"error_type": error_type, "message": runtime_env.redact(message), "agent_id": None}
         if await queue.release(s, run_id, lease.owner, "failed", error=error):
             await journal.append_event(s, run_id, "run_failed", payload=error)
 

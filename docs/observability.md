@@ -309,9 +309,10 @@ spec:
   that declares it `secure`.
 
 While a [bundle](bundles.md#serving-a-bundle) runs, the values of secret environment variables (those its manifest
-marks secret, the engine's own secrets, and any variable named like a key, secret, token, password or credential)
-are replaced by `*****` wherever they appear in a log line, tracebacks included (values shorter than six
-characters are left alone).
+marks secret, the engine's own secrets, any variable named like a key, secret, token, password or credential, and
+the password inside any connection URL) are replaced by `*****` in log lines (tracebacks included), in the error
+messages a run records and returns, and in exported trace spans. Values shorter than six characters, and anything
+derived from a secret, are not recognised.
 
 Two registries are built at startup from every loaded `ModelDefinition`: `SECURE_FIELDS` (the names) and
 `SECURE_BY_MODEL` (model → names).

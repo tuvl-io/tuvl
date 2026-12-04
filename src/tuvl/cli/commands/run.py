@@ -2,6 +2,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import typer
 from rich.console import Console
@@ -203,15 +204,17 @@ def _serve_bundle(
     forwarded_allow_ips: str | None,
     limit_max_requests: int | None,
 ) -> None:
-    import asyncio
     import atexit
 
     import uvicorn
     from dotenv import dotenv_values
 
-    from tuvl.bundle import BundleError
+    from tuvl.bundle import BundleError, crypto
     from tuvl.bundle.runtime import BundleRuntime
+    from tuvl.core import env as runtime_env
 
+    # a .env in the current directory must not choose the trusted key or configure the bundle
+    runtime_env.drop_env_file_values()
     verify = verify_key or (
         "env:TUVL_BUNDLE_VERIFY_KEY" if os.environ.get("TUVL_BUNDLE_VERIFY_KEY") else None
     )
@@ -223,16 +226,30 @@ def _serve_bundle(
     decrypt = decrypt_key or (
         "env:TUVL_BUNDLE_DECRYPT_KEY" if os.environ.get("TUVL_BUNDLE_DECRYPT_KEY") else None
     )
+    try:
+        trusted = crypto.resolve_key(verify, what="--verify-key")
+        private = crypto.resolve_key(decrypt, what="--decrypt-key") if decrypt else None
+    except BundleError as exc:
+        console.print(f"[red]✗ {exc.code}:[/red] {exc.message}")
+        raise typer.Exit(1) from exc
+    # the private key is not left where the bundle's code can read it
+    private_names = {"TUVL_BUNDLE_DECRYPT_KEY"}
+    if decrypt and decrypt.startswith("env:"):
+        private_names.add(decrypt[4:])
+    for name in private_names:
+        os.environ.pop(name, None)
     env = dict(os.environ)
     if env_file is not None:
         env.update({k: v for k, v in dotenv_values(env_file).items() if v is not None})
+        for name in private_names:
+            env.pop(name, None)
     env["TUVL_WORKER_CONCURRENCY"] = str(concurrency)
     env["TUVL_SHUTDOWN_DRAIN_SECONDS"] = str(drain_timeout)
     if allow_hosts:
         env["TUVL_ALLOWED_HOSTS"] = ",".join(allow_hosts)
     try:
         prepared = BundleRuntime.prepare(
-            path, verify_key=verify, decrypt_key=decrypt, extract_dir=extract_dir
+            path, verify_key=trusted, decrypt_key=private, extract_dir=extract_dir
         )
     except BundleError as exc:
         console.print(f"[red]✗ {exc.code}:[/red] {exc.message}")
@@ -272,7 +289,38 @@ def _serve_bundle(
         finally:
             await running.close()
 
-    asyncio.run(serve())
+    _run_then_signal(serve, server, prepared.cleanup)
+
+
+def _run_then_signal(serve: Any, server: Any, cleanup: Any) -> None:
+    """Run *serve*; a stop signal ends the process only after the extracted bundle is removed.
+
+    uvicorn raises the signal again as soon as it has shut down, which would kill the process
+    before any cleanup, so it is caught here and raised once *cleanup* has run.
+    """
+    import asyncio
+    import signal
+
+    received: list[int] = []
+
+    def remember(signum: int, _frame: Any) -> None:
+        received.append(signum)
+        server.should_exit = True
+
+    caught = [
+        signal.SIGINT,
+        signal.SIGTERM,
+        *([signal.SIGHUP] if hasattr(signal, "SIGHUP") else []),
+    ]
+    previous = {number: signal.signal(number, remember) for number in caught}
+    try:
+        asyncio.run(serve())
+    finally:
+        cleanup()
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+    if received:
+        signal.raise_signal(received[-1])
 
 
 run_cmd = serve_cmd

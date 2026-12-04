@@ -17,7 +17,8 @@ tuvl verify bundle dist/refund_flow-0.1.0.tuvlpkg \
 ```
 
 Keep private keys outside the project. A key option takes a file holding the base64 key, a base64
-literal (public keys), or `env:NAME`.
+literal (public keys), or `env:NAME`. The `TUVL_BUNDLE_*` variables are never taken from a `.env` file, and
+`tuvl verify bundle` reads nothing from one.
 
 ## What ship requires
 
@@ -193,10 +194,11 @@ The bundle is verified and decrypted, extracted read-only into a private (`0700`
 its contracts are validated and its code agents imported; then the engine starts in production mode with
 `os.environ` plus `--env-file`, and the directory is removed at shutdown. Nothing from an unverified
 bundle is ever imported. `--extract-dir` extracts into a directory you own (missing, or empty and `0700`)
-and leaves it there. `TUVL_BUNDLE_VERIFY_KEY` and
+and leaves it there. The directory is removed when the server
+stops, also on `SIGINT`, `SIGTERM` and `SIGHUP`; a process killed outright (`SIGKILL`, power loss) leaves it behind. `TUVL_BUNDLE_VERIFY_KEY` and
 `TUVL_BUNDLE_DECRYPT_KEY` can stand in for the two key options; they are read from the process environment, not
-from `--env-file`. As with other commands, a `.env` in the current directory is loaded into that environment
-(a variable already set wins), so run from a directory you trust or pass `--verify-key`. A bundle app never has dev routes or Insight. One process serves one bundle; run more
+from `--env-file`. Nothing from a `.env` in the current directory is used: not the keys, not any other variable
+(pass a file with `--env-file`). The decryption key is removed from the environment before any bundle code is imported. A bundle app never has dev routes or Insight. One process serves one bundle; run more
 instances to scale.
 
 ### Embedding: `BundleRuntime`
@@ -219,6 +221,9 @@ running = prepared.start(env=secrets, role="all", code_executor=None, production
 await running.close()
 ```
 
+A host must reach `close()` itself on every way out. uvicorn, for one, raises a stop signal again as soon as it has
+shut down, which ends the process unless the host catches the signal first.
+
 `prepare()` reads no environment variable, opens no connection, starts no task and binds nothing:
 `${VAR}` references stay as written (`prepared.documents`), the workflows are validated
 (`prepared.workflows`) and the `@agent` functions are imported into a registry of the bundle's own
@@ -230,7 +235,9 @@ started.
 `start(env=…)` checks every required variable of the manifest (and `TUVL_SIGNING_KEY` when `production`)
 and raises `MissingRuntimeEnvError` naming the missing ones, never a value. The engine then reads its
 configuration from `env` alone; nothing is written to `os.environ`, and secret values (declared secrets,
-engine secrets and any variable named like a key, token or password) are replaced by `*****` in logs.
+engine secrets, any variable named like a key, token or password, and the password inside any connection URL)
+are replaced by `*****` in logs, in the error messages a run records and returns, and in trace spans. Values
+shorter than six characters, and anything derived from a secret (encoded, truncated), are not recognised.
 `running.context` holds the role, the executor and the environment; `running.close()` closes pools and
 background work if the server did not, restores the process and removes the temporary directory.
 

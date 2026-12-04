@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from tuvl.contract.schema import WorkflowDocument
 from tuvl.contract.signals import is_reserved
 from tuvl.contract.types import ModelResolver, TypeRef, build_model, parse_field
+from tuvl.core import env as runtime_env
 
 
 @dataclass
@@ -40,6 +41,10 @@ class AgentResult:
     suspend: Literal["waiting_human", "waiting_approval", "paused"] | None = None
     #: Engine-specific detail to journal (decision source, http status, …).
     detail: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        # the message is journaled and returned to callers
+        self.message = runtime_env.redact(self.message)
 
 
 @dataclass

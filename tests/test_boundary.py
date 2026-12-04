@@ -36,6 +36,7 @@ ENGINE_SURFACE: dict[str, str] = {
     "tuvl.core.system_config": ".tuvl/system.yaml: the API surface settings the dev API edits",
     "tuvl.core.project_info": "the project record (id, name, registry) shown and edited by Insight",
     "tuvl.core.logger": "structured logging",
+    "tuvl.core.env": "keep bundle keys a project's .env added out of `ship --format bundle`",
     "tuvl.core.dev.project": "the project directory the dev API works on",
     "tuvl.core.artifacts.kinds": "artifact types and size limits, for artifact lint and the editor",
     "tuvl.core.artifacts.loader": "resolve artifact sources the way the engine does",

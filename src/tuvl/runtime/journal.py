@@ -24,6 +24,7 @@ import sqlalchemy as sa
 from pydantic_core import to_jsonable_python
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from tuvl.core import env as runtime_env
 from tuvl.runtime import wakeup
 from tuvl.runtime.models import SystemRun, SystemRunCheckpoint, SystemRunEvent
 
@@ -154,6 +155,9 @@ async def append_event(
     if type not in EVENT_TYPES:
         raise JournalError(f"unknown journal event type {type!r}")
     data = redact(to_json(payload or {}))
+    for key in ("message", "error"):
+        if key in data:
+            data[key] = runtime_env.redact(data[key])
     size = len(json.dumps(data, separators=(",", ":")))
     if size > MAX_EVENT_PAYLOAD_BYTES:
         data = {"_truncated": True, "bytes": size}

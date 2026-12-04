@@ -29,7 +29,10 @@ def resolve_keys(
 ) -> Keys:
     """Fail closed: a signing key is required, and so is a recipient unless --no-encrypt."""
     from tuvl.bundle import crypto
+    from tuvl.core import env as runtime_env
 
+    # a project's .env must not choose who signs or who can decrypt
+    runtime_env.drop_env_file_values("TUVL_BUNDLE_")
     sign_spec = sign_key or (
         "env:TUVL_BUNDLE_SIGN_KEY" if os.environ.get("TUVL_BUNDLE_SIGN_KEY") else None
     )

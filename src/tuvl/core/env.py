@@ -9,12 +9,15 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterable, Mapping
+from pathlib import Path
 from types import MappingProxyType
-from typing import overload
+from typing import Any, overload
+from urllib.parse import unquote, urlsplit
 
 _installed: Mapping[str, str] | None = None
 _host_mode = False
 _secret_values: frozenset[str] = frozenset()
+_from_env_files: set[str] = set()
 
 #: Shorter values are not redacted from logs: they would match ordinary text.
 _MIN_SECRET_LENGTH = 6
@@ -35,6 +38,23 @@ def get(name: str, default: str | None = None) -> str | None:
     return environ().get(name, default)
 
 
+def load_env_file(path: Path) -> None:
+    """Load a ``.env`` into ``os.environ`` (a variable already set wins), remembering what it added."""
+    from dotenv import load_dotenv
+
+    before = set(os.environ)
+    load_dotenv(path, override=False)
+    _from_env_files.update(set(os.environ) - before)
+
+
+def drop_env_file_values(prefix: str = "") -> None:
+    """Take out of ``os.environ`` what a ``.env`` added, for settings a file in a directory must not
+    supply (bundle keys, the environment of a served bundle)."""
+    for name in [n for n in _from_env_files if n.startswith(prefix)]:
+        os.environ.pop(name, None)
+        _from_env_files.discard(name)
+
+
 def installed() -> bool:
     return _installed is not None
 
@@ -46,10 +66,11 @@ def install(env: Mapping[str, str], *, secret_names: Iterable[str] = ()) -> None
         raise RuntimeError("an environment is already installed in this process")
     snapshot = MappingProxyType(dict(env))
     _installed = snapshot
+    named = [snapshot.get(name) or "" for name in secret_names]
     _secret_values = frozenset(
         value
-        for name in secret_names
-        if len(value := snapshot.get(name) or "") >= _MIN_SECRET_LENGTH
+        for value in (*named, *_url_passwords(snapshot.values()))
+        if len(value) >= _MIN_SECRET_LENGTH
     )
 
 
@@ -59,9 +80,49 @@ def uninstall() -> None:
     _secret_values = frozenset()
 
 
+def _url_passwords(values: Iterable[str]) -> Iterable[str]:
+    """Passwords inside connection URLs, whatever the variable holding one is called."""
+    for value in values:
+        if "://" not in value:
+            continue
+        try:
+            password = urlsplit(value).password
+        except ValueError:
+            continue
+        if password:
+            yield password
+            yield unquote(password)
+
+
 def secret_values() -> frozenset[str]:
-    """Values of the installed environment's secret variables, for log redaction."""
+    """The installed environment's secret values, and the passwords in its URLs."""
     return _secret_values
+
+
+def redact(value: Any) -> Any:
+    """*value* with every secret value replaced by ``*****``, at any depth. Unchanged when no
+    environment is installed."""
+    if not _secret_values:
+        return value
+    # longest first, so a secret that contains another is replaced whole
+    return _replace(value, sorted(_secret_values, key=len, reverse=True))
+
+
+def _replace(value: Any, secrets: list[str]) -> Any:
+    if value is None or isinstance(value, bool | int | float):
+        return value
+    if isinstance(value, str):
+        for secret in secrets:
+            value = value.replace(secret, "*****")
+        return value
+    if isinstance(value, Mapping):
+        return {k: _replace(v, secrets) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        items = [_replace(v, secrets) for v in value]
+        return items if isinstance(value, list) else tuple(items)
+    # an exception or other object is rendered by whoever writes it out
+    text = repr(value)
+    return _replace(text, secrets) if any(s in text or s in str(value) for s in secrets) else value
 
 
 def enter_host_mode() -> None:
