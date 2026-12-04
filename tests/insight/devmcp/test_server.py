@@ -68,6 +68,8 @@ async def test_tools_listed_by_mode(project: Path) -> None:
         "get_run_events",
         "codegen",
         "test",
+        "bundle_preview",
+        "verify_bundle",
     } <= read
     assert not read & {"codegen_write", "run_workflow", "pin_fixture", "spec_analyse", "spec_apply"}
     write = {t.name for t in await build_server(project, allow_write=True).list_tools()}
@@ -115,3 +117,26 @@ def test_refuses_production(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TUVL_ENV", "production")
     result = CliRunner().invoke(app, ["serve", "mcp"])
     assert result.exit_code == 1 and "development tool" in result.output
+
+
+async def test_bundle_tools_read_without_signing_or_private_keys(project: Path) -> None:
+    from tests.bundle import runtime_project, vector
+    from tuvl.bundle import crypto
+
+    server = build_server(project)
+    preview = await call(server, "bundle_preview")
+    assert preview["ok"] and preview["code_agents"] is not None
+    assert "workflows" in preview and not any(f.endswith(".env") for f in preview["files"])
+    assert not (project / "dist").exists()
+
+    source = project / ".tuvl" / "bundle-src"
+    packed = runtime_project.bundle(source, project / "screening.tuvlpkg")
+    public = crypto.b64e(crypto.sign_public(vector.SIGN_SEED))
+    checked = await call(server, "verify_bundle", path=packed.name, verify_key=public)
+    assert checked["ok"] and checked["encrypted"] and not checked["payload_checked"]
+    wrong = await call(server, "verify_bundle", path=packed.name, verify_key=crypto.b64e(bytes(32)))
+    assert not wrong["ok"]
+    outside = await call(server, "verify_bundle", path="../x.tuvlpkg", verify_key=public)
+    assert outside["error"]["code"] == "outside_project"
+    from_env = await call(server, "verify_bundle", path=packed.name, verify_key="env:HOME")
+    assert from_env["error"]["code"] == "bad_key"

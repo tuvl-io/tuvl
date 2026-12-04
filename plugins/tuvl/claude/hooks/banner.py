@@ -16,6 +16,6 @@ if tuvl:
 banner = f"""tuvl agent · {version}
   install/upgrade tuvl · new project · spec · plan & build · test & harden · review
   UI · upgrade project · ship · deploy · run workflows
-  Installs, deploys, publishes, tags, merges and host changes wait for your go."""
+  Installs, deploys, publishes, signing, tags, merges and host changes wait for your go."""
 
 print(json.dumps({"systemMessage": banner}))

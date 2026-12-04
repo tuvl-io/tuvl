@@ -33,6 +33,10 @@ async def score_order(inp: ScoreIn, ctx: Ctx) -> tuple[ScoreOut, ScoreSignal]:
   `ctx.idempotency_key`. `ctx.storage("invoices")` for a named blob store (`put`/`get`/`head`/`list`/`copy`/`delete`/`presign`; read-only inside `effect: read`). `ctx.artifact("artifact://name@1")` for prose. `ctx.log` for logs.
 - A `file` input (an upload, skill `tuvl-workflow`) arrives as a reference `{ store, key, name, size, content_type, sha256 }`; read its
   bytes with `await ctx.read_file(inp.invoice)` (optionally `max_bytes`). Never expect the bytes in the input.
+- In a [plugin bundle](https://github.com/tuvl-io/tuvl/blob/main/docs/bundles.md) a host may run code agents with its own
+  `CodeExecutor`. The function then gets the validated inputs (`secure` fields masked) and `code.with`, with secret values
+  masked unless that executor asks for them, and no `ctx` services. Keep an agent that must be portable to such a host to its
+  inputs and params, and pass configuration through `code.with`, not module-level reads.
 - Built-ins need no Python:
   - `code: { run: tuvl.data_search, with: { collection: kb, query: "{{ q }}", top_k: 5, filter: {...}, scope: global } }` with `effect: read` and
     exactly one list output (`passages: "list[json]"`, each `{ content, metadata, score }`).

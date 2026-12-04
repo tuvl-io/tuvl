@@ -59,6 +59,7 @@ ENGINE_SURFACE: dict[str, str] = {
     "tuvl.bundle.collector": "the files and static manifest of a bundle, for `ship --format bundle`",
     "tuvl.bundle.crypto": "resolve the signing and recipient keys, for `ship --format bundle`",
     "tuvl.bundle.packer": "write the signed, encrypted bundle, for `ship --format bundle`",
+    "tuvl.bundle.verifier": "check a bundle's signature, for the dev MCP server",
     "tuvl.storage": "parse a storage declaration, for lint and ship",
     "tuvl.storage.keys": "the object-key rules, for storage step lint",
     "tuvl.storage.spec": "the declared stores, for lint",

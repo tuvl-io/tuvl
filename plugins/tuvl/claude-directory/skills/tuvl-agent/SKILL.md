@@ -17,7 +17,7 @@ Pick one route, read only its skills (inside a project: `.agents/skills/<name>/S
 | review | review, check the code | `tuvl-review` | findings reported | |
 | ui | screen, page, front end | `tuvl-ui`, `ui-*` | type check and UI tests pass | |
 | upgrade project | move to latest tuvl | `tuvl-install`, then the build gate | build gate plus `tuvl verify lock` | yes, before changing pins |
-| ship | package, image, production build | `tuvl-ship` | `tuvl ship` succeeds | |
+| ship | package, image, production build, signed plugin bundle | `tuvl-ship` | `tuvl ship` succeeds | for a bundle: yes, it is signed with their key |
 | deploy | deploy, go live, push to cloud | `tuvl-ship` | the deploy reports the address and it answers | yes: from your shell `tuvl deploy` waits (exit 3) and prints the approval command |
 | run | run a workflow, what happened in run X | `ui-run`, `ui-approve` | the run's status is reported | approving a run's step |
 

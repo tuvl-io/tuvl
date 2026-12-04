@@ -26,6 +26,7 @@ ASK = [
     (r"\bdocker\s+(pull|load)\b", "downloads a Docker image (disk space)"),
     (r"\btuvl\s+approve\b", "records an approval: the person's decision"),
     (r"\btuvl\s+(deploy|register)\b", "publishes the project"),
+    (r"\btuvl\s+ship\b.*--format[\s=]+bundle\b", "signs a plugin bundle with your private key"),
     (r"\btuvl\s+upgrade\s+self\b(?!.*--check)", "changes the installed tuvl"),
     (
         r"\bgh\s+api\b.*pending_deployments",

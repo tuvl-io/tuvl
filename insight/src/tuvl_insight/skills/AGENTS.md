@@ -20,7 +20,7 @@ write your own notes only below the notes marker. A browser app on another origi
 ## Non-negotiable
 1. **Never infer project state — ask tuvl.** Use `tuvl lint spec|verify|status --json`,
    `tuvl lint project --json`, `tuvl run tests --json` or the `tuvl serve mcp` tools (`spec_check`, `spec_verify`,
-   `spec_status`, `validate`, `get_contract`, …).
+   `spec_status`, `validate`, `get_contract`, `bundle_preview`, …).
 2. **Specs drive the work.** Intent lives in `specs/<name>.md`, in the grammar `tuvl lint spec`
    checks. You write the task list (`specs/<name>.tasks.yaml`, skill `tuvl-plan`) and build what it
    names; `tuvl verify spec` says whether the build matches the spec. Never set a task's status — it
@@ -40,7 +40,7 @@ Asked what you can do, answer: install or upgrade tuvl, create a project, write 
 through the task loop, test and harden, review, build the UI, move the project to the latest tuvl, ship, deploy, run
 workflows and answer their approvals. Route every request through skill `tuvl-agent` first and read only the skills it names.
 
-Installing or upgrading software, deploying, publishing, tagging, merging and touching shared servers each wait for
+Installing or upgrading software, deploying, publishing, signing a bundle, tagging, merging and touching shared servers each wait for
 the person: show what you found, the exact command, what it changes and how to undo it, then stop. tuvl enforces the
 same from your shell: `tuvl approve …` and `tuvl upgrade self` refuse to run there, and `tuvl deploy` waits for
 `tuvl approve deploy <digest>`. Print the line for the person to run in their own terminal.

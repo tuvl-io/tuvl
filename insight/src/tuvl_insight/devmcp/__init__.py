@@ -26,7 +26,8 @@ INSTRUCTIONS = (
     "Tools for developing a tuvl project. Read the project state with spec_check, spec_status, "
     "validate and list_agents instead of inferring it from files. A spec must pass spec_check "
     "before you build from it. The core loop: spec_status → pick the next unblocked task → "
-    "get_contract → implement → validate → test → spec_status."
+    "get_contract → implement → validate → test → spec_status. Before a plugin bundle is shipped, "
+    "bundle_preview shows what would enter it; signing and shipping are the person's step."
 )
 
 
@@ -207,6 +208,54 @@ def build_server(project: Path, *, allow_write: bool = False) -> FastMCP:
             "tests": [r.to_json() for r in results],
             "warnings": warnings,
         }
+
+    @server.tool()
+    def bundle_preview() -> dict[str, Any]:
+        """What `tuvl ship --format bundle` would pack, without writing or signing anything: the files,
+        development files left out, code agents, workflows, models, environment variable names and
+        flags (never values) and outbound hosts. Fails as ship does on a hardcoded credential, a key
+        file or a symlink. Agent code is read, never imported. It does not run the ship gate."""
+        from tuvl.bundle import BundleError, collector
+
+        try:
+            found = collector.collect(project, require_uv_lock=False)
+        except BundleError as exc:
+            return {"ok": False, "error": exc.as_dict()}
+        return {
+            "ok": True,
+            "files": sorted(found.files),
+            "skipped": sorted(found.skipped),
+            "code_agents": found.code_agents,
+            "workflows": found.workflows,
+            "models": found.models,
+            "declared_env_vars": found.env_vars,
+            "declared_egress_hosts": found.egress_hosts,
+            "uv_lock": "uv.lock" in found.files,
+        }
+
+    @server.tool()
+    def verify_bundle(path: str, verify_key: str) -> dict[str, Any]:
+        """Check a .tuvlpkg inside the project: its signature against *verify_key* (a public key: a
+        file or base64) and its payload hash. No private key is taken here, so an encrypted payload
+        is not decrypted; the person checks its files with `tuvl verify bundle --decrypt-key`."""
+        from tuvl.bundle import BundleError, crypto, verifier
+
+        target = (project / path).resolve()
+        if not target.is_relative_to(project):
+            return {"ok": False, "error": {"code": "outside_project", "message": path}}
+        try:
+            if verify_key.strip().startswith("env:"):
+                raise BundleError("bad_key", "pass the public key as a file or base64, not env:")
+            key_file = Path(verify_key).expanduser()
+            if not key_file.is_absolute() and (project / key_file).is_file():
+                verify_key = str(project / key_file)
+            trusted = crypto.resolve_key(verify_key, what="verify_key")
+            result = verifier.verify(verifier.read_bundle(target), verify_key=trusted)
+        except OSError as exc:
+            return {"ok": False, "error": {"code": "unreadable", "message": str(exc.strerror)}}
+        except BundleError as exc:
+            return {"ok": False, "error": exc.as_dict()}
+        return {"ok": True, "path": str(target.relative_to(project)), **result.summary()}
 
     if not allow_write:
         return server

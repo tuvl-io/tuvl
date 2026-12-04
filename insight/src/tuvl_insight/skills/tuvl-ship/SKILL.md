@@ -45,6 +45,13 @@ and every model provider need no extra.
 - A hardcoded credential or a symlink stops the ship: use an `${ENV_VAR}` reference, do not work around the scan.
 - `tuvl verify bundle <file> --verify-key <sign.pub>` checks one; `tuvl serve app --bundle <file> --verify-key …` runs it in
   production mode.
+- Before shipping, look with the `tuvl serve mcp` tool `bundle_preview`: the files that would be packed, the variable names and
+  the outbound hosts, with nothing signed or written. `verify_bundle` checks a signature without a private key.
+- **Signing waits for the person.** It uses their private key, and the host trusts what it signs: show the stop format and let
+  them run the ship, or wait for their go. Serving a bundle runs its code: only one whose signer the person trusts.
+- Bundle key variables (`TUVL_BUNDLE_*`) come from the options or the shell, never from a `.env`, and a served bundle takes
+  nothing from the `.env` of the directory it is started in (use `--env-file`).
+- On a host with its own `CodeExecutor`, secret values in `code.with` arrive masked unless that executor asks for them.
 
 ## Production rules
 - Production refuses dev keys and needs a real signing key (`TUVL_SIGNING_KEY`, from `tuvl generate key`); triggers require a token unless
