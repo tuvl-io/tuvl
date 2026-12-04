@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 
+from tuvl.core import env as runtime_env
 from tuvl.llm.errors import ConfigurationError, UnsupportedProviderError
 
 
@@ -134,7 +134,7 @@ class Route:
 
 
 def _first_env(names: tuple[str, ...]) -> str | None:
-    return next((v for n in names if (v := os.environ.get(n))), None)
+    return next((v for n in names if (v := runtime_env.get(n))), None)
 
 
 def base_env_vars(provider: Provider) -> list[str]:
@@ -187,5 +187,5 @@ def resolve(model: str, api_base: str | None, api_key: str | None) -> Route:
         base += "/v1"
     if provider.name == "azure" and "/openai" not in base:
         base += "/openai/v1"  # a bare resource URL, as the older docs showed
-    key = api_key or (os.environ.get(provider.key_env) if provider.key_env else None)
+    key = api_key or (runtime_env.get(provider.key_env) if provider.key_env else None)
     return Route(provider, rest, base, key)

@@ -35,22 +35,12 @@ from tuvl.core.models.loader import MODEL_REGISTRY
 from tuvl.core.models.schemas import SCHEMA_REGISTRY
 from tuvl.core.system_config import api_docs_mode, exposed_api_groups
 
-if settings.tuvl_dev_mode:
-    from tuvl.api.dev import router as dev_live_router
-    from tuvl.core.dev.artifacts import router as dev_artifacts_router
-    from tuvl.core.dev.extensions import mount_dev_extensions
-    from tuvl.core.dev.middleware import DevMiddleware
-
-if settings.tuvl_allowed_hosts:
-    from tuvl.core.access_control import AllowedHostsMiddleware
-
-
 _RUNTIME_STACK: AsyncExitStack | None = None
 
 
 async def _start_runtime(app: FastAPI) -> None:
     """Start the 2.0 runtime: code agents, trigger routes and the worker."""
-    if settings.tuvl_dev_mode:
+    if settings.tuvl_dev_mode and getattr(app.state, "bundle", None) is None:
         from tuvl.runtime import devtools
 
         devtools.load(settings.project_dir)
@@ -66,7 +56,8 @@ async def _start_runtime(app: FastAPI) -> None:
         return
     from tuvl.runtime.decision import load_entry_point_providers
 
-    agents = load_agents(settings.dir_for("agents"))
+    bundle = getattr(app.state, "bundle", None)
+    agents = bundle.agent_names() if bundle is not None else load_agents(settings.dir_for("agents"))
     load_entry_point_providers()
     host = RuntimeHost(
         engine, role=settings.tuvl_role, concurrency=settings.tuvl_worker_concurrency
@@ -290,176 +281,201 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await _webhook_dispatcher.aclose()
     await close_redis()
     await close_db()
+    app.state.shut_down = True
     logger.info("Shutdown complete.")
 
 
-_docs_mode = api_docs_mode()
-#: system routes appear in the API documentation only when it is asked to show everything
-_system_in_docs = _docs_mode == "all"
-_exposed = exposed_api_groups()
+def create_app(*, bundle: Any = None) -> FastAPI:
+    """A new engine application from the current ``settings``.
 
-app = FastAPI(
-    title=settings.app_name,
-    description=(
-        "Spec-driven, deterministic agent workflows: typed YAML contracts run by "
-        "a durable, journaled runtime, served as a REST/SSE API."
-    ),
-    version=pkg_version("tuvl"),
-    lifespan=lifespan,
-    docs_url="/docs" if _docs_mode != "off" else None,
-    redoc_url="/redoc" if _docs_mode != "off" else None,
-    openapi_url="/openapi.json" if _docs_mode != "off" else None,
-)
+    *bundle* marks an app serving a loaded plugin bundle: never any dev routes or Insight,
+    and its code agents are already imported.
+    """
+    docs_mode = api_docs_mode()
+    #: system routes appear in the API documentation only when it is asked to show everything
+    system_in_docs = docs_mode == "all"
+    exposed = exposed_api_groups()
+    dev_mode = settings.tuvl_dev_mode and bundle is None
 
-if settings.tuvl_dev_mode:
-    app.add_middleware(DevMiddleware)
-    app.include_router(dev_live_router, include_in_schema=_system_in_docs)
-    mount_dev_extensions(app, include_in_schema=_system_in_docs)
-    app.include_router(dev_artifacts_router, include_in_schema=_system_in_docs)
-    logger.info("Dev mode enabled — /dev/* routes active, insight loaded via tuvl.main.")
-
-# ── FastAPI OpenTelemetry instrumentation ─────────────────────────────────────
-# Intercepts every inbound HTTP request, reads the W3C ``traceparent`` header
-# (if present), and starts the root span.  In dev mode telemetry is disabled
-# so this call is a lightweight no-op (the SDK returns NonRecordingSpan).
-if not settings.tuvl_dev_mode and settings.tuvl_telemetry_enabled:
-    from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
-
-    FastAPIInstrumentor.instrument_app(app)
-    logger.info("FastAPI OpenTelemetry instrumentation active")
-
-for _group, _router in (
-    ("system", system_router),
-    ("auth", auth_router),
-    ("auth", federation_router),
-    ("iam", iam_router),
-    ("iam", federation_admin_router),
-    ("roles", roles_router),
-    ("admin", admin_router),
-    ("artifacts", artifacts_router),
-    ("runs", runs_router),
-):
-    if _group in _exposed:
-        app.include_router(_router, include_in_schema=_system_in_docs)
-logger.info("API groups mounted", groups=sorted(_exposed), docs=_docs_mode)
-
-
-if settings.tuvl_allowed_hosts:
-    app.add_middleware(AllowedHostsMiddleware)
-    logger.info(
-        "IP allowlist active",
-        allowed_hosts=settings.tuvl_allowed_hosts,
-        loopback_always_allowed=True,
+    app = FastAPI(
+        title=settings.app_name,
+        description=(
+            "Spec-driven, deterministic agent workflows: typed YAML contracts run by "
+            "a durable, journaled runtime, served as a REST/SSE API."
+        ),
+        version=pkg_version("tuvl"),
+        lifespan=lifespan,
+        docs_url="/docs" if docs_mode != "off" else None,
+        redoc_url="/redoc" if docs_mode != "off" else None,
+        openapi_url="/openapi.json" if docs_mode != "off" else None,
     )
+    app.state.bundle = bundle
 
-if settings.tuvl_max_body_bytes > 0:
-    app.add_middleware(BodyLimitMiddleware, limit=settings.tuvl_max_body_bytes)
+    if dev_mode:
+        from tuvl.api.dev import router as dev_live_router
+        from tuvl.core.dev.artifacts import router as dev_artifacts_router
+        from tuvl.core.dev.extensions import mount_dev_extensions
+        from tuvl.core.dev.middleware import DevMiddleware
 
-install_cors(app)  # last: outermost, so preflights and refusals carry the CORS headers
+        app.add_middleware(DevMiddleware)
+        app.include_router(dev_live_router, include_in_schema=system_in_docs)
+        mount_dev_extensions(app, include_in_schema=system_in_docs)
+        app.include_router(dev_artifacts_router, include_in_schema=system_in_docs)
+        logger.info("Dev mode enabled — /dev/* routes active, insight loaded via tuvl.main.")
 
+    # Reads the W3C ``traceparent`` header of every inbound request and starts the root span.
+    if not settings.tuvl_dev_mode and settings.tuvl_telemetry_enabled:
+        from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 
-@app.get(
-    "/",
-    tags=["meta"],
-    summary="Root redirect",
-    response_model=None,
-    include_in_schema=_system_in_docs,
-)
-async def root() -> RedirectResponse | dict[str, str]:
-    # Insight is mounted by ``tuvl.main`` (dev mode only) once the
-    # ``tuvl_insight`` package is importable — mirror that same gate here
-    # rather than relying on an env var, since app.py never mounts it itself.
-    import importlib.util as _iutil
+        FastAPIInstrumentor.instrument_app(app)
+        logger.info("FastAPI OpenTelemetry instrumentation active")
 
-    if settings.tuvl_dev_mode and _iutil.find_spec("tuvl_insight") is not None:
-        return RedirectResponse(url="/insight/")
-    return {"status": "ok", "service": settings.app_name}
+    for group, router in (
+        ("system", system_router),
+        ("auth", auth_router),
+        ("auth", federation_router),
+        ("iam", iam_router),
+        ("iam", federation_admin_router),
+        ("roles", roles_router),
+        ("admin", admin_router),
+        ("artifacts", artifacts_router),
+        ("runs", runs_router),
+    ):
+        if group in exposed:
+            app.include_router(router, include_in_schema=system_in_docs)
+    logger.info("API groups mounted", groups=sorted(exposed), docs=docs_mode)
 
+    if settings.tuvl_allowed_hosts:
+        from tuvl.core.access_control import AllowedHostsMiddleware
 
-@app.get(
-    "/health",
-    tags=["meta"],
-    summary="Liveness probe",
-    include_in_schema=_system_in_docs,
-    response_model=None,
-)
-async def health() -> JSONResponse:
-    """Whether this process should be restarted: 503 only when the worker's poll loop is gone or stuck.
-    A database outage does not fail it (that is ``/ready``): restarting would not help."""
-    from tuvl.core.models.requirements import MODEL_STATUS
-    from tuvl.runtime import host as host_module
-    from tuvl.runtime.decision import health as decision_health
+        app.add_middleware(AllowedHostsMiddleware)
+        logger.info(
+            "IP allowlist active",
+            allowed_hosts=settings.tuvl_allowed_hosts,
+            loopback_always_allowed=True,
+        )
 
-    report: dict[str, Any] = {"status": "healthy", "version": pkg_version("tuvl")}
-    host = host_module._HOST
-    if host is not None:
-        state = host.worker_state(settings.tuvl_worker_stall_seconds)
-        if state in ("stopped", "stalled"):
-            return JSONResponse({"status": "unhealthy", "worker": state}, status_code=503)
-    models = decision_health()
-    if models:
-        report["decision_models"] = models
-    if MODEL_STATUS:
-        # Unauthenticated: production reports readiness only, not variable names.
-        report["models"] = {
-            name: (info if settings.tuvl_dev_mode else {"configured": info["configured"]})
-            for name, info in MODEL_STATUS.items()
-        }
-    return JSONResponse(report)
+    if settings.tuvl_max_body_bytes > 0:
+        app.add_middleware(BodyLimitMiddleware, limit=settings.tuvl_max_body_bytes)
+
+    install_cors(app)  # last: outermost, so preflights and refusals carry the CORS headers
+    _meta_routes(app, system_in_docs)
+    return app
 
 
-@app.get(
-    "/ready",
-    tags=["meta"],
-    summary="Readiness probe",
-    include_in_schema=_system_in_docs,
-    response_model=None,
-)
-async def ready() -> JSONResponse:
-    """Whether this process can serve requests now: the runtime is up, the primary database answers
-    within two seconds, and the process is not shutting down."""
-    from sqlalchemy import text
-
-    from tuvl.core.datasources import postgres
-    from tuvl.runtime import host as host_module
-
-    reasons: list[str] = []
-    if getattr(app.state, "draining", False):
-        reasons.append("shutting down")
-    engine = postgres._engines_rw.get(postgres.primary_ds_name())
-    if engine is not None:
-        if host_module._HOST is None:
-            reasons.append("the runtime has not started")
-        try:
-            async with asyncio.timeout(2.0), engine.connect() as conn:
-                await conn.execute(text("SELECT 1"))
-        except Exception:
-            reasons.append("the database does not answer")
-    if reasons:
-        body: dict[str, Any] = {"status": "unavailable"}
-        if settings.tuvl_dev_mode:
-            body["reasons"] = reasons
-        return JSONResponse(body, status_code=503)
-    return JSONResponse({"status": "ready"})
-
-
-@app.get(
-    "/registry",
-    tags=["meta"],
-    summary="List all loaded registries",
-    dependencies=[Depends(require_dev_mode)],
-    include_in_schema=_system_in_docs,
-)
-async def registry() -> JSONResponse:
-    from tuvl.contract.registry import WORKFLOWS
-    from tuvl.runtime.code import AGENT_REGISTRY
-
-    return JSONResponse(
-        content={
-            "models": list(MODEL_REGISTRY.keys()),
-            "schemas": {name: list(variants.keys()) for name, variants in SCHEMA_REGISTRY.items()},
-            "datasources": list(DATASOURCE_REGISTRY.keys()),
-            "agents": sorted(AGENT_REGISTRY),
-            "workflows": sorted(WORKFLOWS),
-        }
+def _meta_routes(app: FastAPI, system_in_docs: bool) -> None:
+    @app.get(
+        "/",
+        tags=["meta"],
+        summary="Root redirect",
+        response_model=None,
+        include_in_schema=system_in_docs,
     )
+    async def root() -> RedirectResponse | dict[str, str]:
+        # Insight is mounted by ``tuvl.main`` (dev mode only) once ``tuvl_insight`` is importable.
+        import importlib.util as _iutil
+
+        if (
+            settings.tuvl_dev_mode
+            and app.state.bundle is None
+            and _iutil.find_spec("tuvl_insight") is not None
+        ):
+            return RedirectResponse(url="/insight/")
+        return {"status": "ok", "service": settings.app_name}
+
+    @app.get(
+        "/health",
+        tags=["meta"],
+        summary="Liveness probe",
+        include_in_schema=system_in_docs,
+        response_model=None,
+    )
+    async def health() -> JSONResponse:
+        """Whether this process should be restarted: 503 only when the worker's poll loop is gone or stuck.
+        A database outage does not fail it (that is ``/ready``): restarting would not help."""
+        from tuvl.core.models.requirements import MODEL_STATUS
+        from tuvl.runtime import host as host_module
+        from tuvl.runtime.decision import health as decision_health
+
+        report: dict[str, Any] = {"status": "healthy", "version": pkg_version("tuvl")}
+        host = host_module._HOST
+        if host is not None:
+            state = host.worker_state(settings.tuvl_worker_stall_seconds)
+            if state in ("stopped", "stalled"):
+                return JSONResponse({"status": "unhealthy", "worker": state}, status_code=503)
+        models = decision_health()
+        if models:
+            report["decision_models"] = models
+        if MODEL_STATUS:
+            # Unauthenticated: production reports readiness only, not variable names.
+            report["models"] = {
+                name: (info if settings.tuvl_dev_mode else {"configured": info["configured"]})
+                for name, info in MODEL_STATUS.items()
+            }
+        return JSONResponse(report)
+
+    @app.get(
+        "/ready",
+        tags=["meta"],
+        summary="Readiness probe",
+        include_in_schema=system_in_docs,
+        response_model=None,
+    )
+    async def ready() -> JSONResponse:
+        """Whether this process can serve requests now: the runtime is up, the primary database answers
+        within two seconds, and the process is not shutting down."""
+        from sqlalchemy import text
+
+        from tuvl.core.datasources import postgres
+        from tuvl.runtime import host as host_module
+
+        reasons: list[str] = []
+        if getattr(app.state, "draining", False):
+            reasons.append("shutting down")
+        engine = postgres._engines_rw.get(postgres.primary_ds_name())
+        if engine is not None:
+            if host_module._HOST is None:
+                reasons.append("the runtime has not started")
+            try:
+                async with asyncio.timeout(2.0), engine.connect() as conn:
+                    await conn.execute(text("SELECT 1"))
+            except Exception:
+                reasons.append("the database does not answer")
+        if reasons:
+            body: dict[str, Any] = {"status": "unavailable"}
+            if settings.tuvl_dev_mode:
+                body["reasons"] = reasons
+            return JSONResponse(body, status_code=503)
+        return JSONResponse({"status": "ready"})
+
+    @app.get(
+        "/registry",
+        tags=["meta"],
+        summary="List all loaded registries",
+        dependencies=[Depends(require_dev_mode)],
+        include_in_schema=system_in_docs,
+    )
+    async def registry() -> JSONResponse:
+        from tuvl.contract.registry import WORKFLOWS
+        from tuvl.runtime.code_executor import agent_names
+
+        return JSONResponse(
+            content={
+                "models": list(MODEL_REGISTRY.keys()),
+                "schemas": {
+                    name: list(variants.keys()) for name, variants in SCHEMA_REGISTRY.items()
+                },
+                "datasources": list(DATASOURCE_REGISTRY.keys()),
+                "agents": agent_names(),
+                "workflows": sorted(WORKFLOWS),
+            }
+        )
+
+
+def __getattr__(name: str) -> Any:
+    # ``app`` is built on first use, from the settings of that moment.
+    if name == "app":
+        built = create_app()
+        globals()["app"] = built
+        return built
+    raise AttributeError(name)

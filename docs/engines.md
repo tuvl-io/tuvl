@@ -98,6 +98,18 @@ ordinary `kind: Collection`:
 
 ---
 
+### Where the function runs
+
+The engine validates the agent's inputs, then hands a `CodeInvocation` to the active `CodeExecutor`
+(`tuvl.runtime.code_executor`); the runner checks the returned outputs against the contract and routes
+on the signal. The default `InProcessCodeExecutor` calls the `@agent` function in the engine process with
+its typed input and `ctx`. A host can pass its own executor (`PreparedBundle.start(code_executor=…)`, see
+[bundles](bundles.md)) to run the code elsewhere: it receives `agent_id`, `module`, `function`, the
+inputs as JSON with every `secure: true` field masked, the rendered `code.with` as `params`, the timeout
+from `budget.timeout`, and the run and step ids, and returns `CodeResult(outputs, signal, duration_ms)`
+(`signal` `error` or `timeout` with `error_type` and `message` for a failure). `ctx.db` and the other
+`ctx` services exist only in process.
+
 ## `tool` — database, HTTP, MCP and storage operations
 
 One engine, four `use` variants. The **effect is derived**; a declared `effect` may only strengthen

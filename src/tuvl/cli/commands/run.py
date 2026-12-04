@@ -72,10 +72,68 @@ def serve_cmd(
         help="Restart each worker after this many requests (bounds slow memory growth).",
         min=1,
     ),
+    bundle: Path = typer.Option(
+        None,
+        "--bundle",
+        help="Serve a signed .tuvlpkg bundle instead of a project directory.",
+        exists=True,
+        dir_okay=False,
+    ),
+    verify_key: str = typer.Option(
+        None,
+        "--verify-key",
+        help="With --bundle: the trusted Ed25519 public key (file, base64 or env:NAME). "
+        "Default: TUVL_BUNDLE_VERIFY_KEY. Required.",
+    ),
+    decrypt_key: str = typer.Option(
+        None,
+        "--decrypt-key",
+        help="With --bundle: the X25519 private key (file, base64 or env:NAME). "
+        "Default: TUVL_BUNDLE_DECRYPT_KEY.",
+    ),
+    env_file: Path = typer.Option(
+        None,
+        "--env-file",
+        help="With --bundle: variables added to the environment the bundle runs with.",
+        exists=True,
+        dir_okay=False,
+    ),
+    extract_dir: Path = typer.Option(
+        None,
+        "--extract-dir",
+        help="With --bundle: extract here (empty, or private to you) and keep it; "
+        "default: a private temporary directory removed at shutdown.",
+    ),
 ) -> None:
     """Start the engine in production mode (uvicorn)."""
     if role not in ("all", "api", "worker"):
         raise typer.BadParameter("--role must be one of: all, api, worker")
+    if bundle is not None:
+        if project_dir is not None:
+            raise typer.BadParameter("--bundle and --project-dir exclude each other")
+        if workers != 1:
+            raise typer.BadParameter("--bundle serves one process: run more instances instead")
+        _serve_bundle(
+            bundle,
+            verify_key=verify_key,
+            decrypt_key=decrypt_key,
+            env_file=env_file,
+            extract_dir=extract_dir,
+            role=role,
+            host=host,
+            port=port,
+            allow_hosts=allow_hosts,
+            concurrency=concurrency,
+            graceful_timeout=graceful_timeout,
+            drain_timeout=drain_timeout,
+            forwarded_allow_ips=forwarded_allow_ips,
+            limit_max_requests=limit_max_requests,
+        )
+        return
+    if any(v is not None for v in (verify_key, decrypt_key, env_file, extract_dir)):
+        raise typer.BadParameter(
+            "--verify-key, --decrypt-key, --env-file and --extract-dir need --bundle"
+        )
     resolved = (project_dir or Path(".")).resolve()
     hosts_line = (
         f"\n[dim]Allowed hosts:[/dim] [cyan]{', '.join(allow_hosts)}[/cyan]" if allow_hosts else ""
@@ -126,6 +184,95 @@ def serve_cmd(
     sys.stdout.flush()
     sys.stderr.flush()
     os.execvpe(cmd[0], cmd, env)
+
+
+def _serve_bundle(
+    path: Path,
+    *,
+    verify_key: str | None,
+    decrypt_key: str | None,
+    env_file: Path | None,
+    extract_dir: Path | None,
+    role: str,
+    host: str,
+    port: int,
+    allow_hosts: list[str],
+    concurrency: int,
+    graceful_timeout: int,
+    drain_timeout: float,
+    forwarded_allow_ips: str | None,
+    limit_max_requests: int | None,
+) -> None:
+    import asyncio
+    import atexit
+
+    import uvicorn
+    from dotenv import dotenv_values
+
+    from tuvl.bundle import BundleError
+    from tuvl.bundle.runtime import BundleRuntime
+
+    verify = verify_key or (
+        "env:TUVL_BUNDLE_VERIFY_KEY" if os.environ.get("TUVL_BUNDLE_VERIFY_KEY") else None
+    )
+    if not verify:
+        console.print(
+            "[red]A bundle is served only with --verify-key (or TUVL_BUNDLE_VERIFY_KEY).[/red]"
+        )
+        raise typer.Exit(2)
+    decrypt = decrypt_key or (
+        "env:TUVL_BUNDLE_DECRYPT_KEY" if os.environ.get("TUVL_BUNDLE_DECRYPT_KEY") else None
+    )
+    env = dict(os.environ)
+    if env_file is not None:
+        env.update({k: v for k, v in dotenv_values(env_file).items() if v is not None})
+    env["TUVL_WORKER_CONCURRENCY"] = str(concurrency)
+    env["TUVL_SHUTDOWN_DRAIN_SECONDS"] = str(drain_timeout)
+    if allow_hosts:
+        env["TUVL_ALLOWED_HOSTS"] = ",".join(allow_hosts)
+    try:
+        prepared = BundleRuntime.prepare(
+            path, verify_key=verify, decrypt_key=decrypt, extract_dir=extract_dir
+        )
+    except BundleError as exc:
+        console.print(f"[red]✗ {exc.code}:[/red] {exc.message}")
+        raise typer.Exit(1) from exc
+    atexit.register(prepared.cleanup)
+    try:
+        running = prepared.start(env=env, role=role)  # type: ignore[arg-type]
+    except BundleError as exc:
+        prepared.cleanup()
+        console.print(f"[red]✗ {exc.code}:[/red] {exc.message}")
+        raise typer.Exit(1) from exc
+    envelope = prepared.envelope
+    console.print(
+        Panel(
+            f"Serving bundle [bold]{envelope.get('project_name')}[/bold] "
+            f"{envelope.get('project_version')} (signer {envelope['signer']['key_id']})\n"
+            f"Listening on [bold]{host}:{port}[/bold], role [bold]{role}[/bold].",
+            title="[blue]tuvl serve app --bundle[/blue]",
+            border_style="blue",
+        )
+    )
+    server = uvicorn.Server(
+        uvicorn.Config(
+            running.asgi_app,
+            host=host,
+            port=port,
+            timeout_graceful_shutdown=graceful_timeout,
+            server_header=False,
+            forwarded_allow_ips=forwarded_allow_ips,
+            limit_max_requests=limit_max_requests,
+        )
+    )
+
+    async def serve() -> None:
+        try:
+            await server.serve()
+        finally:
+            await running.close()
+
+    asyncio.run(serve())
 
 
 run_cmd = serve_cmd

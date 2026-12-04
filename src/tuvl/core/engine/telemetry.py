@@ -41,6 +41,8 @@ from typing import Any
 
 import structlog
 
+from tuvl.core import env as runtime_env
+
 logger = structlog.get_logger(__name__)
 
 _initialized = False
@@ -120,8 +122,6 @@ def init_telemetry() -> None:
     """
     global _initialized
 
-    import os
-
     from tuvl.core.config import settings
 
     if settings.tuvl_dev_mode:
@@ -132,7 +132,7 @@ def init_telemetry() -> None:
     file_cfg = _load_yaml_config()
 
     enabled = settings.tuvl_telemetry_enabled
-    if "TUVL_TELEMETRY_ENABLED" not in os.environ and "enabled" in file_cfg:
+    if "TUVL_TELEMETRY_ENABLED" not in runtime_env.environ() and "enabled" in file_cfg:
         enabled = bool(file_cfg["enabled"])
 
     if not enabled:
@@ -145,16 +145,16 @@ def init_telemetry() -> None:
 
     endpoint = settings.otlp_endpoint
     if (
-        "TUVL_OTLP_ENDPOINT" not in os.environ
-        and "OTEL_EXPORTER_OTLP_ENDPOINT" not in os.environ
+        "TUVL_OTLP_ENDPOINT" not in runtime_env.environ()
+        and "OTEL_EXPORTER_OTLP_ENDPOINT" not in runtime_env.environ()
         and "otlp_endpoint" in file_cfg
     ):
         endpoint = str(file_cfg["otlp_endpoint"])
 
     protocol = settings.otlp_protocol
     if (
-        "TUVL_OTLP_PROTOCOL" not in os.environ
-        and "OTEL_EXPORTER_OTLP_PROTOCOL" not in os.environ
+        "TUVL_OTLP_PROTOCOL" not in runtime_env.environ()
+        and "OTEL_EXPORTER_OTLP_PROTOCOL" not in runtime_env.environ()
         and "otlp_protocol" in file_cfg
     ):
         protocol = str(file_cfg["otlp_protocol"])
@@ -167,7 +167,7 @@ def init_telemetry() -> None:
     span_exporter, metric_exporter = build_exporters(protocol, endpoint)
 
     service_name = settings.tuvl_service_name
-    if "TUVL_SERVICE_NAME" not in os.environ and "service_name" in file_cfg:
+    if "TUVL_SERVICE_NAME" not in runtime_env.environ() and "service_name" in file_cfg:
         service_name = str(file_cfg["service_name"])
 
     _initialized = True

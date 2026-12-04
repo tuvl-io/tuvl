@@ -460,3 +460,15 @@ def test_the_vector_matches_what_the_packer_writes_today(tmp_path: Path) -> None
         env.pop(volatile)
         expected["envelope"].pop(volatile)
     assert env == expected["envelope"]
+
+
+def test_a_disabled_document_declares_no_variables_or_hosts(project: Path) -> None:
+    (project / "datasources").mkdir()
+    (project / "datasources" / "spare.yaml").write_text(
+        "kind: DataSource\nenabled: false\nmetadata: { name: spare }\nspec:\n  type: postgresql\n"
+        "  connection: { host: '${SPARE_HOST}', url: 'https://spare.example.com' }\n"
+    )
+    collection = collector.collect(project)
+    assert "datasources/spare.yaml" in collection.files
+    assert "SPARE_HOST" not in {v["name"] for v in collection.env_vars}
+    assert "spare.example.com" not in collection.egress_hosts

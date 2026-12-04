@@ -22,11 +22,7 @@ from fastapi import HTTPException
 
 from tuvl.core.auth.access import decode_token, verify_token
 from tuvl.core.auth.token import mint_token
-from tuvl.core.datasources.postgres import (
-    _POOL_RECYCLE_SECONDS,
-    _POOL_TIMEOUT_SECONDS,
-    _TENANT_ID_RE,
-)
+from tuvl.core.datasources.postgres import _TENANT_ID_RE, _pool_seconds
 from tuvl.core.infra.http_client import aclose_all, get_http_client
 
 # ── Phase 1.7 — expiry is part of the signed token ───────────────────────────
@@ -100,8 +96,8 @@ def test_verify_token_rejects_expired_token() -> None:
 
 def test_pool_tuning_defaults_present() -> None:
     """The defaults applied to every engine must be positive integers."""
-    assert isinstance(_POOL_RECYCLE_SECONDS, int) and _POOL_RECYCLE_SECONDS > 0
-    assert isinstance(_POOL_TIMEOUT_SECONDS, int) and _POOL_TIMEOUT_SECONDS > 0
+    assert _pool_seconds("TUVL_DB_POOL_RECYCLE", "1800") > 0
+    assert _pool_seconds("TUVL_DB_POOL_TIMEOUT", "30") > 0
 
 
 # ── Phase 2.11 — Shared httpx client is reused per timeout bucket ─────────────

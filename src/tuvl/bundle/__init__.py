@@ -38,3 +38,25 @@ class BundleError(Exception):
 
     def as_dict(self) -> dict[str, str]:
         return {"code": self.code, "message": self.message}
+
+
+_RUNTIME_NAMES = frozenset(
+    {
+        "BundleRuntime",
+        "PreparedBundle",
+        "RunningBundle",
+        "RuntimeContext",
+        "MissingRuntimeEnvError",
+        "BundleVersionError",
+        "BundleRuntimeError",
+    }
+)
+
+
+def __getattr__(name: str) -> object:
+    # The runtime imports the engine; the packer and verifier must not.
+    if name in _RUNTIME_NAMES:
+        from tuvl.bundle import runtime
+
+        return getattr(runtime, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

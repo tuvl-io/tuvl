@@ -4,7 +4,6 @@ import os
 import re
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from typing import Any
-from urllib.parse import quote_plus
 
 import sqlalchemy as sa
 from fastapi import Request
@@ -31,10 +30,13 @@ from tuvl.core.models.tables import table_of
 # reaches the database driver.
 _TENANT_ID_RE = re.compile(r"^[A-Za-z0-9_\-]{1,128}$")
 
+
 # Pool defaults applied to every engine — keeps long-idle connections from
 # being silently severed by cloud Postgres idle-timeout policies.
-_POOL_RECYCLE_SECONDS = int(os.environ.get("TUVL_DB_POOL_RECYCLE", "1800"))
-_POOL_TIMEOUT_SECONDS = int(os.environ.get("TUVL_DB_POOL_TIMEOUT", "30"))
+def _pool_seconds(name: str, default: str) -> int:
+    from tuvl.core import env as runtime_env
+
+    return int(runtime_env.get(name) or default)
 
 
 class PostgresStartupError(Exception):
@@ -69,12 +71,45 @@ _VECTOR_STORE_READY: bool = False
 _VECTOR_DS: str = ""
 
 
-def _get_dsn(conn: dict, driver: str) -> str:
-    password = quote_plus(str(conn["password"]))
-    return (
-        f"postgresql+{driver}://{conn['username']}:{password}"
-        f"@{conn['host']}:{conn['port']}/{conn['database']}"
+def _get_dsn(conn: dict, driver: str, *, host: str | None = None) -> str:
+    """The SQLAlchemy URL of a ``connection`` block: a standard ``url``, or its parts.
+
+    A ``host`` that is a directory path is a Unix socket directory (``?host=/run/postgresql``).
+    """
+    from sqlalchemy.engine import URL, make_url
+
+    if conn.get("url"):
+        url = make_url(str(conn["url"]))
+        url = url.set(drivername=f"postgresql+{driver}")
+        if host is not None:
+            url = url.set(host=host)
+        return url.render_as_string(hide_password=False)
+    host = host if host is not None else str(conn.get("host", "localhost"))
+    port = int(conn.get("port") or 5432)
+    username = None if conn.get("username") is None else str(conn["username"])
+    password = None if conn.get("password") is None else str(conn["password"])
+    database = None if conn.get("database") is None else str(conn["database"])
+    socket = host.startswith("/")
+    url = URL.create(
+        f"postgresql+{driver}",
+        username=username,
+        password=password,
+        database=database,
+        host=None if socket else host,
+        port=None if socket else port,
+        query={"host": host, "port": str(port)} if socket else {},
     )
+    return url.render_as_string(hide_password=False)
+
+
+def _where(conn: dict) -> str:
+    """Host and database of a connection block, for logs: never the password."""
+    if conn.get("url"):
+        from sqlalchemy.engine import make_url
+
+        url = make_url(str(conn["url"]))
+        return f"{url.host or url.query.get('host', '')}/{url.database or ''}"
+    return f"{conn.get('host', '')}:{conn.get('port', '')}/{conn.get('database', '')}"
 
 
 # ── Transaction-scoped tenant isolation (Phase 0) ────────────────────────────
@@ -174,19 +209,22 @@ def _build_engines() -> None:
                 connect_args["command_timeout"] = float(pool["command_timeout"])
             if "server_settings" in pool and "server_settings" not in connect_args:
                 connect_args["server_settings"] = pool["server_settings"]
+            # 0 for PgBouncer in transaction mode: prepared statements do not survive it.
+            if "statement_cache_size" in pool and "statement_cache_size" not in connect_args:
+                connect_args["statement_cache_size"] = int(pool["statement_cache_size"])
+            ssl = pool.get("ssl", conn.get("ssl"))
+            if ssl is not None and "ssl" not in connect_args:
+                connect_args["ssl"] = ssl
 
         logger.info(
             "postgres.engine.building",
             pid=pid,
             datasource=ds_name,
-            host=conn["host"],
-            port=conn["port"],
-            database=conn["database"],
+            where=_where(conn),
         )
 
         rw_dsn = _get_dsn(conn, driver)
-        ro_conn = {**conn, "host": conn.get("ro_host", conn["host"])}
-        ro_dsn = _get_dsn(ro_conn, driver)
+        ro_dsn = _get_dsn(conn, driver, host=conn.get("ro_host"))
 
         # Allow skipping the QueuePool completely (e.g. for PgBouncer / serverless)
         poolclass_name = pool.get("poolclass", "QueuePool")
@@ -199,8 +237,8 @@ def _build_engines() -> None:
             pool_kwargs = {
                 "pool_size": pool_size,
                 "max_overflow": max_overflow,
-                "pool_recycle": _POOL_RECYCLE_SECONDS,
-                "pool_timeout": _POOL_TIMEOUT_SECONDS,
+                "pool_recycle": _pool_seconds("TUVL_DB_POOL_RECYCLE", "1800"),
+                "pool_timeout": _pool_seconds("TUVL_DB_POOL_TIMEOUT", "30"),
             }
             pool_desc = f"{pool_size}…{pool_size + max_overflow}"
 
@@ -215,7 +253,7 @@ def _build_engines() -> None:
         _sessions_rw[ds_name] = async_sessionmaker(
             _engines_rw[ds_name], class_=AsyncSession, expire_on_commit=False
         )
-        if conn.get("ro_host") and conn["ro_host"] != conn["host"]:
+        if conn.get("ro_host") and conn["ro_host"] != conn.get("host"):
             _engines_ro[ds_name] = create_async_engine(
                 ro_dsn,
                 echo=False,

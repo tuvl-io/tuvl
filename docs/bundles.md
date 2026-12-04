@@ -182,6 +182,60 @@ says the payload was not checked.
   default endpoint. A host written as `${VAR}` cannot be known statically and is left out.
 - `file_hashes`: every payload file except the manifest.
 
+## Serving a bundle
+
+```bash
+tuvl serve app --bundle dist/refund_flow-0.1.0.tuvlpkg \
+  --verify-key ~/.tuvl/keys/sign.pub --decrypt-key ~/.tuvl/keys/host.key --env-file prod.env
+```
+
+The bundle is verified and decrypted, extracted read-only into a private (`0700`) temporary directory,
+its contracts are validated and its code agents imported; then the engine starts in production mode with
+`os.environ` plus `--env-file`, and the directory is removed at shutdown. Nothing from an unverified
+bundle is ever imported. `--extract-dir` extracts into a directory you own (missing, or empty and `0700`)
+and leaves it there. A bundle app never has dev routes or Insight. One process serves one bundle; run more
+instances to scale.
+
+### Embedding: `BundleRuntime`
+
+The same in two phases, for a host that manages processes itself:
+
+```python
+from tuvl.bundle import BundleRuntime
+
+prepared = BundleRuntime.prepare(
+    Path("dist/refund_flow-0.1.0.tuvlpkg"),
+    verify_key=verify_pub,             # Path, raw bytes, base64, or "env:NAME"
+    decrypt_key=decrypt_priv,          # None for an unencrypted bundle
+    extract_dir=None,                  # default: a private temporary directory
+    preimport_agents=True,
+    strict_version_check=True,
+)
+running = prepared.start(env=secrets, role="all", code_executor=None, production=True)
+# serve running.asgi_app with any ASGI server; pools open in its lifespan
+await running.close()
+```
+
+`prepare()` reads no environment variable, opens no connection, starts no task and binds nothing:
+`${VAR}` references stay as written (`prepared.documents`), the workflows are validated
+(`prepared.workflows`) and the `@agent` functions are imported into a registry of the bundle's own
+(`prepared.agents`). Engine modules imported from then on start from default settings and do not load a
+`.env`. It refuses a bundle for another major tuvl version and, with `strict_version_check`, one that
+needs a newer engine (`BundleVersionError`). `prepared.cleanup()` undoes it when the bundle is never
+started.
+
+`start(env=…)` checks every required variable of the manifest (and `TUVL_SIGNING_KEY` when `production`)
+and raises `MissingRuntimeEnvError` naming the missing ones, never a value. The engine then reads its
+configuration from `env` alone; nothing is written to `os.environ`, and secret values (declared secrets,
+engine secrets and any variable named like a key, token or password) are replaced by `*****` in logs.
+`running.context` holds the role, the executor and the environment; `running.close()` closes pools and
+background work if the server did not, restores the process and removes the temporary directory.
+
+The engine keeps registries, settings and SQL metadata per process, so one bundle runs at a time: a
+second `start()` before `close()` raises `BundleRuntimeError`. Bundles started and closed one after
+another share nothing. Code imported by `prepare()` runs with the host's privileges; isolate it with a
+custom `CodeExecutor` (see [engines](engines.md#where-the-function-runs)) or at the process level.
+
 ## Test vector
 
 `tests/bundle/vectors/v1/` holds a fixed encrypted bundle for other implementations:

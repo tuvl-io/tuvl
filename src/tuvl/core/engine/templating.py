@@ -12,9 +12,10 @@ Exactly one implementation of each interpolation layer:
 
 from __future__ import annotations
 
-import os
 import re
 from typing import Any
+
+from tuvl.core import env as runtime_env
 
 TEMPLATE_RE = re.compile(r"\{\{([^}]+)\}\}")
 ENV_RE = re.compile(r"\$\{([^}:\s]+)(?::([^}]*))?\}")
@@ -74,8 +75,8 @@ def expand_env(value: str | None, *, source: str = "config") -> str | None:
         var_name: str = match.group(1)
         default: str | None = match.group(2)
         if default is not None:
-            return os.environ.get(var_name, default)
-        resolved = os.environ.get(var_name)
+            return runtime_env.get(var_name, default)
+        resolved = runtime_env.get(var_name)
         if resolved is None:
             raise OSError(
                 f"{source} references undefined environment variable "

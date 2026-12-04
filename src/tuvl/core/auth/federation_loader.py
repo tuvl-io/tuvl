@@ -37,13 +37,13 @@ Each YAML in the project's ``federation/`` directory must have:
 
 from __future__ import annotations
 
-import os
 import pathlib
 import re
 from typing import Any
 
 import yaml
 
+from tuvl.core import env as runtime_env
 from tuvl.core.logger import logger
 
 # Registry: name → resolved YAML dict
@@ -149,8 +149,8 @@ def _resolve_env(value: Any) -> Any:
         var_name: str = match.group(1)
         default: str | None = match.group(2)
         if default is not None:
-            return os.environ.get(var_name, default)
-        val = os.environ.get(var_name)
+            return runtime_env.get(var_name, default)
+        val = runtime_env.get(var_name)
         if val is None:
             raise OSError(
                 f"Federation config references undefined environment variable "

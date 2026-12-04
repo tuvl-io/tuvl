@@ -7,13 +7,13 @@ Everything here is static — no model is called.
 
 from __future__ import annotations
 
-import os
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 from tuvl import llm
+from tuvl.core import env as runtime_env
 from tuvl.llm.routes import base_env_vars
 
 #: The variable the model client reads for a provider when the AgentModel has no ``api_key``.
@@ -39,7 +39,7 @@ class ModelNeed:
     used_by: list[str] = field(default_factory=list)
 
     def missing(self, environ: Mapping[str, str] | None = None) -> list[str]:
-        environ = os.environ if environ is None else environ
+        environ = runtime_env.environ() if environ is None else environ
         return [v for v in self.env if not environ.get(v)]
 
     def to_json(self, environ: Mapping[str, str] | None = None) -> dict[str, Any]:
