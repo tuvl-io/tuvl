@@ -271,7 +271,7 @@ def _params_for(executor: Any, params: dict[str, Any], agent_id: str) -> dict[st
     """``code.with`` as an out-of-process executor may see it: secret values masked unless it asks."""
     if getattr(executor, "receives_secrets", False) is True:
         return params
-    shared: dict[str, Any] = runtime_env.redact(params)
+    shared: dict[str, Any] = runtime_env.redact(params, declared_only=True)
     masked = sorted(k for k in params if shared[k] != params[k])
     if masked:
         logger.warning("runtime.code.secret_params_masked", agent=agent_id, params=masked)

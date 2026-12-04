@@ -17,6 +17,7 @@ from urllib.parse import unquote, urlsplit
 _installed: Mapping[str, str] | None = None
 _host_mode = False
 _secret_values: frozenset[str] = frozenset()
+_declared_values: frozenset[str] = frozenset()
 _from_env_files: set[str] = set()
 
 #: Shorter values are not redacted from logs: they would match ordinary text.
@@ -59,25 +60,40 @@ def installed() -> bool:
     return _installed is not None
 
 
-def install(env: Mapping[str, str], *, secret_names: Iterable[str] = ()) -> None:
-    """Read configuration from *env* (a snapshot is taken) instead of ``os.environ``."""
-    global _installed, _secret_values
+def install(
+    env: Mapping[str, str],
+    *,
+    secret_names: Iterable[str] = (),
+    guessed_names: Iterable[str] = (),
+) -> None:
+    """Read configuration from *env* (a snapshot is taken) instead of ``os.environ``.
+
+    *secret_names* are known secrets; *guessed_names* only look like secrets by name, so their
+    values are kept out of logs, errors and traces but not taken out of data (see :func:`redact`).
+    """
+    global _installed, _secret_values, _declared_values
     if _installed is not None:
         raise RuntimeError("an environment is already installed in this process")
     snapshot = MappingProxyType(dict(env))
     _installed = snapshot
-    named = [snapshot.get(name) or "" for name in secret_names]
-    _secret_values = frozenset(
-        value
-        for value in (*named, *_url_passwords(snapshot.values()))
-        if len(value) >= _MIN_SECRET_LENGTH
-    )
+    passwords = list(_url_passwords(snapshot.values()))
+    _declared_values = _values(snapshot, secret_names, passwords)
+    _secret_values = _declared_values | _values(snapshot, guessed_names, [])
+
+
+def _values(env: Mapping[str, str], names: Iterable[str], extra: list[str]) -> frozenset[str]:
+    out: set[str] = set()
+    for value in [env.get(name) or "" for name in names] + extra:
+        if len(value) >= _MIN_SECRET_LENGTH:
+            # as written, and as repr() escapes it inside an exception's text
+            out.update({value, repr(value)[1:-1]})
+    return frozenset(out)
 
 
 def uninstall() -> None:
-    global _installed, _secret_values
+    global _installed, _secret_values, _declared_values
     _installed = None
-    _secret_values = frozenset()
+    _secret_values = _declared_values = frozenset()
 
 
 def _url_passwords(values: Iterable[str]) -> Iterable[str]:
@@ -99,13 +115,15 @@ def secret_values() -> frozenset[str]:
     return _secret_values
 
 
-def redact(value: Any) -> Any:
+def redact(value: Any, *, declared_only: bool = False) -> Any:
     """*value* with every secret value replaced by ``*****``, at any depth. Unchanged when no
-    environment is installed."""
-    if not _secret_values:
+    environment is installed. *declared_only* leaves the values only guessed to be secret, for data
+    an agent works with (a guess such as ``SORT_KEY=created_at`` would change it)."""
+    secrets = _declared_values if declared_only else _secret_values
+    if not secrets:
         return value
     # longest first, so a secret that contains another is replaced whole
-    return _replace(value, sorted(_secret_values, key=len, reverse=True))
+    return _replace(value, sorted(secrets, key=len, reverse=True))
 
 
 def _replace(value: Any, secrets: list[str]) -> Any:
@@ -122,7 +140,7 @@ def _replace(value: Any, secrets: list[str]) -> Any:
         return items if isinstance(value, list) else tuple(items)
     # an exception or other object is rendered by whoever writes it out
     text = repr(value)
-    return _replace(text, secrets) if any(s in text or s in str(value) for s in secrets) else value
+    return _replace(text, secrets) if any(s in text for s in secrets) else value
 
 
 def enter_host_mode() -> None:

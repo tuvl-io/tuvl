@@ -249,7 +249,12 @@ def build_server(project: Path, *, allow_write: bool = False) -> FastMCP:
             key_file = Path(verify_key).expanduser()
             if not key_file.is_absolute() and (project / key_file).is_file():
                 verify_key = str(project / key_file)
-            trusted = crypto.resolve_key(verify_key, what="verify_key")
+            try:
+                trusted = crypto.resolve_key(verify_key, what="verify_key")
+            except BundleError:
+                raise BundleError(
+                    "bad_key", "verify_key is not a usable Ed25519 public key"
+                ) from None
             result = verifier.verify(verifier.read_bundle(target), verify_key=trusted)
         except OSError as exc:
             return {"ok": False, "error": {"code": "unreadable", "message": str(exc.strerror)}}

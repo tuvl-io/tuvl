@@ -263,11 +263,11 @@ class BundleRuntime:
         """Verify, extract, check and import: no environment, no connection, no server."""
         from tuvl.core import env as runtime_env
 
-        runtime_env.enter_host_mode()
         if verify_key is None:
             raise BundleError(
                 "verify_key_missing", "a bundle is never loaded without a trusted verify key"
             )
+        runtime_env.enter_host_mode()
         trusted = _key(verify_key, what="verify key")
         private = _key(decrypt_key, what="decrypt key") if decrypt_key is not None else None
         verified = verifier.verify(
@@ -359,8 +359,13 @@ class PreparedBundle:
         return sorted(name for name in required if not env.get(name))
 
     def secret_names(self, env: Mapping[str, str]) -> set[str]:
+        """Secrets the manifest declares, and the engine's own."""
         declared = {str(v["name"]) for v in self.declared_env_vars if v.get("secret")}
-        return declared | set(ENGINE_SECRETS) | {n for n in env if _SECRET_HINT.search(n)}
+        return declared | set(ENGINE_SECRETS)
+
+    def guessed_secret_names(self, env: Mapping[str, str]) -> set[str]:
+        """Other variables named like a key, secret, token, password or credential."""
+        return {n for n in env if _SECRET_HINT.search(n)} - self.secret_names(env)
 
     def start(
         self,
@@ -400,16 +405,28 @@ class PreparedBundle:
             str(e["agent_id"]): (str(e["module"]), str(e["function"]))
             for e in self.manifest.get("runtime_summary", {}).get("code_agents", [])
         }
-        runtime_env.install(values, secret_names=self.secret_names(values))
-        previous = config.replace_settings(
-            config.settings_from(
+        from pydantic import ValidationError
+
+        try:
+            explicit = config.settings_from(
                 values,
                 tuvl_project_dir=str(self.extract_dir),
                 tuvl_role=role,
                 tuvl_dev_mode=False,
                 tuvl_env="production" if production else values.get("TUVL_ENV", "production"),
             )
+        except ValidationError as exc:
+            problems = [
+                f"{'.'.join(str(p) for p in e['loc']).upper()}: {e['msg']}"
+                for e in exc.errors(include_url=False, include_input=False)
+            ]
+            raise BundleError("bad_env", "invalid values: " + "; ".join(problems)) from None
+        runtime_env.install(
+            values,
+            secret_names=self.secret_names(values),
+            guessed_names=self.guessed_secret_names(values),
         )
+        previous = config.replace_settings(explicit)
         previous_keys = swap_key_manager(None)
         try:
             cx.set_executor(executor, index=index, bundle_sha256=self.content_sha256)

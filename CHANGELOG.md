@@ -32,9 +32,10 @@ directory-mode `tuvl dev` / `tuvl serve app` work as before.
   deterministic payload holds only runtime contracts, `code` agents and their local helpers, and the locks,
   plus `bundle-manifest.json` (code agents, environment variables and egress hosts, read statically: agent
   code is parsed, never imported) with a sha256 per file. Development files, `.env`, keys and symlinks never
-  enter it, and a hardcoded credential stops the ship. The bundle key variables are never taken from a `.env`. `tuvl verify bundle` checks the signature and payload
+  enter it, and a hardcoded credential (a known token format, or a `password`/`api_key`/`token` written into the
+  configuration) stops the ship. The bundle key variables are never taken from a `.env`. `tuvl verify bundle` checks the signature and payload
   hash before it decrypts, then every file, within size and count limits; `tuvl generate key --type
-  bundle-sign|bundle-encrypt` makes the keypairs. Wire format and a test vector for other readers:
+  bundle-sign|bundle-encrypt` makes the keypairs (`--write`: under `~/.tuvl/keys/` unless `-o` says otherwise). Wire format and a test vector for other readers:
   [docs/bundles.md](docs/bundles.md).
 - **Serve a bundle.** `tuvl serve app --bundle app.tuvlpkg --verify-key … [--decrypt-key …] [--env-file …]` runs a
   verified `.tuvlpkg` in production mode, from a private read-only directory removed at shutdown. For hosts,
@@ -45,7 +46,7 @@ directory-mode `tuvl dev` / `tuvl serve app` work as before.
   and drops the decryption key before bundle code is imported. See [docs/bundles.md](docs/bundles.md#serving-a-bundle).
 - **`CodeExecutor`.** `code` agents run through a pluggable executor (`tuvl.runtime.code_executor`); the default
   calls the function in process as before. A custom one receives the validated inputs with `secure` fields
-  masked and `code.with` with secret values masked (unless it declares `receives_secrets`), and the engine still
+  masked and `code.with` with declared secret values masked (unless it declares `receives_secrets`), and the engine still
   checks the outputs and routes the signal.
 - **Datasource URLs.** A `DataSource` takes a standard `connection.url`, a Unix socket directory as `host`, and
   `statement_cache_size` and `ssl` under `pooling` (PgBouncer in transaction mode); Redis takes

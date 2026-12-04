@@ -472,3 +472,65 @@ def test_a_disabled_document_declares_no_variables_or_hosts(project: Path) -> No
     assert "datasources/spare.yaml" in collection.files
     assert "SPARE_HOST" not in {v["name"] for v in collection.env_vars}
     assert "spare.example.com" not in collection.egress_hosts
+
+
+def test_key_files_default_outside_the_project_and_replace_links(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+    args = ["generate", "key", "--type", "bundle-sign", "--write", "--json"]
+    done = CliRunner().invoke(app, args)
+    assert done.exit_code == 0, done.output
+    keys = tmp_path / "home" / ".tuvl" / "keys"
+    assert (keys / "bundle-sign.key").is_file() and not list(tmp_path.glob("bundle-sign.*"))
+    assert CliRunner().invoke(app, args).exit_code == 1  # exists: --force needed
+    if os.name == "nt":
+        return
+    target = tmp_path / "elsewhere.txt"
+    target.write_text("keep me\n")
+    (keys / "bundle-sign.key").unlink()
+    (keys / "bundle-sign.key").symlink_to(target)
+    assert CliRunner().invoke(app, [*args, "--force"]).exit_code == 0
+    assert target.read_text() == "keep me\n" and not (keys / "bundle-sign.key").is_symlink()
+    assert (keys / "bundle-sign.key").stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "# sk_live_0123456789abcdefABCDEF\n",
+        "# AIzaSyA0123456789abcdefghijklmnopqrstuv\n",
+    ],
+)
+def test_more_credential_formats_stop_the_bundle(project: Path, line: str) -> None:
+    target = next(project.glob("agents/*.py"))
+    target.write_text(target.read_text() + line)
+    with pytest.raises(BundleError) as caught:
+        collector.collect(project)
+    assert caught.value.code == "secret_found" and line.strip("# \n") not in caught.value.message
+
+
+def test_a_password_written_into_configuration_stops_the_bundle(project: Path) -> None:
+    (project / "datasources").mkdir(exist_ok=True)
+    (project / "datasources" / "extra.yaml").write_text(
+        "kind: DataSource\nversion: v1\nmetadata: { name: extra }\n"
+        "spec: { type: postgresql, connection: { host: db, password: hunter2-long } }\n"
+    )
+    with pytest.raises(BundleError) as caught:
+        collector.collect(project)
+    assert "spec.connection.password" in caught.value.message
+    assert "hunter2" not in caught.value.message
+
+
+def test_typed_names_in_a_workflow_are_not_secrets() -> None:
+    doc = {
+        "kind": "Workflow",
+        "spec": {
+            "trigger": {"input": {"token": "str"}},
+            "agents": [{"inputs": {"password": "str"}, "code": {"with": {"token": "${T}"}}}],
+        },
+    }
+    assert collector._secret_spots(doc) == []
+    doc["spec"]["agents"][0]["code"]["with"]["token"] = "abc123"
+    assert collector._secret_spots(doc) == ["spec.agents.0.code.with.token"]

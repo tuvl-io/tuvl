@@ -81,6 +81,24 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("a GitHub token (ghp_…)", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}")),
     ("a Slack token (xox…)", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}")),
     ("a private key block", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
+    ("a Stripe secret key (sk_live_…)", re.compile(r"\b[rs]k_live_[A-Za-z0-9]{16,}")),
+    ("a Google API key (AIza…)", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
+)
+_VALUE_BLOCKS = frozenset({"with", "headers", "auth", "env"})
+# YAML keys whose value must be a ${VAR} reference, never the secret itself
+_SECRET_KEYS = frozenset(
+    {
+        "password",
+        "api_key",
+        "apikey",
+        "secret",
+        "client_secret",
+        "secret_key",
+        "access_key",
+        "private_key",
+        "token",
+        "auth_token",
+    }
 )
 
 _ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(:[^}]*)?\}")
@@ -232,6 +250,54 @@ def _secret_scan(rel: str, data: bytes) -> list[str]:
         for label, pattern in _SECRET_PATTERNS:
             if pattern.search(line):
                 found.append(f"{rel}:{lineno}: looks like {label}; use an ${{ENV_VAR}} reference")
+    return found
+
+
+def _secret_spots(doc: dict[str, Any]) -> list[str]:
+    """Literal secrets in a document: anywhere in configuration, and in a workflow only where values
+    are sent (``with``, ``headers``, ``auth``, ``env``), not where names are given types."""
+    if doc.get("kind") not in ("Workflow", "ModelDefinition"):
+        return _literal_secrets(doc)
+    found: list[str] = []
+    stack: list[tuple[Any, str]] = [(doc, "")]
+    while stack:
+        node, path = stack.pop()
+        items = (
+            node.items()
+            if isinstance(node, dict)
+            else enumerate(node)
+            if isinstance(node, list)
+            else []
+        )
+        for key, value in items:
+            where = f"{path}.{key}" if path else str(key)
+            if key in _VALUE_BLOCKS:
+                found += _literal_secrets(value, where)
+            else:
+                stack.append((value, where))
+    return sorted(found)
+
+
+def _literal_secrets(node: Any, path: str = "") -> list[str]:
+    """Keys like ``password`` or ``api_key`` holding a value instead of a ``${VAR}`` reference."""
+    found: list[str] = []
+    if isinstance(node, dict):
+        for key, value in node.items():
+            where = f"{path}.{key}" if path else str(key)
+            if (
+                str(key).lower() in _SECRET_KEYS
+                and isinstance(value, str | int)
+                and not isinstance(value, bool)
+                and str(value).strip()
+                and "${" not in str(value)
+                and "{{" not in str(value)
+            ):
+                found.append(where)
+            else:
+                found += _literal_secrets(value, where)
+    elif isinstance(node, list):
+        for index, item in enumerate(node):
+            found += _literal_secrets(item, f"{path}[{index}]")
     return found
 
 
@@ -387,6 +453,11 @@ def collect(root: Path, *, require_uv_lock: bool = True) -> Collection:
     problems: list[str] = []
     for rel in sorted(files):
         problems += _secret_scan(rel, (root / rel).read_bytes())
+    for rel, docs in sorted(documents.items()):
+        for doc in docs:
+            problems += [
+                f"{rel}: {key} holds a value; use a ${{VAR}}" for key in _secret_spots(doc)
+            ]
     if problems:
         raise BundleError("secret_found", "hardcoded credentials:\n  " + "\n  ".join(problems))
 

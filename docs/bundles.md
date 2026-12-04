@@ -66,9 +66,11 @@ Never: `.env*`, keys and certificates (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `*sig
 `dist/`, `node_modules/`, `AGENTS.md`, `CLAUDE.md`, `README.md`, `RUN.md`, `run.sh`, `Dockerfile`, and
 `Test` / `TaskPlan` documents.
 
-Before packing, every collected file is scanned for hardcoded credentials (`sk-…`, `AKIA…`, `ghp_…`,
-`xox…-`, private key blocks). A match stops the ship and names the file and line, not the value; use
-an `${ENV_VAR}` reference instead.
+Before packing, every collected file is scanned for hardcoded credentials (`sk-…`, `sk_live_…`, `AKIA…`,
+`AIza…`, `ghp_…`, `xox…-`, private key blocks), and a key such as `password`, `api_key`, `secret` or `token` that
+holds a value instead of a `${VAR}` reference also counts (in a workflow, only where values are sent: `with`,
+`headers`, `auth`, `env`). A match stops the ship and names the file and the line or key, not the value; use an
+`${ENV_VAR}` reference instead. The scan knows these forms only: it is a safety net, not a guarantee.
 
 Agent code is read with `ast.parse` only. Nothing in the project is imported or run while bundling.
 
@@ -198,7 +200,10 @@ and leaves it there. The directory is removed when the server
 stops, also on `SIGINT`, `SIGTERM` and `SIGHUP`; a process killed outright (`SIGKILL`, power loss) leaves it behind. `TUVL_BUNDLE_VERIFY_KEY` and
 `TUVL_BUNDLE_DECRYPT_KEY` can stand in for the two key options; they are read from the process environment, not
 from `--env-file`. Nothing from a `.env` in the current directory is used: not the keys, not any other variable
-(pass a file with `--env-file`). The decryption key is removed from the environment before any bundle code is imported. A bundle app never has dev routes or Insight. One process serves one bundle; run more
+(pass a file with `--env-file`). The decryption key is taken out of `os.environ` before any bundle code is imported, so
+child processes do not inherit it. Code running in the same process can still reach it (on Linux,
+`/proc/self/environ` keeps the environment the process started with): to keep it from bundle code, give the key
+as a file the bundle's user cannot read, or run the code in another process. A bundle app never has dev routes or Insight. One process serves one bundle; run more
 instances to scale.
 
 ### Embedding: `BundleRuntime`
@@ -234,10 +239,13 @@ started.
 
 `start(env=…)` checks every required variable of the manifest (and `TUVL_SIGNING_KEY` when `production`)
 and raises `MissingRuntimeEnvError` naming the missing ones, never a value. The engine then reads its
-configuration from `env` alone; nothing is written to `os.environ`, and secret values (declared secrets,
-engine secrets, any variable named like a key, token or password, and the password inside any connection URL)
-are replaced by `*****` in logs, in the error messages a run records and returns, and in trace spans. Values
-shorter than six characters, and anything derived from a secret (encoded, truncated), are not recognised.
+configuration from `env` alone (not from `/run/secrets` either: put what you keep there into `env`); nothing is
+written to `os.environ`. A value that does not fit a setting (a port that is not a number) raises a `BundleError`
+naming the variable, not the value. Secret values (declared secrets, engine secrets, any variable named like a
+key, token or password, and the password inside any connection URL) are replaced by `*****` in logs, in the error
+messages a run records and returns, and in trace spans. Values shorter than six characters, and anything derived
+from a secret (encoded, truncated), are not recognised. A secret an agent puts in its own outputs is data: it is
+recorded and returned as the agent wrote it.
 `running.context` holds the role, the executor and the environment; `running.close()` closes pools and
 background work if the server did not, restores the process and removes the temporary directory.
 

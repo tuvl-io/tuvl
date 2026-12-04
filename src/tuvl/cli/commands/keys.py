@@ -45,15 +45,14 @@ _BUNDLE_TYPES = {
 }
 
 
-def _write_secret(path: Path, content: str, *, force: bool) -> None:
-    if path.exists() and not force:
-        console.print(f"[red]{path} exists. Re-run with --force to overwrite.[/red]")
-        raise typer.Exit(1)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+def _write_secret(path: Path, content: str, *, mode: int = 0o600) -> None:
+    """A new file with *mode* from the start; an existing one (or a link) is replaced, not followed."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if path.is_symlink() or path.exists():
+        path.unlink()
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), mode)
     with os.fdopen(fd, "w") as f:
         f.write(content)
-    os.chmod(path, 0o600)
 
 
 def _bundle_key(
@@ -76,11 +75,15 @@ def _bundle_key(
         "public_key": crypto.b64e(public),
     }
     if write:
-        stem = out or Path(key_type)
+        stem = out or Path.home() / ".tuvl" / "keys" / key_type
         private_path, public_path = stem.with_suffix(".key"), stem.with_suffix(".pub")
-        _write_secret(private_path, crypto.b64e(private) + "\n", force=force)
-        _write_secret(public_path, crypto.b64e(public) + "\n", force=force)
-        os.chmod(public_path, 0o644)
+        existing = [p for p in (private_path, public_path) if p.exists() or p.is_symlink()]
+        if existing and not force:
+            names = ", ".join(str(p) for p in existing)
+            console.print(f"[red]{names} exists. Re-run with --force to overwrite.[/red]")
+            raise typer.Exit(1)
+        _write_secret(private_path, crypto.b64e(private) + "\n")
+        _write_secret(public_path, crypto.b64e(public) + "\n", mode=0o644)
         result |= {"private_key_path": str(private_path), "public_key_path": str(public_path)}
     else:
         result["private_key"] = crypto.b64e(private)
@@ -138,7 +141,7 @@ def generate_cmd(
         "--out",
         "-o",
         help="Bundle keys with --write: path stem for <stem>.key and <stem>.pub "
-        "(default: ./<type>). Keep it outside the project.",
+        "(default: ~/.tuvl/keys/<type>). Keep it outside the project.",
     ),
     as_json: bool = typer.Option(False, "--json", help="Bundle keys: machine-readable output."),
 ) -> None:

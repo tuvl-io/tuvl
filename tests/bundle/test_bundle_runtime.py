@@ -767,3 +767,69 @@ async def test_a_stopped_server_leaves_no_extracted_bundle(
             server.kill()
         log.close()
     assert not list(scratch.glob("tuvl-bundle-*"))
+
+
+def test_the_deployment_mode_is_the_bundles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.bundle.runtime_project import FILES
+    from tuvl.core import bootstrap
+
+    system = "kind: SystemConfig\nversion: v1\nmetadata: { name: system }\nspec: { deployment_mode: multi_tenant }\n"
+    monkeypatch.setitem(FILES, ".tuvl/system.yaml", system)
+    packed = runtime_project.bundle(tmp_path / "src", tmp_path / "mt.tuvlpkg")
+    elsewhere = tmp_path / "cwd"
+    (elsewhere / ".tuvl").mkdir(parents=True)
+    (elsewhere / ".tuvl" / "system.yaml").write_text(system.replace("multi", "single"))
+    monkeypatch.chdir(elsewhere)
+    monkeypatch.setenv("TUVL_PROJECT_DIR", str(elsewhere))
+    bundle = BundleRuntime.prepare(packed, verify_key=VERIFY, decrypt_key=DECRYPT)
+    running = bundle.start(env=runtime_env())
+    try:
+        assert bootstrap._read_system_yaml_mode() == "multi_tenant"
+    finally:
+        import asyncio
+
+        asyncio.run(running.close())
+
+
+def test_a_bad_value_is_named_without_the_value(prepared: Any) -> None:
+    from tuvl.core import env as runtime_env_module
+
+    with pytest.raises(BundleError) as caught:
+        prepared.start(env=runtime_env(POSTGRES_PORT="hunter2-port"))
+    assert caught.value.code == "bad_env" and "POSTGRES_PORT" in caught.value.message
+    assert "hunter2" not in caught.value.message
+    assert not runtime_env_module.installed()  # nothing left behind: the next start works
+
+
+def test_values_only_guessed_to_be_secret_reach_an_executor_unchanged(prepared: Any) -> None:
+    from tuvl.core import env as runtime_env_module
+
+    env = runtime_env(SORT_KEY="created_at")
+    runtime_env_module.install(
+        env,
+        secret_names=prepared.secret_names(env),
+        guessed_names=prepared.guessed_secret_names(env),
+    )
+    try:
+        params = {"order_by": "created_at", "token": env["APP_TOKEN"]}
+        assert runtime_env_module.redact(params, declared_only=True) == {
+            "order_by": "created_at",
+            "token": "*****",
+        }
+        assert runtime_env_module.redact("sorted by created_at") == "sorted by *****"
+    finally:
+        runtime_env_module.uninstall()
+
+
+def test_an_escaped_secret_in_an_exception_is_redacted(prepared: Any) -> None:
+    from tuvl.core import env as runtime_env_module
+
+    env = runtime_env(APP_TOKEN="ab\\cd'ef-long")
+    runtime_env_module.install(env, secret_names=prepared.secret_names(env))
+    try:
+        shown = runtime_env_module.redact(ValueError(env["APP_TOKEN"]))
+        assert shown in ("ValueError('*****')", 'ValueError("*****")')
+    finally:
+        runtime_env_module.uninstall()

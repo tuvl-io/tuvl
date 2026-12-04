@@ -40,7 +40,6 @@ creation time.
 from __future__ import annotations
 
 import os
-from pathlib import Path
 from urllib.parse import quote_plus
 
 import sqlalchemy as sa
@@ -96,7 +95,9 @@ def _read_system_yaml_mode() -> str:
     not contain a ``spec.deployment_mode`` key.  This keeps the engine
     boot-safe in environments where ``tuvl init`` was not run (e.g. CI).
     """
-    project_dir = Path(os.environ.get("TUVL_PROJECT_DIR", ".")).resolve()
+    from tuvl.core.config import settings
+
+    project_dir = settings.project_dir
     system_yaml = project_dir / _SYSTEM_YAML_RELPATH
 
     if not system_yaml.exists():
