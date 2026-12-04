@@ -212,9 +212,8 @@ def _build_engines() -> None:
             # 0 for PgBouncer in transaction mode: prepared statements do not survive it.
             if "statement_cache_size" in pool and "statement_cache_size" not in connect_args:
                 connect_args["statement_cache_size"] = int(pool["statement_cache_size"])
-            ssl = pool.get("ssl", conn.get("ssl"))
-            if ssl is not None and "ssl" not in connect_args:
-                connect_args["ssl"] = ssl
+            if "ssl" in pool and "ssl" not in connect_args:
+                connect_args["ssl"] = pool["ssl"]
 
         logger.info(
             "postgres.engine.building",

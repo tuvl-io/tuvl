@@ -255,8 +255,18 @@ def _input_class(fn: Any, agent_spec: Any, ctx: EngineContext) -> type[BaseModel
     return _INPUT_MODELS[key]
 
 
-async def code_engine(agent_spec: Any, view: dict[str, Any], ctx: EngineContext) -> AgentResult:
+def _shared_inputs(inp: BaseModel) -> Any:
+    """The inputs an executor may see: JSON data with ``secure`` fields masked."""
     from tuvl.core.models.secure import mask_for_model
+
+    try:
+        data = inp.model_dump(mode="json", by_alias=True)
+    except Exception:
+        data = inp.model_dump(by_alias=True)
+    return mask_for_model(data)
+
+
+async def code_engine(agent_spec: Any, view: dict[str, Any], ctx: EngineContext) -> AgentResult:
     from tuvl.runtime import code_executor as cx
 
     name = agent_spec.code.run
@@ -274,7 +284,7 @@ async def code_engine(agent_spec: Any, view: dict[str, Any], ctx: EngineContext)
             agent_id=name,
             module=module,
             function=function,
-            inputs=mask_for_model(inp.model_dump(mode="json", by_alias=True)),
+            inputs=_shared_inputs(inp),
             params=params if isinstance(params, dict) else {},
             timeout_ms=int(timeout * 1000) if timeout else None,
             run_id=str(ctx.run_id),
@@ -291,7 +301,9 @@ async def code_engine(agent_spec: Any, view: dict[str, Any], ctx: EngineContext)
         return AgentResult(
             "timeout" if "timeout" in agent_spec.routes else "error",
             error_type="timeout",
-            message=result.message,
+            message=f"no result within {agent_spec.budget.timeout}"
+            if agent_spec.budget.timeout
+            else result.message,
         )
     return AgentResult(result.signal, outputs=dict(result.outputs))
 

@@ -557,3 +557,14 @@ def test_a_cold_prepare_leaves_the_process_environment_alone(tmp_path: Path) -> 
     )
     assert done.returncode == 0, done.stderr[-2000:]
     assert done.stdout.strip().splitlines()[-1] == "[] postgres False"
+
+
+async def test_a_malformed_return_is_a_code_exception_as_before() -> None:
+    async def three(inp: Any, ctx: Any) -> Any:
+        return {}, "default", "extra"
+
+    result = await InProcessCodeExecutor({"three": three}).invoke(
+        CodeInvocation("three", "m", "three", {}, local=LocalCall({}, None))
+    )
+    assert (result.signal, result.error_type) == ("error", "code_exception")
+    assert result.message is not None and result.message.startswith("ValueError")

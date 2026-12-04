@@ -132,13 +132,22 @@ class InProcessCodeExecutor:
                 return done("error", error_type=exc.error_type, message=str(exc))
             from tuvl.runtime.runner import exception_message
 
-            logger.exception("runtime.code.raised", agent=call.agent_id)
+            logger.exception("runtime.engine.raised", agent=call.step_id, engine="code")
             return done("error", error_type="code_exception", message=exception_message(exc))
         try:
             signal, outputs = split_result(returned)
-        except ValueError as exc:
+        except NotOutputsError as exc:
             return done("error", error_type="contract_violation", message=str(exc))
+        except Exception as exc:
+            from tuvl.runtime.runner import exception_message
+
+            logger.exception("runtime.engine.raised", agent=call.step_id, engine="code")
+            return done("error", error_type="code_exception", message=exception_message(exc))
         return done(signal, outputs)
+
+
+class NotOutputsError(ValueError):
+    """An agent returned something that is not its outputs."""
 
 
 def split_result(value: Any) -> tuple[str, dict[str, Any]]:
@@ -160,7 +169,7 @@ def _as_outputs(value: Any) -> dict[str, Any]:
         return value.model_dump(by_alias=True)
     if isinstance(value, dict):
         return value
-    raise ValueError(f"a code agent returned {type(value).__name__}, not its outputs")
+    raise NotOutputsError(f"a code agent returned {type(value).__name__}, not its outputs")
 
 
 @dataclass(frozen=True)
