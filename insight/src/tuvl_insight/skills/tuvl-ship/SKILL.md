@@ -10,7 +10,7 @@ description: "Prepare a tuvl project for production: lock, the CI gate, tuvl shi
    ```bash
    tuvl lint spec && tuvl lint project --strict && tuvl generate code --check && tuvl verify lock && tuvl run tests --strict && tuvl verify spec --strict && tuvl list tasks --strict && tuvl review code --strict
    ```
-3. `tuvl ship [--no-image] [--format image|archive|both] [--push] [--extra NAME] [--force] [--allow-incomplete] [--allow-dirty]` validates, refuses a missing or stale lock
+3. `tuvl ship [--no-image] [--format image|archive|both|bundle] [--push] [--extra NAME] [--force] [--allow-incomplete] [--allow-dirty]` validates, refuses a missing or stale lock
    (V024), writes `deploy/Dockerfile` and a Helm chart, then builds the image.
 
 ## What the image installs
@@ -34,6 +34,17 @@ and every model provider need no extra.
   (a changed `values.yaml` and chart are kept unless forced too).
 - A feature used without its extra fails with `pip install 'tuvl[name]'`; `tuvl[standard]` installs all
   of them plus Insight for development.
+
+## Plugin bundles
+`tuvl ship --format bundle --sign-key <file> --encrypt-to <host.pub>` runs the same gate and writes
+`dist/<name>-<version>.tuvlpkg`: the runtime contracts, `code` agents and locks, signed and encrypted.
+- It needs a signing key, and either a recipient (`--encrypt-to`) or `--no-encrypt`. Use `--no-encrypt` only when the
+  person asks for an unencrypted bundle.
+- Keys come from `tuvl generate key --type bundle-sign` (and `bundle-encrypt`) with `--write`; keep private keys outside
+  the project and never print or commit them.
+- A hardcoded credential or a symlink stops the ship: use an `${ENV_VAR}` reference, do not work around the scan.
+- `tuvl verify bundle <file> --verify-key <sign.pub>` checks one; `tuvl serve app --bundle <file> --verify-key …` runs it in
+  production mode.
 
 ## Production rules
 - Production refuses dev keys and needs a real signing key (`TUVL_SIGNING_KEY`, from `tuvl generate key`); triggers require a token unless

@@ -308,5 +308,10 @@ spec:
   masked wherever it appears. The CRUD API uses the per-model registry, so there a field is hidden only in the model
   that declares it `secure`.
 
+While a [bundle](bundles.md#serving-a-bundle) runs, the values of secret environment variables (those its manifest
+marks secret, the engine's own secrets, and any variable named like a key, secret, token, password or credential)
+are replaced by `*****` wherever they appear in a log line, tracebacks included (values shorter than six
+characters are left alone).
+
 Two registries are built at startup from every loaded `ModelDefinition`: `SECURE_FIELDS` (the names) and
 `SECURE_BY_MODEL` (model → names).

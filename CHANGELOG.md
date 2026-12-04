@@ -12,8 +12,30 @@ release below is the current one.
 
 ## [Unreleased]
 
+**A project can ship as one signed, encrypted file, and a host can run it without the project directory or Insight:**
+`tuvl ship --format bundle`, `tuvl verify bundle` and `tuvl serve app --bundle`. Image and archive shipping and
+directory-mode `tuvl dev` / `tuvl serve app` work as before.
+
+**Read before upgrading from 2.1.1** (nothing in your YAML has to change):
+
+- **Connection settings that were ignored now apply.** If a `DataSource` or Redis `connection` already has a `url`,
+  it is now used instead of `host`, `port` and the other parts. The same goes for `statement_cache_size` and `ssl`
+  under a `DataSource`'s `pooling`.
+- A log query on the `host`, `port` or `database` fields of `postgres.engine.building` has to use `where`.
+- In a project, run `tuvl update skills` to get the updated `tuvl-ship` skill.
+
 ### Added
 
+- **Signed, encrypted plugin bundles.** `tuvl ship --format bundle` writes `dist/<name>-<version>.tuvlpkg`:
+  an uncompressed USTAR tar of a canonical `envelope.json`, its Ed25519 signature and the payload, encrypted
+  to a recipient with X25519 + HKDF-SHA256 + AES-256-GCM (`--encrypt-to`; `--no-encrypt` only on purpose). The
+  deterministic payload holds only runtime contracts, `code` agents and their local helpers, and the locks,
+  plus `bundle-manifest.json` (code agents, environment variables and egress hosts, read statically: agent
+  code is parsed, never imported) with a sha256 per file. Development files, `.env`, keys and symlinks never
+  enter it, and a hardcoded credential stops the ship. `tuvl verify bundle` checks the signature and payload
+  hash before it decrypts, then every file, within size and count limits; `tuvl generate key --type
+  bundle-sign|bundle-encrypt` makes the keypairs. Wire format and a test vector for other readers:
+  [docs/bundles.md](docs/bundles.md).
 - **Serve a bundle.** `tuvl serve app --bundle app.tuvlpkg --verify-key … [--decrypt-key …] [--env-file …]` runs a
   verified `.tuvlpkg` in production mode, from a private read-only directory removed at shutdown. For hosts,
   `tuvl.bundle.BundleRuntime.prepare()` verifies, extracts, validates and imports with no environment reads,
@@ -26,23 +48,19 @@ release below is the current one.
 - **Datasource URLs.** A `DataSource` takes a standard `connection.url`, a Unix socket directory as `host`, and
   `statement_cache_size` and `ssl` under `pooling` (PgBouncer in transaction mode); Redis takes
   `connection.url` (`redis://`, `rediss://`, `unix://`).
-- **Signed, encrypted plugin bundles.** `tuvl ship --format bundle` writes `dist/<name>-<version>.tuvlpkg`:
-  an uncompressed USTAR tar of a canonical `envelope.json`, its Ed25519 signature and the payload, encrypted
-  to a recipient with X25519 + HKDF-SHA256 + AES-256-GCM (`--encrypt-to`; `--no-encrypt` only on purpose). The
-  deterministic payload holds only runtime contracts, `code` agents and their local helpers, and the locks,
-  plus `bundle-manifest.json` (code agents, environment variables and egress hosts, read statically: agent
-  code is parsed, never imported) with a sha256 per file. Development files, `.env`, keys and symlinks never
-  enter it, and a hardcoded credential stops the ship. `tuvl verify bundle` checks the signature and payload
-  hash before it decrypts, then every file, within size and count limits; `tuvl generate key --type
-  bundle-sign|bundle-encrypt` makes the keypairs. Wire format and a test vector for other readers:
-  [docs/bundles.md](docs/bundles.md).
 - **An edition of the agent plugin for Anthropic's directory** (`plugins/tuvl/claude-directory/`): the Claude Code
   agent, its helpers and the two skills, without hooks or scripts, which the directory takes only from verified
   organisations.
+- **Documentation:** [Plugin bundles](docs/bundles.md) is new; the `tuvl-ship` skill, the environment, runtime,
+  engines, observability and CLI pages cover bundles.
 
 ### Changed
 
 - `tuvl-install` points to uv's installation instructions instead of piping a downloaded script into a shell.
+- The Insight UI is built with Node.js 26, pnpm 12 and TypeScript 6, and its dependencies have minor updates. The unused
+  `minimatch` override is gone.
+- The `postgres.engine.building` log line has one `where` field (`host:port/database`) instead of `host`, `port`
+  and `database`.
 
 ### Fixed
 
@@ -52,11 +70,6 @@ release below is the current one.
 - **The third-party notices match the bundled Insight UI.** `THIRD_PARTY_LICENSES.txt` in `tuvl-insight` had not been
   regenerated after UI dependency updates, so up to 2.1.1 it listed older versions than the ones in the bundle (and the
   old licence of `argparse`).
-
-### Changed
-
-- The Insight UI is built with Node.js 26, pnpm 12 and TypeScript 6, and its dependencies have minor updates. The unused
-  `minimatch` override is gone.
 
 ---
 

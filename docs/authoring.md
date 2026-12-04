@@ -30,7 +30,7 @@ tuvl generate code --spec SPEC-SK-0004-01 --all
                                models and workflow skeletons deterministically, then your agent builds each
                                task on its own branch, stacked, each a draft pull request
 tuvl review code                    the C-rules and ruff on the Python; --agent adds a second opinion
-tuvl ship                      the gate again, then the image and/or a runnable archive
+tuvl ship                      the gate again, then the image, a runnable archive or a signed bundle
 ```
 
 Everything except the agent's own steps costs no tokens. `tuvl dev` shows the same path as a tree
