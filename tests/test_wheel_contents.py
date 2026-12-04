@@ -59,6 +59,7 @@ def test_the_engine_wheel_keeps_only_the_production_commands(wheels: dict[str, l
     }
     assert commands == {
         "__init__",
+        "bundle",  # a host verifies bundles without the toolchain
         "run",
         "runs",
         "db",

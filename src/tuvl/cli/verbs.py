@@ -178,6 +178,7 @@ def follow_run(
 
 def register(app: typer.Typer) -> None:
     from tuvl.cli.commands import (
+        bundle,
         db,
         doctor,
         keys,
@@ -271,6 +272,7 @@ def register(app: typer.Typer) -> None:
     g["verify"].add("ui-spec", verify_ui_spec)
     g["verify"].add("rls", db.check_rls, toolchain=False)
     g["verify"].add("audit", fn("audit", "verify_cmd"))
+    g["verify"].add("bundle", bundle.verify_cmd, toolchain=False)
     g["check"].add("system", doctor.doctor_cmd, toolchain=False)
     g["check"].add("agent", fn("agent", "test_cmd"))
     g["check"].add("dev-telemetry", fn("devtelemetry", "check_cmd"))
