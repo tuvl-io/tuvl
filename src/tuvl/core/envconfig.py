@@ -19,7 +19,6 @@ then the declared default.
 
 from __future__ import annotations
 
-import os
 import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
@@ -28,6 +27,7 @@ from typing import Any
 
 import yaml
 
+from tuvl.core import env as runtime_env
 from tuvl.core.logger import logger
 
 ENV_CONFIG_KIND = "EnvConfig"
@@ -362,7 +362,7 @@ class EnvConfigError(RuntimeError):
 
 
 def missing_required(environ: Mapping[str, str] | None = None) -> list[str]:
-    environ = os.environ if environ is None else environ
+    environ = runtime_env.environ() if environ is None else environ
     return [
         name
         for name, var in MANIFEST.items()

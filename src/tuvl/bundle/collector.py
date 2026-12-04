@@ -405,6 +405,8 @@ def _summarise(out: Collection, documents: dict[str, list[dict[str, Any]]]) -> N
     models: set[str] = set()
     for rel, docs in sorted(documents.items()):
         for doc in docs:
+            if doc.get("enabled") is False:
+                continue
             kind = doc.get("kind")
             meta = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
             name = meta.get("name") if isinstance(meta, dict) else None

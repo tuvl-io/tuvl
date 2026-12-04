@@ -191,6 +191,17 @@ runtime-default seccomp profile (`securityContext` in `values.yaml`). `readOnlyR
 default because some admin features write under `/app`; turn it on once yours do not (a writable `/tmp` is
 mounted when it is on).
 
+### Datasource connections
+
+A `DataSource` `connection` takes either its parts (`host`, `port`, `database`, `username`,
+`password`) or a standard `url` (`postgresql://user:pass@host:6432/db?sslmode=require`). A `host` that is
+a directory path is a Unix socket directory (`host: /run/postgresql`). Under `pooling`, `min_size` and
+`max_size` size the pool, `poolclass: NullPool` leaves pooling to an external pooler, and
+`statement_cache_size: 0` makes asyncpg work behind PgBouncer in transaction mode; `command_timeout`,
+`server_settings` and `ssl` go to asyncpg. A `RedisConfig` (or `type: redis` datasource) takes
+`connection.url` too: `redis://`, `rediss://` or `unix:///path/to/redis.sock?db=0`. Model clients keep
+httpx's standard proxy variables and each AgentModel's `api_base`.
+
 ## Scheduler
 
 `trigger.schedule` (cron, UTC) enqueues one run per slot across all workers, guarded by a Postgres

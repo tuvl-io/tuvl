@@ -1,0 +1,576 @@
+"""``BundleRuntime``: a pure prepare, an explicit environment at start, the executor seam, teardown."""
+
+from __future__ import annotations
+
+import os
+import re
+import socket
+import stat
+import sys
+from collections.abc import Iterator, Mapping
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+import httpx
+import pytest
+from typer.testing import CliRunner
+
+from tests.bundle import runtime_project, vector
+from tuvl.bundle import BundleError, crypto
+from tuvl.bundle.runtime import (
+    BundleRuntime,
+    BundleRuntimeError,
+    BundleVersionError,
+    MissingRuntimeEnvError,
+    check_engine_version,
+)
+from tuvl.runtime.code_executor import (
+    CodeInvocation,
+    CodeResult,
+    InProcessCodeExecutor,
+    LocalCall,
+)
+
+VERIFY = crypto.sign_public(vector.SIGN_SEED)
+DECRYPT = vector.RECIPIENT_PRIVATE
+APP_SECRETS = ("APP_TOKEN", "POSTGRES_PASSWORD", "TUVL_SIGNING_KEY", "POSTGRES_HOST")
+PG_URL = os.environ.get(
+    "TUVL_TEST_PG_URL", "postgresql+asyncpg://tuvl:tuvl@localhost:5432/tuvl_test"
+)
+
+
+@pytest.fixture
+def bundle_file(tmp_path: Path) -> Path:
+    return runtime_project.bundle(tmp_path / "src", tmp_path / "screening.tuvlpkg")
+
+
+@pytest.fixture
+def prepared(bundle_file: Path) -> Iterator[Any]:
+    bundle = BundleRuntime.prepare(bundle_file, verify_key=VERIFY, decrypt_key=DECRYPT)
+    yield bundle
+    bundle.cleanup()
+
+
+def runtime_env(database: str | None = None, **extra: str) -> dict[str, str]:
+    from tuvl.core.auth.keys import generate_private_key_hex
+
+    url = urlsplit(PG_URL.replace("postgresql+asyncpg", "postgresql"))
+    return {
+        "POSTGRES_HOST": url.hostname or "localhost",
+        "POSTGRES_PORT": str(url.port or 5432),
+        "POSTGRES_DB": database or url.path.lstrip("/"),
+        "POSTGRES_USER": url.username or "",
+        "POSTGRES_PASSWORD": url.password or "",
+        "APP_TOKEN": "app-token-value-123",
+        "TUVL_SIGNING_KEY": generate_private_key_hex(),
+        "TUVL_TELEMETRY_ENABLED": "false",
+        "TUVL_SCHEDULER_ENABLED": "false",
+        **extra,
+    }
+
+
+async def _admin_connection() -> Any:
+    import asyncpg
+
+    url = urlsplit(PG_URL.replace("postgresql+asyncpg", "postgresql"))
+    return await asyncpg.connect(
+        host=url.hostname,
+        port=url.port,
+        user=url.username,
+        password=url.password,
+        database=url.path.lstrip("/"),
+        timeout=2,
+    )
+
+
+@pytest.fixture
+async def own_database() -> Any:
+    """A database of this test's own: a full boot creates every system table and must not leave
+    them in the shared test database."""
+    import uuid
+
+    try:
+        conn = await _admin_connection()
+    except Exception:
+        pytest.skip("Postgres not available at TUVL_TEST_PG_URL")
+    name = f"tuvl_bundle_{uuid.uuid4().hex[:12]}"
+    try:
+        await conn.execute(f'CREATE DATABASE "{name}"')
+    except Exception as exc:
+        await conn.close()
+        pytest.skip(f"cannot create a database: {type(exc).__name__}")
+    try:
+        yield name
+    finally:
+        await conn.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+        await conn.close()
+
+
+# ── phase 1: prepare is pure ─────────────────────────────────────────────────
+
+
+class _SpyEnviron(dict[str, str]):
+    def __init__(self, base: Mapping[str, str]) -> None:
+        super().__init__(base)
+        self.read: set[str] = set()
+
+    def __getitem__(self, key: str) -> str:
+        self.read.add(key)
+        return super().__getitem__(key)
+
+    def get(self, key: str, default: Any = None) -> Any:  # type: ignore[override]
+        self.read.add(key)
+        return super().get(key, default)
+
+    def __contains__(self, key: object) -> bool:
+        self.read.add(str(key))
+        return super().__contains__(key)
+
+
+def _forbid(*_a: Any, **_k: Any) -> Any:
+    raise AssertionError("prepare() must not open a connection")
+
+
+def test_prepare_reads_no_secret_and_opens_nothing(
+    bundle_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncpg
+    import redis.asyncio
+    import sqlalchemy.ext.asyncio
+
+    import tuvl.core.app
+    import tuvl.core.datasources.postgres
+    import tuvl.core.infra.redis  # noqa: F401 — imported before the patches bind
+
+    spy = _SpyEnviron({**os.environ, **dict.fromkeys(APP_SECRETS, "decoy")})
+    monkeypatch.setattr(os, "environ", spy)
+    monkeypatch.setattr(socket, "create_connection", _forbid)
+    monkeypatch.setattr(socket.socket, "connect", _forbid)
+    monkeypatch.setattr(asyncpg, "create_pool", _forbid)
+    monkeypatch.setattr(asyncpg, "connect", _forbid)
+    monkeypatch.setattr(redis.asyncio, "from_url", _forbid)
+    monkeypatch.setattr(sqlalchemy.ext.asyncio, "create_async_engine", _forbid)
+
+    bundle = BundleRuntime.prepare(bundle_file, verify_key=VERIFY, decrypt_key=DECRYPT)
+    try:
+        assert not spy.read & set(APP_SECRETS)
+        root = bundle.extract_dir
+        assert stat.S_IMODE(root.stat().st_mode) == 0o700
+        agent_file = root / "agents" / "score_applicant.py"
+        assert stat.S_IMODE(agent_file.stat().st_mode) == 0o444
+        assert stat.S_IMODE((root / "agents").stat().st_mode) == 0o555
+        assert set(bundle.agents) == {"score_applicant", "label_score"}
+        assert sys.modules["agents.score_applicant"].__file__ == str(agent_file)
+        assert "screen" in bundle.workflows
+        connection = next(d for rel, d in bundle.documents if rel == "datasources/postgres.yaml")[
+            "spec"
+        ]["connection"]
+        assert connection["password"] == "${POSTGRES_PASSWORD}"
+        names = {v["name"] for v in bundle.declared_env_vars if v["required"]}
+        assert {"APP_TOKEN", "POSTGRES_PASSWORD"} <= names
+    finally:
+        bundle.cleanup()
+    assert not root.exists()
+    assert "agents.score_applicant" not in sys.modules
+
+
+def test_the_agents_of_two_bundles_do_not_mix(bundle_file: Path, tmp_path: Path) -> None:
+    from tuvl.runtime.code import AGENT_REGISTRY
+
+    first = BundleRuntime.prepare(bundle_file, verify_key=VERIFY, decrypt_key=DECRYPT)
+    first.cleanup()
+    second = BundleRuntime.prepare(bundle_file, verify_key=VERIFY, decrypt_key=DECRYPT)
+    try:
+        assert second.agents["score_applicant"] is not first.agents["score_applicant"]
+        assert "score_applicant" not in AGENT_REGISTRY
+    finally:
+        second.cleanup()
+
+
+# ── fail-closed gates ────────────────────────────────────────────────────────
+
+
+def test_no_verify_key_fails_before_reading(tmp_path: Path) -> None:
+    with pytest.raises(BundleError) as caught:
+        BundleRuntime.prepare(tmp_path / "missing.tuvlpkg", verify_key=None)
+    assert caught.value.code == "verify_key_missing"
+
+
+def test_an_encrypted_bundle_needs_its_key(bundle_file: Path) -> None:
+    with pytest.raises(BundleError) as caught:
+        BundleRuntime.prepare(bundle_file, verify_key=VERIFY)
+    assert caught.value.code == "decrypt_key_missing"
+
+
+@pytest.mark.parametrize(
+    ("verify", "decrypt", "code"),
+    [
+        (crypto.generate_sign_keypair()[1], DECRYPT, "bad_signature"),
+        (VERIFY, crypto.generate_encrypt_keypair()[0], "decrypt_failed"),
+    ],
+)
+def test_wrong_keys_fail_before_extraction_or_import(
+    bundle_file: Path, tmp_path: Path, verify: bytes, decrypt: bytes, code: str
+) -> None:
+    dest = tmp_path / "out"
+    dest.mkdir(mode=0o700)
+    with pytest.raises(BundleError) as caught:
+        BundleRuntime.prepare(bundle_file, verify_key=verify, decrypt_key=decrypt, extract_dir=dest)
+    assert caught.value.code == code
+    assert list(dest.iterdir()) == [] and "agents.score_applicant" not in sys.modules
+
+
+def test_a_tampered_bundle_fails_before_extraction(bundle_file: Path, tmp_path: Path) -> None:
+    data = bytearray(bundle_file.read_bytes())
+    data[3000] ^= 1
+    bundle_file.write_bytes(bytes(data))
+    dest = tmp_path / "out"
+    with pytest.raises(BundleError):
+        BundleRuntime.prepare(bundle_file, verify_key=VERIFY, decrypt_key=DECRYPT, extract_dir=dest)
+    assert not dest.exists() or list(dest.iterdir()) == []
+
+
+def test_an_extract_dir_others_can_read_is_refused(bundle_file: Path, tmp_path: Path) -> None:
+    dest = tmp_path / "shared"
+    dest.mkdir(mode=0o755)
+    dest.chmod(0o755)
+    with pytest.raises(BundleError, match="0700"):
+        BundleRuntime.prepare(bundle_file, verify_key=VERIFY, decrypt_key=DECRYPT, extract_dir=dest)
+
+
+def test_a_given_extract_dir_is_left_to_the_caller(bundle_file: Path, tmp_path: Path) -> None:
+    dest = tmp_path / "mine"
+    bundle = BundleRuntime.prepare(
+        bundle_file, verify_key=VERIFY, decrypt_key=DECRYPT, extract_dir=dest
+    )
+    bundle.cleanup()
+    assert (dest / "workflows" / "screen.yaml").exists()
+
+
+@pytest.mark.parametrize(
+    ("required", "strict"), [("3.0.0", False), ("1.9.0", False), ("2.99.0", True)]
+)
+def test_an_incompatible_engine_version_is_refused(required: str, strict: bool) -> None:
+    with pytest.raises(BundleVersionError):
+        check_engine_version(required, "2.1.1", strict=strict)
+
+
+def test_an_older_bundle_runs_on_a_newer_engine() -> None:
+    check_engine_version("2.0.3", "2.1.1", strict=True)
+    check_engine_version("2.99.0", "2.1.1", strict=False)
+
+
+def test_a_bundle_for_another_major_version_is_refused(tmp_path: Path) -> None:
+    path = runtime_project.bundle(tmp_path / "src", tmp_path / "b.tuvlpkg", tuvl_version="3.0.0")
+    with pytest.raises(BundleVersionError):
+        BundleRuntime.prepare(path, verify_key=VERIFY, decrypt_key=DECRYPT)
+
+
+def test_missing_variables_are_named_without_values(prepared: Any) -> None:
+    env = runtime_env()
+    del env["APP_TOKEN"], env["TUVL_SIGNING_KEY"]
+    with pytest.raises(MissingRuntimeEnvError) as caught:
+        prepared.start(env=env)
+    assert caught.value.missing_vars == ["APP_TOKEN", "TUVL_SIGNING_KEY"]
+    assert env["POSTGRES_PASSWORD"] not in str(caught.value) or not env["POSTGRES_PASSWORD"]
+
+
+# ── phase 2: the explicit environment ────────────────────────────────────────
+
+
+async def test_start_reads_only_the_given_environment(
+    prepared: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tuvl.core.config import settings
+    from tuvl.core.engine.templating import expand_env
+
+    monkeypatch.setenv("APP_TOKEN", "decoy-from-os-environ")
+    monkeypatch.setenv("TUVL_ROLE", "worker")
+    before = dict(os.environ)
+    project_before = settings.tuvl_project_dir
+    running = prepared.start(env=runtime_env(), role="api")
+    try:
+        assert expand_env("${APP_TOKEN}") == "app-token-value-123"
+        assert settings.tuvl_role == "api" and not settings.tuvl_dev_mode
+        assert settings.tuvl_project_dir == str(prepared.extract_dir)
+        assert running.context.resolve("x-${APP_TOKEN}") == "x-app-token-value-123"
+        assert dict(os.environ) == before
+        with pytest.raises(BundleRuntimeError):
+            prepared.start(env=runtime_env())
+    finally:
+        await running.close()
+    assert expand_env("${APP_TOKEN}") == "decoy-from-os-environ"
+    assert settings.tuvl_project_dir == project_before
+    assert not prepared.extract_dir.exists()
+
+
+async def test_no_dev_routes_in_a_bundle_app(prepared: Any) -> None:
+    running = prepared.start(env=runtime_env())
+    try:
+        paths = {getattr(r, "path", "") for r in running.asgi_app.routes}
+        assert not [p for p in paths if p.startswith(("/dev", "/insight", "/api/insight"))]
+    finally:
+        await running.close()
+
+
+def test_secret_values_are_redacted_from_logs(prepared: Any) -> None:
+    from tuvl.core import env as runtime_env_module
+    from tuvl.core.logger import redact_secrets
+
+    env = runtime_env()
+    runtime_env_module.install(env, secret_names=prepared.secret_names(env))
+    try:
+        event = redact_secrets(None, "info", {"event": f"token is {env['APP_TOKEN']}"})
+        assert event["event"] == "token is *****"
+    finally:
+        runtime_env_module.uninstall()
+
+
+# ── the executor seam ────────────────────────────────────────────────────────
+
+
+class RecordingExecutor:
+    def __init__(self) -> None:
+        self.calls: list[CodeInvocation] = []
+
+    async def invoke(self, call: CodeInvocation) -> CodeResult:
+        self.calls.append(call)
+        if call.agent_id == "score_applicant":
+            return CodeResult({"score": 42}, "default", 1.0)
+        return CodeResult({"label": f"scored {call.inputs['score']}"}, "default", 1.0)
+
+
+async def _post(app: Any, body: dict[str, Any]) -> httpx.Response:
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://bundle") as client:
+            return await client.post("/api/screen", json=body)
+
+
+async def test_a_custom_executor_runs_behind_the_contract(prepared: Any, own_database: str) -> None:
+    executor = RecordingExecutor()
+    running = prepared.start(env=runtime_env(own_database), code_executor=executor)
+    try:
+        response = await _post(running.asgi_app, {"name": "Ada", "ssn": "123-45-6789"})
+    finally:
+        await running.close()
+    assert response.status_code == 200, response.text
+    assert response.json()["label"] == "scored 42"
+    first, second = executor.calls
+    assert isinstance(first, CodeInvocation) and first.local is None
+    assert (first.module, first.function) == ("agents.score_applicant", "score_applicant")
+    assert first.inputs == {"name": "Ada", "ssn": "*****"}
+    assert first.params == {"token": "app-token-value-123"}
+    assert first.bundle_sha256 == prepared.content_sha256 and first.step_id == "score"
+    assert second.agent_id == "label_score" and second.inputs == {"score": 42}
+
+
+async def test_the_in_process_executor_serves_the_bundle(prepared: Any, own_database: str) -> None:
+    running = prepared.start(env=runtime_env(own_database))
+    try:
+        response = await _post(running.asgi_app, {"name": "Grace", "ssn": "x"})
+    finally:
+        await running.close()
+    assert response.status_code == 200, response.text
+    assert response.json() == {"label": "high", "score": 6}
+    assert not prepared.extract_dir.exists()
+
+
+async def test_the_in_process_executor_runs_sync_functions_and_maps_failures() -> None:
+    import time
+
+    def slow(inp: Any, ctx: Any) -> dict[str, Any]:
+        time.sleep(0.2)
+        return {"ok": True}
+
+    async def boom(inp: Any, ctx: Any) -> Any:
+        raise ValueError("nope")
+
+    async def wrong(inp: Any, ctx: Any) -> Any:
+        return 3
+
+    executor = InProcessCodeExecutor({"slow": slow, "boom": boom, "wrong": wrong})
+
+    def call(name: str, timeout_ms: int | None = None) -> CodeInvocation:
+        return CodeInvocation(name, "m", name, {}, timeout_ms=timeout_ms, local=LocalCall({}, None))
+
+    assert (await executor.invoke(call("slow"))).outputs == {"ok": True}
+    timed_out = await executor.invoke(call("slow", timeout_ms=10))
+    assert (timed_out.signal, timed_out.error_type) == ("timeout", "timeout")
+    failed = await executor.invoke(call("boom"))
+    assert (failed.signal, failed.error_type) == ("error", "code_exception")
+    assert (await executor.invoke(call("wrong"))).error_type == "contract_violation"
+    assert (await executor.invoke(call("absent"))).error_type == "engine_unavailable"
+
+
+# ── the command line ─────────────────────────────────────────────────────────
+
+
+def _plain(output: str) -> str:
+    """CLI output without colors, box borders or line wrapping (CI forces a color terminal)."""
+    return " ".join(re.sub(r"\x1b\[[0-9;]*m|[│╭╮╰╯─]", "", output).split())
+
+
+def test_serve_bundle_validates_its_flags(bundle_file: Path, tmp_path: Path) -> None:
+    from tuvl.cli import app
+
+    runner = CliRunner()
+    both = runner.invoke(
+        app,
+        ["serve", "app", "--bundle", str(bundle_file), "-d", str(tmp_path), "--verify-key", "x"],
+    )
+    assert both.exit_code != 0 and "exclude each other" in _plain(both.output)
+    no_key = runner.invoke(
+        app, ["serve", "app", "--bundle", str(bundle_file)], env={"TUVL_BUNDLE_VERIFY_KEY": ""}
+    )
+    assert no_key.exit_code == 2 and "verify-key" in _plain(no_key.output)
+    stray = runner.invoke(app, ["serve", "app", "--verify-key", "x"])
+    assert stray.exit_code != 0 and "need --bundle" in _plain(stray.output)
+    workers = runner.invoke(
+        app, ["serve", "app", "--bundle", str(bundle_file), "--verify-key", "x", "-w", "2"]
+    )
+    assert workers.exit_code != 0
+
+
+# ── driver URLs ──────────────────────────────────────────────────────────────
+
+
+def test_postgres_connection_blocks_become_standard_urls() -> None:
+    from sqlalchemy.engine import make_url
+
+    from tuvl.core.datasources.postgres import _get_dsn
+
+    tcp = make_url(
+        _get_dsn(
+            {"host": "db", "port": 6432, "database": "app", "username": "u", "password": "p@ss"},
+            "asyncpg",
+        )
+    )
+    assert (tcp.host, tcp.port, tcp.database, tcp.password) == ("db", 6432, "app", "p@ss")
+    sock = make_url(
+        _get_dsn(
+            {
+                "host": "/run/postgresql",
+                "port": 5432,
+                "database": "app",
+                "username": "u",
+                "password": "p",
+            },
+            "asyncpg",
+        )
+    )
+    assert sock.host is None and sock.query["host"] == "/run/postgresql"
+    url = make_url(
+        _get_dsn({"url": "postgresql://u:p@pgbouncer:6432/app?sslmode=require"}, "asyncpg")
+    )
+    assert url.drivername == "postgresql+asyncpg" and url.host == "pgbouncer"
+    replica = make_url(_get_dsn({"url": "postgresql://u:p@primary/app"}, "asyncpg", host="replica"))
+    assert replica.host == "replica"
+
+
+def test_pool_options_reach_asyncpg(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tuvl.core.datasources import loader, postgres
+
+    captured: dict[str, Any] = {}
+
+    def engine(url: str, **kwargs: Any) -> Any:
+        captured.update(kwargs["connect_args"], url=url)
+        return object()
+
+    monkeypatch.setattr(postgres, "create_async_engine", engine)
+    monkeypatch.setattr(postgres, "async_sessionmaker", lambda *a, **k: object())
+    monkeypatch.setitem(
+        loader.DATASOURCE_REGISTRY,
+        "pgb",
+        {
+            "metadata": {"name": "pgb"},
+            "spec": {
+                "type": "postgresql",
+                "connection": {
+                    "host": "/var/run/postgresql",
+                    "port": 6432,
+                    "database": "app",
+                    "username": "u",
+                    "password": "p",
+                },
+                "pooling": {
+                    "poolclass": "NullPool",
+                    "statement_cache_size": 0,
+                    "command_timeout": 5,
+                    "ssl": "require",
+                },
+            },
+        },
+    )
+    for name in [n for n in loader.DATASOURCE_REGISTRY if n != "pgb"]:
+        monkeypatch.delitem(loader.DATASOURCE_REGISTRY, name)
+    monkeypatch.setattr(postgres, "_engines_rw", {})
+    monkeypatch.setattr(postgres, "_engines_ro", {})
+    monkeypatch.setattr(postgres, "_sessions_rw", {})
+    monkeypatch.setattr(postgres, "_sessions_ro", {})
+    postgres._build_engines()
+    assert captured["statement_cache_size"] == 0 and captured["command_timeout"] == 5.0
+    assert captured["ssl"] == "require" and "host=%2Fvar%2Frun%2Fpostgresql" in captured["url"]
+
+
+@pytest.mark.parametrize(
+    ("url", "target"),
+    [
+        ("redis://cache:6380/2", ("cache", 6380, 2)),
+        ("rediss://:secret@cache/0", ("cache", 6379, 0)),
+        ("unix:///run/redis/redis.sock?db=3", ("/run/redis/redis.sock", 0, 3)),
+    ],
+)
+def test_redis_urls(url: str, target: tuple[str, int, int]) -> None:
+    from tuvl.core.infra.redis import redis_url_target
+
+    assert redis_url_target(url) == target
+    with pytest.raises(ValueError):
+        redis_url_target("http://cache")
+
+
+COLD_PREPARE = """
+import os, sys
+from pathlib import Path
+sys.path.insert(0, {repo!r})
+os.chdir({work!r})
+from tests.bundle import runtime_project, vector
+from tuvl.bundle import crypto
+path = runtime_project.bundle(Path("src"), Path("b.tuvlpkg"))
+loaded = [m for m in ("tuvl.core.config",) if m in sys.modules]
+from tuvl.bundle.runtime import BundleRuntime
+prepared = BundleRuntime.prepare(
+    path, verify_key=crypto.sign_public(vector.SIGN_SEED), decrypt_key=vector.RECIPIENT_PRIVATE
+)
+from tuvl.core.config import settings
+print(loaded, settings.postgres_password, "FROM_DOTENV" in os.environ)
+prepared.cleanup()
+"""
+
+
+def test_a_cold_prepare_leaves_the_process_environment_alone(tmp_path: Path) -> None:
+    import subprocess
+
+    (tmp_path / ".env").write_text("FROM_DOTENV=1\n")
+    repo = str(Path(__file__).resolve().parents[2])
+    done = subprocess.run(
+        [sys.executable, "-c", COLD_PREPARE.format(repo=repo, work=str(tmp_path))],
+        env={**os.environ, "POSTGRES_PASSWORD": "decoy-secret"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert done.stdout.strip().splitlines()[-1] == "[] postgres False"
+
+
+async def test_a_malformed_return_is_a_code_exception_as_before() -> None:
+    async def three(inp: Any, ctx: Any) -> Any:
+        return {}, "default", "extra"
+
+    result = await InProcessCodeExecutor({"three": three}).invoke(
+        CodeInvocation("three", "m", "three", {}, local=LocalCall({}, None))
+    )
+    assert (result.signal, result.error_type) == ("error", "code_exception")
+    assert result.message is not None and result.message.startswith("ValueError")

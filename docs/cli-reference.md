@@ -685,6 +685,11 @@ Start the engine in production mode (uvicorn).
 | `--drain-timeout` | FLOAT RANGE | `20.0` | Seconds the worker waits for running runs at shutdown. A run still going is interrupted; its lease expires and another worker resumes it. |
 | `--forwarded-allow-ips` | TEXT |  | Proxies (IPs or CIDRs, comma-separated) whose X-Forwarded-For is trusted, so --allow-host sees the real client. Behind an ingress set the ingress network; '*' trusts every sender and lets a client spoof its address. Default: 127.0.0.1. |
 | `--limit-max-requests` | INTEGER RANGE |  | Restart each worker after this many requests (bounds slow memory growth). |
+| `--bundle` | FILE |  | Serve a signed .tuvlpkg bundle instead of a project directory. |
+| `--verify-key` | TEXT |  | With --bundle: the trusted Ed25519 public key (file, base64 or env:NAME). Default: TUVL_BUNDLE_VERIFY_KEY. Required. |
+| `--decrypt-key` | TEXT |  | With --bundle: the X25519 private key (file, base64 or env:NAME). Default: TUVL_BUNDLE_DECRYPT_KEY. |
+| `--env-file` | FILE |  | With --bundle: variables added to the environment the bundle runs with. |
+| `--extract-dir` | PATH |  | With --bundle: extract here (empty, or private to you) and keep it; default: a private temporary directory removed at shutdown. |
 
 
 ### `tuvl serve mcp`

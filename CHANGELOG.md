@@ -14,6 +14,18 @@ release below is the current one.
 
 ### Added
 
+- **Serve a bundle.** `tuvl serve app --bundle app.tuvlpkg --verify-key … [--decrypt-key …] [--env-file …]` runs a
+  verified `.tuvlpkg` in production mode, from a private read-only directory removed at shutdown. For hosts,
+  `tuvl.bundle.BundleRuntime.prepare()` verifies, extracts, validates and imports with no environment reads,
+  connections or tasks, and `PreparedBundle.start(env=…)` builds the ASGI app from an explicit environment that
+  is never written to `os.environ` (`MissingRuntimeEnvError` names what is missing; secret values are redacted
+  from logs). See [docs/bundles.md](docs/bundles.md#serving-a-bundle).
+- **`CodeExecutor`.** `code` agents run through a pluggable executor (`tuvl.runtime.code_executor`); the default
+  calls the function in process as before. A custom one receives the validated inputs with `secure` fields
+  masked, and the engine still checks the outputs and routes the signal.
+- **Datasource URLs.** A `DataSource` takes a standard `connection.url`, a Unix socket directory as `host`, and
+  `statement_cache_size` and `ssl` under `pooling` (PgBouncer in transaction mode); Redis takes
+  `connection.url` (`redis://`, `rediss://`, `unix://`).
 - **Signed, encrypted plugin bundles.** `tuvl ship --format bundle` writes `dist/<name>-<version>.tuvlpkg`:
   an uncompressed USTAR tar of a canonical `envelope.json`, its Ed25519 signature and the payload, encrypted
   to a recipient with X25519 + HKDF-SHA256 + AES-256-GCM (`--encrypt-to`; `--no-encrypt` only on purpose). The

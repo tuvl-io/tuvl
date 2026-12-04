@@ -25,7 +25,8 @@ import inspect
 import pathlib
 import sys
 import typing
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import sqlalchemy as sa
@@ -34,6 +35,7 @@ from pydantic import BaseModel
 from sqlmodel import SQLModel
 
 from tuvl.contract.facts import field_types
+from tuvl.contract.schema import duration_seconds
 from tuvl.contract.types import build_model
 from tuvl.runtime.engines import (
     AgentResult,
@@ -65,6 +67,18 @@ def agent(name: str) -> Callable[[AgentFn], AgentFn]:
         return fn
 
     return decorate
+
+
+@contextmanager
+def collecting() -> Iterator[dict[str, AgentFn]]:
+    """``@agent`` registers into a fresh registry, yielded, while the block runs."""
+    global AGENT_REGISTRY
+    previous = AGENT_REGISTRY
+    AGENT_REGISTRY = {}
+    try:
+        yield AGENT_REGISTRY
+    finally:
+        AGENT_REGISTRY = previous
 
 
 def load_agents(agents_dir: pathlib.Path | str) -> list[str]:
@@ -225,8 +239,8 @@ class Ctx:
 _INPUT_MODELS: dict[tuple[str, str, str], type[BaseModel]] = {}
 
 
-def _input_class(fn: AgentFn, agent_spec: Any, ctx: EngineContext) -> type[BaseModel]:
-    params = list(inspect.signature(fn).parameters.values())
+def _input_class(fn: Any, agent_spec: Any, ctx: EngineContext) -> type[BaseModel]:
+    params = list(inspect.signature(fn).parameters.values()) if fn is not None else []
     if params:
         hints = typing.get_type_hints(fn)
         ann = hints.get(params[0].name)
@@ -241,31 +255,57 @@ def _input_class(fn: AgentFn, agent_spec: Any, ctx: EngineContext) -> type[BaseM
     return _INPUT_MODELS[key]
 
 
-def _as_outputs(value: Any) -> dict[str, Any]:
-    if value is None:
-        return {}
-    if isinstance(value, BaseModel):
-        return value.model_dump(by_alias=True)
-    if isinstance(value, dict):
-        return value
-    raise EngineError(
-        "contract_violation", f"a code agent returned {type(value).__name__}, not its outputs"
-    )
+def _shared_inputs(inp: BaseModel) -> Any:
+    """The inputs an executor may see: JSON data with ``secure`` fields masked."""
+    from tuvl.core.models.secure import mask_for_model
+
+    try:
+        data = inp.model_dump(mode="json", by_alias=True)
+    except Exception:
+        data = inp.model_dump(by_alias=True)
+    return mask_for_model(data)
 
 
 async def code_engine(agent_spec: Any, view: dict[str, Any], ctx: EngineContext) -> AgentResult:
-    fn = AGENT_REGISTRY.get(agent_spec.code.run)
-    if fn is None:
-        raise EngineError("engine_unavailable", f"no @agent('{agent_spec.code.run}') is registered")
+    from tuvl.runtime import code_executor as cx
+
+    name = agent_spec.code.run
+    executor = cx.get_executor()
+    in_process = isinstance(executor, cx.InProcessCodeExecutor)
+    fn = executor.resolve(name) if isinstance(executor, cx.InProcessCodeExecutor) else None
+    if in_process and fn is None:
+        raise EngineError("engine_unavailable", f"no @agent('{name}') is registered")
     inp = _input_class(fn, agent_spec, ctx).model_validate(view)
     params = render_params(expand_env_params(agent_spec.code.with_), view)
-    returned = await fn(inp, Ctx(ctx, agent_spec, params))
-    if isinstance(returned, str):
-        return AgentResult(returned)
-    if isinstance(returned, tuple):
-        outputs, signal = returned
-        return AgentResult(str(signal), outputs=_as_outputs(outputs))
-    return AgentResult("default", outputs=_as_outputs(returned))
+    module, function = cx.describe(name, fn)
+    timeout = duration_seconds(agent_spec.budget.timeout) if agent_spec.budget.timeout else None
+    result = await executor.invoke(
+        cx.CodeInvocation(
+            agent_id=name,
+            module=module,
+            function=function,
+            inputs=_shared_inputs(inp),
+            params=params if isinstance(params, dict) else {},
+            timeout_ms=int(timeout * 1000) if timeout else None,
+            run_id=str(ctx.run_id),
+            step_id=agent_spec.id,
+            bundle_sha256=cx.bundle_sha256(),
+            local=cx.LocalCall(inp, Ctx(ctx, agent_spec, params)) if in_process else None,
+        )
+    )
+    if result.signal == "error":
+        return AgentResult(
+            "error", error_type=result.error_type or "code_exception", message=result.message
+        )
+    if result.signal == "timeout":
+        return AgentResult(
+            "timeout" if "timeout" in agent_spec.routes else "error",
+            error_type="timeout",
+            message=f"no result within {agent_spec.budget.timeout}"
+            if agent_spec.budget.timeout
+            else result.message,
+        )
+    return AgentResult(result.signal, outputs=dict(result.outputs))
 
 
 register_engine("code", code_engine)

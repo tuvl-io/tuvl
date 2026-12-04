@@ -6,12 +6,12 @@ Stores are declared in ``kind: Storage`` documents and reached by name, through
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import Any
 
 import httpx
 
+from tuvl.core import env as runtime_env
 from tuvl.storage.azure import AzureBackend
 from tuvl.storage.creds import AwsCredentialSource, azure_token_source, gcs_token_source
 from tuvl.storage.dialects import GOOGLE
@@ -121,7 +121,9 @@ def build_backend(
             http=http,
         )
     static = AwsCreds(access, secret, r["session_token"]) if access else None
-    region = r["region"] or os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION", "")
+    region = (
+        r["region"] or runtime_env.get("AWS_REGION") or runtime_env.get("AWS_DEFAULT_REGION", "")
+    )
     if provider == "gcs":
         return S3Backend(
             bucket=r["bucket"],

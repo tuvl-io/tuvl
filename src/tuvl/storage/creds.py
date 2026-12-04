@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
+from tuvl.core import env as runtime_env
 from tuvl.storage.errors import AuthError, ConfigError, StorageError
 from tuvl.storage.http import Http
 from tuvl.storage.sigv4 import AwsCreds
@@ -103,17 +103,17 @@ class AwsCredentialSource:
 
     @staticmethod
     def _from_env() -> AwsCreds | None:
-        key, secret = os.environ.get("AWS_ACCESS_KEY_ID"), os.environ.get("AWS_SECRET_ACCESS_KEY")
+        key, secret = runtime_env.get("AWS_ACCESS_KEY_ID"), runtime_env.get("AWS_SECRET_ACCESS_KEY")
         if key and secret:
-            return AwsCreds(key, secret, os.environ.get("AWS_SESSION_TOKEN", ""))
+            return AwsCreds(key, secret, runtime_env.get("AWS_SESSION_TOKEN", ""))
         return None
 
     async def _discover(self) -> AwsCreds:
-        token_file = os.environ.get("AWS_WEB_IDENTITY_TOKEN_FILE")
-        role = self._role_arn or os.environ.get("AWS_ROLE_ARN", "")
+        token_file = runtime_env.get("AWS_WEB_IDENTITY_TOKEN_FILE")
+        role = self._role_arn or runtime_env.get("AWS_ROLE_ARN", "")
         if token_file and role:
             return await self._web_identity(Path(token_file), role)
-        if os.environ.get("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI") or os.environ.get(
+        if runtime_env.get("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI") or runtime_env.get(
             "AWS_CONTAINER_CREDENTIALS_FULL_URI"
         ):
             return await self._container()
@@ -138,7 +138,7 @@ class AwsCredentialSource:
                 "Action": "AssumeRoleWithWebIdentity",
                 "Version": "2011-06-15",
                 "RoleArn": role,
-                "RoleSessionName": os.environ.get("AWS_ROLE_SESSION_NAME", "tuvl"),
+                "RoleSessionName": runtime_env.get("AWS_ROLE_SESSION_NAME", "tuvl"),
                 "WebIdentityToken": token,
             },
         )
@@ -151,15 +151,15 @@ class AwsCredentialSource:
         )
 
     async def _container(self) -> AwsCreds:
-        relative = os.environ.get("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI")
+        relative = runtime_env.get("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI")
         url = (
             f"http://169.254.170.2{relative}"
             if relative
-            else os.environ["AWS_CONTAINER_CREDENTIALS_FULL_URI"]
+            else (runtime_env.get("AWS_CONTAINER_CREDENTIALS_FULL_URI") or "")
         )
         headers: dict[str, str] = {}
-        auth = os.environ.get("AWS_CONTAINER_AUTHORIZATION_TOKEN")
-        auth_file = os.environ.get("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE")
+        auth = runtime_env.get("AWS_CONTAINER_AUTHORIZATION_TOKEN")
+        auth_file = runtime_env.get("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE")
         if auth_file:
             auth = (await asyncio.to_thread(Path(auth_file).read_text)).strip()
         if auth:
@@ -201,11 +201,11 @@ def azure_token_source(http: Http, meta: Http | None = None) -> CachedToken:
     meta = meta or Http(timeout=2.0)
 
     async def fetch() -> tuple[str, float]:
-        file = os.environ.get("AZURE_FEDERATED_TOKEN_FILE")
-        tenant, client = os.environ.get("AZURE_TENANT_ID"), os.environ.get("AZURE_CLIENT_ID")
+        file = runtime_env.get("AZURE_FEDERATED_TOKEN_FILE")
+        tenant, client = runtime_env.get("AZURE_TENANT_ID"), runtime_env.get("AZURE_CLIENT_ID")
         if file and tenant and client:
             assertion = (await asyncio.to_thread(Path(file).read_text)).strip()
-            authority = os.environ.get("AZURE_AUTHORITY_HOST", "https://login.microsoftonline.com")
+            authority = runtime_env.get("AZURE_AUTHORITY_HOST", "https://login.microsoftonline.com")
             response = await http.expect(
                 "POST",
                 f"{authority.rstrip('/')}/{tenant}/oauth2/v2.0/token",

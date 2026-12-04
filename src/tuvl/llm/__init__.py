@@ -8,7 +8,6 @@ endpoints (OpenAI, Gemini, Ollama, Groq, Mistral, vLLM, any gateway through
 from __future__ import annotations
 
 import asyncio
-import os
 import time
 import weakref
 from collections.abc import AsyncIterator
@@ -17,6 +16,7 @@ from typing import Any
 import httpx
 from opentelemetry import trace
 
+from tuvl.core import env as runtime_env
 from tuvl.llm import anthropic_wire, openai_wire
 from tuvl.llm.errors import (
     APIConnectionError,
@@ -69,7 +69,7 @@ def _limits() -> httpx.Limits:
     sockets either: with a cap, calls past it wait for a connection). Idle connections expire before the
     5 s keep-alive of uvicorn-served models (Ollama, vLLM), so a reused connection is not one the server
     is closing."""
-    raw = os.environ.get("TUVL_LLM_MAX_CONNECTIONS", "").strip()
+    raw = runtime_env.get("TUVL_LLM_MAX_CONNECTIONS", "").strip()
     cap = int(raw) if raw.isdigit() and int(raw) > 0 else None
     return httpx.Limits(max_connections=cap, max_keepalive_connections=32, keepalive_expiry=4.0)
 

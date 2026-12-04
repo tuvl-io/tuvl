@@ -58,9 +58,14 @@ def _register_datasource_from_dict(data: dict[str, Any], filename: str = "<unkno
 
         ds_type = resolved["spec"]["type"]
         conn = resolved["spec"]["connection"]
-        host = conn["host"]
-        port = conn["port"]
-        db_or_name = conn.get("database") or conn.get("db", "")
+        if conn.get("url"):
+            from urllib.parse import urlsplit
+
+            parts = urlsplit(str(conn["url"]))
+            host, port, db_or_name = parts.hostname or parts.path, parts.port, ""
+        else:
+            host, port = conn.get("host"), conn.get("port")
+            db_or_name = conn.get("database") or conn.get("db", "")
         logger.info(
             "DataSource loaded", name=name, type=ds_type, host=host, port=port, db=db_or_name
         )

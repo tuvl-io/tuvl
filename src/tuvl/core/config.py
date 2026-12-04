@@ -1,22 +1,28 @@
 import os
+from collections.abc import Mapping
 from functools import cached_property
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import quote_plus
 
 import yaml
 from dotenv import load_dotenv
 from pydantic import computed_field
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
+from tuvl.core import env as runtime_env
 from tuvl.core.logger import logger
+
+# An embedding host (a bundle runtime) passes its environment explicitly at start.
+_HOSTED = runtime_env.host_mode()
 
 # The project directory is set by the CLI via TUVL_PROJECT_DIR.
 # Falls back to CWD so the engine still works when run directly.
-_PROJECT_DIR = Path(os.environ.get("TUVL_PROJECT_DIR", ".")).resolve()
+_PROJECT_DIR = Path("." if _HOSTED else os.environ.get("TUVL_PROJECT_DIR", ".")).resolve()
 
 # Load .env from the project directory before Settings is instantiated.
-load_dotenv(_PROJECT_DIR / ".env", override=False)
+if not _HOSTED:
+    load_dotenv(_PROJECT_DIR / ".env", override=False)
 
 
 #: The values of ``TUVL_ENV`` the engine knows; any other is treated as not production.
@@ -321,7 +327,21 @@ class Settings(BaseSettings):
         return self.tuvl_env.strip().lower() in KNOWN_ENVS
 
 
-settings = Settings()
+class _ExplicitSettings(Settings):
+    """Settings from given values and defaults only: no ``os.environ``, ``.env`` or secrets dir."""
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        *_sources: PydanticBaseSettingsSource,
+        **_kw: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        return (init_settings,)
+
+
+settings: Settings = _ExplicitSettings() if _HOSTED else Settings()
 
 
 def use_project(project_dir: Path | str) -> None:
@@ -334,4 +354,27 @@ def use_project(project_dir: Path | str) -> None:
     load_dotenv(Path(path) / ".env", override=False)  # the project's own variables; real env wins
     os.environ["TUVL_PROJECT_DIR"] = path
     settings.tuvl_project_dir = path
+    settings.__dict__.pop("_project_config", None)
+
+
+def settings_from(env: Mapping[str, str], **overrides: Any) -> Settings:
+    """A ``Settings`` built from *env* (names matched case-insensitively) and *overrides* alone."""
+    fields = set(Settings.model_fields)
+    values: dict[str, Any] = {k.lower(): v for k, v in env.items() if k.lower() in fields}
+    values.update(overrides)
+    return _ExplicitSettings(**values)
+
+
+def replace_settings(new: Settings) -> dict[str, Any]:
+    """Copy *new* into the live ``settings`` (imported by name everywhere); returns the old values."""
+    old = {name: getattr(settings, name) for name in Settings.model_fields}
+    for name in Settings.model_fields:
+        setattr(settings, name, getattr(new, name))
+    settings.__dict__.pop("_project_config", None)
+    return old
+
+
+def restore_settings(old: Mapping[str, Any]) -> None:
+    for name, value in old.items():
+        setattr(settings, name, value)
     settings.__dict__.pop("_project_config", None)

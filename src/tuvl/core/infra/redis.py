@@ -66,6 +66,20 @@ def _redis_entries() -> list[tuple[str, dict[str, Any]]]:
     )
 
 
+def redis_url_target(url: str) -> tuple[str, int, int]:
+    """``(host or socket path, port, db)`` of a ``redis://``, ``rediss://`` or ``unix://`` URL, for logs."""
+    from urllib.parse import parse_qs, urlsplit
+
+    parts = urlsplit(url)
+    if parts.scheme not in ("redis", "rediss", "unix"):
+        raise ValueError(f"unsupported Redis URL scheme {parts.scheme!r}")
+    if parts.scheme == "unix":
+        db = parse_qs(parts.query).get("db", ["0"])[0]
+        return parts.path, 0, int(db or 0)
+    db_path = parts.path.lstrip("/")
+    return parts.hostname or "localhost", parts.port or 6379, int(db_path or 0)
+
+
 def redis_configured() -> bool:
     """Whether the project declares a ``type: redis`` datasource (reachable or not)."""
     return bool(_redis_entries())
@@ -127,15 +141,24 @@ async def init_redis() -> None:
         )
         return
 
+    url = str(conn.get("url") or "")
+    if url:
+        host, port, db = redis_url_target(url)
     try:
-        client = aioredis.Redis(
-            host=host,
-            port=port,
-            db=db,
-            password=password,
-            decode_responses=True,
-            socket_connect_timeout=3,
-            socket_timeout=3,
+        client = (
+            aioredis.from_url(
+                url, decode_responses=True, socket_connect_timeout=3, socket_timeout=3
+            )
+            if url
+            else aioredis.Redis(
+                host=host,
+                port=port,
+                db=db,
+                password=password,
+                decode_responses=True,
+                socket_connect_timeout=3,
+                socket_timeout=3,
+            )
         )
         await cast(
             "Awaitable[bool]", client.ping()
