@@ -7,7 +7,7 @@
 > `tuvl lint project`, `tuvl list tasks` and `tuvl serve mcp` are developer tools: they need `tuvl[standard]` ([Core and Insight](core-and-insight.md)).
 > **Deeper references:** [runtime](runtime.md) · [engines](engines.md) · [decide](decide.md) ·
 > [loop and tools](loop-and-tools.md) · [judges](judges.md) · [spec-driven workflow](spec-driven.md) ·
-> [Insight](insight.md) · [API](api.md) · [CLI](cli.md) · [security](auth.md) · [observability](observability.md)
+> [Insight](insight.md) · [API](api.md) · [CLI](cli.md) · [plugin bundles](bundles.md) · [security](auth.md) · [observability](observability.md)
 
 ---
 

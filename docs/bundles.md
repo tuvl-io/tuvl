@@ -193,7 +193,10 @@ The bundle is verified and decrypted, extracted read-only into a private (`0700`
 its contracts are validated and its code agents imported; then the engine starts in production mode with
 `os.environ` plus `--env-file`, and the directory is removed at shutdown. Nothing from an unverified
 bundle is ever imported. `--extract-dir` extracts into a directory you own (missing, or empty and `0700`)
-and leaves it there. A bundle app never has dev routes or Insight. One process serves one bundle; run more
+and leaves it there. `TUVL_BUNDLE_VERIFY_KEY` and
+`TUVL_BUNDLE_DECRYPT_KEY` can stand in for the two key options; they are read from the process environment, not
+from `--env-file`. As with other commands, a `.env` in the current directory is loaded into that environment
+(a variable already set wins), so run from a directory you trust or pass `--verify-key`. A bundle app never has dev routes or Insight. One process serves one bundle; run more
 instances to scale.
 
 ### Embedding: `BundleRuntime`

@@ -186,6 +186,10 @@ Behind an ingress, `--forwarded-allow-ips` (`forwardedAllowIps` in the chart) na
 only `127.0.0.1`; `*` trusts every sender and lets a client spoof its address. `--limit-max-requests`
 restarts a worker after that many requests. The `Server` response header is off.
 
+`tuvl serve app --bundle` serves a verified [`.tuvlpkg`](bundles.md#serving-a-bundle) instead of a project
+directory. It runs uvicorn inside the `tuvl` process, one worker, so that the extracted files are removed at
+shutdown.
+
 The chart runs the pod as a non-root user with no privilege escalation, every capability dropped and the
 runtime-default seccomp profile (`securityContext` in `values.yaml`). `readOnlyRootFilesystem` is off by
 default because some admin features write under `/app`; turn it on once yours do not (a writable `/tmp` is

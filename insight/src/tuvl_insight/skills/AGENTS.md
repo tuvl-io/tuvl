@@ -59,6 +59,6 @@ same from your shell: `tuvl approve …` and `tuvl upgrade self` refuse to run t
 | `tuvl-test` | tests, mocks, fixtures, judges |
 | `tuvl-review` | reviewing the Python of code agents (the C-rules, then judgement) |
 | `tuvl-harden` | changing a working workflow safely |
-| `tuvl-ship` | lock, CI gate, shipping (`tuvl ship` installs only the tuvl extras the project uses), production IAM, `EnvConfig`, probes |
+| `tuvl-ship` | lock, CI gate, shipping (`tuvl ship` installs only the tuvl extras the project uses), signed plugin bundles, production IAM, `EnvConfig`, probes |
 | `tuvl-ui` | **always for a UI task** — building the user interface with `@tuvl/client`: specs, setup, same-origin proxy, one screen per workflow |
 | `ui-run` / `ui-approve` / `ui-auth` / `ui-data` | UI screens that start and follow runs, answer people and approvals, sign in, and show model data, uploads and webhooks |
