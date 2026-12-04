@@ -138,3 +138,12 @@ def test_a_hardcoded_secret_aborts_the_ship(demo: Path, keys: dict[str, Path]) -
 def test_the_other_formats_are_unchanged(demo: Path) -> None:
     done = runner.invoke(app, ["ship", "-d", str(demo), "--format", "nope"])
     assert done.exit_code == 2 and "bundle" in done.output
+
+
+def test_a_project_env_file_chooses_no_bundle_key(demo: Path, keys: dict[str, Path]) -> None:
+    with (demo / ".env").open("a") as env:
+        env.write(f"\nTUVL_BUNDLE_SIGN_KEY={keys['sign'].read_text()}\n")
+        env.write(f"TUVL_BUNDLE_ENCRYPT_TO={keys['enc_pub'].read_text()}\n")
+    done = ship(demo, "--json")
+    assert done.exit_code == 1
+    assert json.loads(done.stdout.strip().splitlines()[-1])["error"]["code"] == "sign_key_missing"

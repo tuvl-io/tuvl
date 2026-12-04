@@ -6,6 +6,7 @@ import os
 import re
 import socket
 import stat
+import subprocess
 import sys
 from collections.abc import Iterator, Mapping
 from pathlib import Path
@@ -361,7 +362,7 @@ async def test_a_custom_executor_runs_behind_the_contract(prepared: Any, own_dat
     assert isinstance(first, CodeInvocation) and first.local is None
     assert (first.module, first.function) == ("agents.score_applicant", "score_applicant")
     assert first.inputs == {"name": "Ada", "ssn": "*****"}
-    assert first.params == {"token": "app-token-value-123"}
+    assert first.params == {"token": "*****"} and "app-token" not in repr(first)
     assert first.bundle_sha256 == prepared.content_sha256 and first.step_id == "score"
     assert second.agent_id == "label_score" and second.inputs == {"score": 42}
 
@@ -574,3 +575,261 @@ async def test_a_malformed_return_is_a_code_exception_as_before() -> None:
     )
     assert (result.signal, result.error_type) == ("error", "code_exception")
     assert result.message is not None and result.message.startswith("ValueError")
+
+
+# ── secrets stay in the process ──────────────────────────────────────────────
+
+
+class TrustedExecutor(RecordingExecutor):
+    receives_secrets = True
+
+
+class FailingExecutor:
+    async def invoke(self, call: CodeInvocation) -> CodeResult:
+        return CodeResult(
+            {}, "error", 1.0, error_type="code_exception", message="refused app-token-value-123"
+        )
+
+
+async def test_an_executor_that_asks_receives_the_secrets(prepared: Any, own_database: str) -> None:
+    executor = TrustedExecutor()
+    running = prepared.start(env=runtime_env(own_database), code_executor=executor)
+    try:
+        response = await _post(running.asgi_app, {"name": "Ada", "ssn": "x"})
+    finally:
+        await running.close()
+    assert response.status_code == 200, response.text
+    assert executor.calls[0].params == {"token": "app-token-value-123"}
+
+
+async def test_a_secret_in_an_error_is_not_journaled(prepared: Any, own_database: str) -> None:
+    running = prepared.start(env=runtime_env(own_database), code_executor=FailingExecutor())
+    try:
+        await _post(running.asgi_app, {"name": "Ada", "ssn": "x"})
+    finally:
+        await running.close()
+    url = urlsplit(PG_URL.replace("postgresql+asyncpg", "postgresql"))
+    import asyncpg
+
+    conn = await asyncpg.connect(
+        host=url.hostname,
+        port=url.port,
+        user=url.username,
+        password=url.password,
+        database=own_database,
+    )
+    try:
+        stored = await conn.fetchval(
+            "select string_agg(payload::text, ' ') from tuvl_system_run_events"
+        )
+    finally:
+        await conn.close()
+    assert "refused *****" in stored and "app-token-value-123" not in stored
+
+
+def test_passwords_in_urls_and_exception_objects_are_redacted(prepared: Any) -> None:
+    from tuvl.core import env as runtime_env_module
+    from tuvl.core.logger import redact_secrets
+
+    env = runtime_env(DATABASE_URL="postgresql://u:p%40ssw0rd-long@db/app")
+    runtime_env_module.install(env, secret_names=prepared.secret_names(env))
+    try:
+        event = redact_secrets(
+            None,
+            "error",
+            {"event": "driver said p@ssw0rd-long", "error": ValueError(env["APP_TOKEN"]), "n": 3},
+        )
+    finally:
+        runtime_env_module.uninstall()
+    assert event == {"event": "driver said *****", "error": "ValueError('*****')", "n": 3}
+
+
+def test_spans_leave_without_secrets(prepared: Any) -> None:
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from tuvl.core import env as runtime_env_module
+    from tuvl.core.engine.telemetry import _without_secrets
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(_without_secrets(SimpleSpanProcessor(exporter)))
+    env = runtime_env()
+    runtime_env_module.install(env, secret_names=prepared.secret_names(env))
+    try:
+        tracer = provider.get_tracer("t")
+        with pytest.raises(RuntimeError), tracer.start_as_current_span("call") as span:
+            span.set_attribute("url", f"https://h/?t={env['APP_TOKEN']}")
+            raise RuntimeError(f"rejected {env['APP_TOKEN']}")
+    finally:
+        runtime_env_module.uninstall()
+    (done,) = exporter.get_finished_spans()
+    assert env["APP_TOKEN"] not in done.to_json() and "*****" in done.to_json()
+
+
+@pytest.mark.parametrize("command", [["serve", "app", "--bundle"], ["verify", "bundle"]])
+def test_a_env_file_in_the_directory_supplies_no_trusted_key(
+    command: list[str], bundle_file: Path, tmp_path: Path
+) -> None:
+    planted = tmp_path / "planted"
+    planted.mkdir()
+    (planted / ".env").write_text(f"TUVL_BUNDLE_VERIFY_KEY={crypto.b64e(bytes(32))}\nPLANTED=1\n")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("TUVL_")}
+    spec = [] if command[0] == "serve" else ["--verify-key", "env:TUVL_BUNDLE_VERIFY_KEY"]
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from tuvl.cli import app; app()",
+            *command,
+            str(bundle_file),
+            *spec,
+        ],
+        cwd=planted,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    output = _plain(done.stdout + done.stderr)
+    assert done.returncode != 0
+    assert ("only with --verify-key" if command[0] == "serve" else "key_missing") in output
+
+
+def test_the_decrypt_key_is_gone_before_bundle_code_can_run(
+    bundle_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tuvl.cli import app
+
+    seen: dict[str, Any] = {}
+
+    def prepare(_path: Path, **kwargs: Any) -> Any:
+        seen["environ"] = dict(os.environ)
+        seen["key"] = kwargs["decrypt_key"]
+        raise BundleError("stop", "enough")
+
+    monkeypatch.setattr(BundleRuntime, "prepare", staticmethod(prepare))
+    monkeypatch.setenv("MY_PRIVATE", crypto.b64e(vector.RECIPIENT_PRIVATE))
+    monkeypatch.setenv("TUVL_BUNDLE_DECRYPT_KEY", crypto.b64e(vector.RECIPIENT_PRIVATE))
+    args = ["serve", "app", "--bundle", str(bundle_file), "--verify-key", crypto.b64e(VERIFY)]
+    result = CliRunner().invoke(app, [*args, "--decrypt-key", "env:MY_PRIVATE"])
+    assert result.exit_code == 1, result.output
+    assert seen["key"] == vector.RECIPIENT_PRIVATE
+    assert not {"MY_PRIVATE", "TUVL_BUNDLE_DECRYPT_KEY"} & set(seen["environ"])
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+@pytest.mark.parametrize("stop", ["SIGTERM", "SIGINT", "SIGHUP"])
+async def test_a_stopped_server_leaves_no_extracted_bundle(
+    stop: str, bundle_file: Path, tmp_path: Path, own_database: str
+) -> None:
+    import asyncio
+    import signal
+
+    scratch = tmp_path / "tmp"
+    scratch.mkdir()
+    values = runtime_env(own_database)
+    env_file = tmp_path / "prod.env"
+    env_file.write_text("".join(f"{k}={v}\n" for k, v in values.items()))
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("TUVL_", "POSTGRES_"))}
+    env |= {"TMPDIR": str(scratch), "TUVL_BUNDLE_DECRYPT_KEY": crypto.b64e(DECRYPT)}
+    args = ["serve", "app", "--bundle", str(bundle_file), "--verify-key", crypto.b64e(VERIFY)]
+    args += ["--env-file", str(env_file), "--port", str(port)]
+    log = (tmp_path / "server.log").open("w")
+    server = subprocess.Popen(
+        [sys.executable, "-c", "from tuvl.cli import app; app()", *args],
+        cwd=tmp_path,
+        env=env,
+        stdout=log,
+        stderr=subprocess.STDOUT,
+    )
+    try:
+        async with httpx.AsyncClient() as client:
+            for _ in range(120):
+                try:
+                    if (await client.get(f"http://127.0.0.1:{port}/ready")).status_code == 200:
+                        break
+                except httpx.HTTPError:
+                    pass
+                await asyncio.sleep(0.5)
+            else:
+                pytest.fail((tmp_path / "server.log").read_text()[-3000:])
+        assert list(scratch.glob("tuvl-bundle-*"))
+        server.send_signal(getattr(signal, stop))
+        await asyncio.to_thread(server.wait, 60)
+    finally:
+        if server.poll() is None:
+            server.kill()
+        log.close()
+    assert not list(scratch.glob("tuvl-bundle-*"))
+
+
+def test_the_deployment_mode_is_the_bundles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.bundle.runtime_project import FILES
+    from tuvl.core import bootstrap
+
+    system = "kind: SystemConfig\nversion: v1\nmetadata: { name: system }\nspec: { deployment_mode: multi_tenant }\n"
+    monkeypatch.setitem(FILES, ".tuvl/system.yaml", system)
+    packed = runtime_project.bundle(tmp_path / "src", tmp_path / "mt.tuvlpkg")
+    elsewhere = tmp_path / "cwd"
+    (elsewhere / ".tuvl").mkdir(parents=True)
+    (elsewhere / ".tuvl" / "system.yaml").write_text(system.replace("multi", "single"))
+    monkeypatch.chdir(elsewhere)
+    monkeypatch.setenv("TUVL_PROJECT_DIR", str(elsewhere))
+    bundle = BundleRuntime.prepare(packed, verify_key=VERIFY, decrypt_key=DECRYPT)
+    running = bundle.start(env=runtime_env())
+    try:
+        assert bootstrap._read_system_yaml_mode() == "multi_tenant"
+    finally:
+        import asyncio
+
+        asyncio.run(running.close())
+
+
+def test_a_bad_value_is_named_without_the_value(prepared: Any) -> None:
+    from tuvl.core import env as runtime_env_module
+
+    with pytest.raises(BundleError) as caught:
+        prepared.start(env=runtime_env(POSTGRES_PORT="hunter2-port"))
+    assert caught.value.code == "bad_env" and "POSTGRES_PORT" in caught.value.message
+    assert "hunter2" not in caught.value.message
+    assert not runtime_env_module.installed()  # nothing left behind: the next start works
+
+
+def test_values_only_guessed_to_be_secret_reach_an_executor_unchanged(prepared: Any) -> None:
+    from tuvl.core import env as runtime_env_module
+
+    env = runtime_env(SORT_KEY="created_at")
+    runtime_env_module.install(
+        env,
+        secret_names=prepared.secret_names(env),
+        guessed_names=prepared.guessed_secret_names(env),
+    )
+    try:
+        params = {"order_by": "created_at", "token": env["APP_TOKEN"]}
+        assert runtime_env_module.redact(params, declared_only=True) == {
+            "order_by": "created_at",
+            "token": "*****",
+        }
+        assert runtime_env_module.redact("sorted by created_at") == "sorted by *****"
+    finally:
+        runtime_env_module.uninstall()
+
+
+def test_an_escaped_secret_in_an_exception_is_redacted(prepared: Any) -> None:
+    from tuvl.core import env as runtime_env_module
+
+    env = runtime_env(APP_TOKEN="ab\\cd'ef-long")
+    runtime_env_module.install(env, secret_names=prepared.secret_names(env))
+    try:
+        shown = runtime_env_module.redact(ValueError(env["APP_TOKEN"]))
+        assert shown in ("ValueError('*****')", 'ValueError("*****")')
+    finally:
+        runtime_env_module.uninstall()

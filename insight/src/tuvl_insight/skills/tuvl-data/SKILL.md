@@ -4,6 +4,10 @@ description: "Define and change data models (ModelDefinition): fields, secure PI
 ---
 # Data models
 
+A `kind: DataSource` `connection` takes its parts or one `url: ${DATABASE_URL}`; a `host` that is a directory is a Unix socket
+directory. Behind PgBouncer in transaction mode set `pooling.statement_cache_size: 0`. Redis takes `redis://`, `rediss://` or
+`unix://` URLs. Never write a password into YAML: use a `${VAR}`.
+
 ```yaml
 kind: ModelDefinition
 version: v1

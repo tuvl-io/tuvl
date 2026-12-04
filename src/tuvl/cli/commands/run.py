@@ -2,6 +2,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import typer
 from rich.console import Console
@@ -209,9 +210,12 @@ def _serve_bundle(
     import uvicorn
     from dotenv import dotenv_values
 
-    from tuvl.bundle import BundleError
+    from tuvl.bundle import BundleError, crypto
     from tuvl.bundle.runtime import BundleRuntime
+    from tuvl.core import env as runtime_env
 
+    # a .env in the current directory must not choose the trusted key or configure the bundle
+    runtime_env.drop_env_file_values()
     verify = verify_key or (
         "env:TUVL_BUNDLE_VERIFY_KEY" if os.environ.get("TUVL_BUNDLE_VERIFY_KEY") else None
     )
@@ -223,56 +227,112 @@ def _serve_bundle(
     decrypt = decrypt_key or (
         "env:TUVL_BUNDLE_DECRYPT_KEY" if os.environ.get("TUVL_BUNDLE_DECRYPT_KEY") else None
     )
+    try:
+        trusted = crypto.resolve_key(verify, what="--verify-key")
+        private = crypto.resolve_key(decrypt, what="--decrypt-key") if decrypt else None
+    except BundleError as exc:
+        console.print(f"[red]✗ {exc.code}:[/red] {exc.message}")
+        raise typer.Exit(1) from exc
+    # the private key is not left where the bundle's code can read it
+    private_names = {"TUVL_BUNDLE_DECRYPT_KEY"}
+    if decrypt and decrypt.startswith("env:"):
+        private_names.add(decrypt[4:])
+    for name in private_names:
+        os.environ.pop(name, None)
     env = dict(os.environ)
     if env_file is not None:
         env.update({k: v for k, v in dotenv_values(env_file).items() if v is not None})
+        for name in private_names:
+            env.pop(name, None)
     env["TUVL_WORKER_CONCURRENCY"] = str(concurrency)
     env["TUVL_SHUTDOWN_DRAIN_SECONDS"] = str(drain_timeout)
     if allow_hosts:
         env["TUVL_ALLOWED_HOSTS"] = ",".join(allow_hosts)
-    try:
-        prepared = BundleRuntime.prepare(
-            path, verify_key=verify, decrypt_key=decrypt, extract_dir=extract_dir
-        )
-    except BundleError as exc:
-        console.print(f"[red]✗ {exc.code}:[/red] {exc.message}")
-        raise typer.Exit(1) from exc
-    atexit.register(prepared.cleanup)
-    try:
-        running = prepared.start(env=env, role=role)  # type: ignore[arg-type]
-    except BundleError as exc:
-        prepared.cleanup()
-        console.print(f"[red]✗ {exc.code}:[/red] {exc.message}")
-        raise typer.Exit(1) from exc
-    envelope = prepared.envelope
-    console.print(
-        Panel(
-            f"Serving bundle [bold]{envelope.get('project_name')}[/bold] "
-            f"{envelope.get('project_version')} (signer {envelope['signer']['key_id']})\n"
-            f"Listening on [bold]{host}:{port}[/bold], role [bold]{role}[/bold].",
-            title="[blue]tuvl serve app --bundle[/blue]",
-            border_style="blue",
-        )
-    )
-    server = uvicorn.Server(
-        uvicorn.Config(
-            running.asgi_app,
-            host=host,
-            port=port,
-            timeout_graceful_shutdown=graceful_timeout,
-            server_header=False,
-            forwarded_allow_ips=forwarded_allow_ips,
-            limit_max_requests=limit_max_requests,
-        )
-    )
-
-    async def serve() -> None:
+    with _StopSignals() as stop:
         try:
-            await server.serve()
-        finally:
-            await running.close()
+            prepared = BundleRuntime.prepare(
+                path, verify_key=trusted, decrypt_key=private, extract_dir=extract_dir
+            )
+        except BundleError as exc:
+            console.print(f"[red]✗ {exc.code}:[/red] {exc.message}")
+            raise typer.Exit(1) from exc
+        atexit.register(prepared.cleanup)
+        try:
+            running = prepared.start(env=env, role=role)  # type: ignore[arg-type]
+        except BundleError as exc:
+            prepared.cleanup()
+            console.print(f"[red]✗ {exc.code}:[/red] {exc.message}")
+            raise typer.Exit(1) from exc
+        envelope = prepared.envelope
+        console.print(
+            Panel(
+                f"Serving bundle [bold]{envelope.get('project_name')}[/bold] "
+                f"{envelope.get('project_version')} (signer {envelope['signer']['key_id']})\n"
+                f"Listening on [bold]{host}:{port}[/bold], role [bold]{role}[/bold].",
+                title="[blue]tuvl serve app --bundle[/blue]",
+                border_style="blue",
+            )
+        )
+        server = uvicorn.Server(
+            uvicorn.Config(
+                running.asgi_app,
+                host=host,
+                port=port,
+                timeout_graceful_shutdown=graceful_timeout,
+                server_header=False,
+                forwarded_allow_ips=forwarded_allow_ips,
+                limit_max_requests=limit_max_requests,
+            )
+        )
+        stop.server = server
 
-    asyncio.run(serve())
+        async def serve() -> None:
+            try:
+                if not stop.received:
+                    await server.serve()
+            finally:
+                await running.close()
+
+        try:
+            asyncio.run(serve())
+        finally:
+            prepared.cleanup()
+
+
+class _StopSignals:
+    """Hold SIGINT, SIGTERM and SIGHUP while a bundle is loaded and served, and raise the last one
+    again once the extracted files are removed.
+
+    uvicorn raises a stop signal again as soon as it has shut down, which would end the process
+    before any cleanup; here that lands in :meth:`_remember` instead.
+    """
+
+    def __init__(self) -> None:
+        self.received: list[int] = []
+        self.server: Any = None
+        self._previous: dict[int, Any] = {}
+
+    def __enter__(self) -> "_StopSignals":
+        import signal
+
+        caught = [signal.SIGINT, signal.SIGTERM]
+        if hasattr(signal, "SIGHUP"):
+            caught.append(signal.SIGHUP)
+        self._previous = {number: signal.signal(number, self._remember) for number in caught}
+        return self
+
+    def _remember(self, signum: int, _frame: Any) -> None:
+        self.received.append(signum)
+        if self.server is not None:
+            self.server.should_exit = True
+
+    def __exit__(self, *_exc: object) -> None:
+        import signal
+
+        for number, handler in self._previous.items():
+            signal.signal(number, handler)
+        if self.received:
+            signal.raise_signal(self.received[-1])
 
 
 run_cmd = serve_cmd

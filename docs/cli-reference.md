@@ -310,7 +310,7 @@ Generate a key: the access-token signing key, or a bundle signing or encryption 
 | `--force`, `-f` |  |  | Overwrite an existing TUVL_SIGNING_KEY in .env (use with --write). |
 | `--project-dir`, `-d` | DIRECTORY | `.` | Project directory whose .env to update (with --write). |
 | `--type` | TEXT | `signing` | signing (TUVL_SIGNING_KEY for access tokens), bundle-sign (Ed25519 keypair) or bundle-encrypt (X25519 keypair) for `tuvl ship --format bundle`. |
-| `--out`, `-o` | PATH |  | Bundle keys with --write: path stem for <stem>.key and <stem>.pub (default: ./<type>). Keep it outside the project. |
+| `--out`, `-o` | PATH |  | Bundle keys with --write: path stem for <stem>.key and <stem>.pub (default: ~/.tuvl/keys/<type>). Keep it outside the project. |
 | `--json` |  |  | Bundle keys: machine-readable output. |
 
 

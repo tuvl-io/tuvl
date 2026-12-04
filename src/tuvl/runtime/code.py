@@ -37,6 +37,7 @@ from sqlmodel import SQLModel
 from tuvl.contract.facts import field_types
 from tuvl.contract.schema import duration_seconds
 from tuvl.contract.types import build_model
+from tuvl.core import env as runtime_env
 from tuvl.runtime.engines import (
     AgentResult,
     EngineContext,
@@ -266,6 +267,17 @@ def _shared_inputs(inp: BaseModel) -> Any:
     return mask_for_model(data)
 
 
+def _params_for(executor: Any, params: dict[str, Any], agent_id: str) -> dict[str, Any]:
+    """``code.with`` as an out-of-process executor may see it: secret values masked unless it asks."""
+    if getattr(executor, "receives_secrets", False) is True:
+        return params
+    shared: dict[str, Any] = runtime_env.redact(params, declared_only=True)
+    masked = sorted(k for k in params if shared[k] != params[k])
+    if masked:
+        logger.warning("runtime.code.secret_params_masked", agent=agent_id, params=masked)
+    return shared
+
+
 async def code_engine(agent_spec: Any, view: dict[str, Any], ctx: EngineContext) -> AgentResult:
     from tuvl.runtime import code_executor as cx
 
@@ -279,13 +291,14 @@ async def code_engine(agent_spec: Any, view: dict[str, Any], ctx: EngineContext)
     params = render_params(expand_env_params(agent_spec.code.with_), view)
     module, function = cx.describe(name, fn)
     timeout = duration_seconds(agent_spec.budget.timeout) if agent_spec.budget.timeout else None
+    params = params if isinstance(params, dict) else {}
     result = await executor.invoke(
         cx.CodeInvocation(
             agent_id=name,
             module=module,
             function=function,
             inputs=_shared_inputs(inp),
-            params=params if isinstance(params, dict) else {},
+            params=params if in_process else _params_for(executor, params, agent_spec.id),
             timeout_ms=int(timeout * 1000) if timeout else None,
             run_id=str(ctx.run_id),
             step_id=agent_spec.id,

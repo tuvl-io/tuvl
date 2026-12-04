@@ -38,7 +38,7 @@ Ask your agent *"what can the tuvl agent do?"*. The answer:
 6. Review code
 7. Build the UI with `@tuvl/client`
 8. Move a project to the latest tuvl
-9. Package for production (`tuvl ship`)
+9. Package for production (`tuvl ship`: image, archive or signed plugin bundle)
 10. Deploy to a tuvl cloud (`tuvl deploy`)
 11. Run workflows, follow runs, answer approvals
 

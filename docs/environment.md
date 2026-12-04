@@ -83,9 +83,8 @@ Each is read when the matching option is not given. The value is the base64 key 
 | `TUVL_BUNDLE_VERIFY_KEY` | `--verify-key` | `tuvl serve app --bundle` |
 | `TUVL_BUNDLE_DECRYPT_KEY` | `--decrypt-key` | `tuvl serve app --bundle`, `tuvl verify bundle` |
 
-`tuvl serve app --bundle` reads the two key variables from the process environment, not from `--env-file`.
-Like other commands, it also loads a `.env` in the current directory into that environment (a variable that is
-already set wins): run it from a directory whose `.env` you trust, or pass `--verify-key` explicitly.
+These variables are never taken from a `.env` file. `tuvl serve app --bundle` reads the two it uses from the
+process environment, not from `--env-file`.
 
 ## Production
 
@@ -93,6 +92,6 @@ A production server refuses to start while a variable declared `required` is uns
 that is missing. Models are checked the same way (a missing provider key stops the start); the
 manifest extends that to any variable you decide the project cannot run without.
 
-A bundle is served with the process environment (see above for the current directory's `.env`) plus
-`--env-file`; a bundle carries no `.env` of its own. It needs every required variable and `TUVL_SIGNING_KEY`.
+A bundle is served with the process environment plus `--env-file`; no `.env` in the current directory is used,
+and a bundle carries none. It needs every required variable and `TUVL_SIGNING_KEY`.
 An embedding host that calls `BundleRuntime` passes the environment itself, and no `.env` is loaded.

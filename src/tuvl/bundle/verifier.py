@@ -48,6 +48,24 @@ class Verified:
     manifest: dict[str, Any] | None = None
     files: dict[str, bytes] = field(default_factory=dict)
 
+    def summary(self) -> dict[str, Any]:
+        """The stable fields ``tuvl verify bundle --json`` reports."""
+        env = self.envelope
+        checked = self.manifest is not None
+        return {
+            "format": env["format"],
+            "project_name": env.get("project_name"),
+            "project_version": env.get("project_version"),
+            "tuvl_version": env.get("tuvl_version"),
+            "encrypted": env["encrypted"],
+            "signer_key_id": self.signer_key_id,
+            "recipient_key_id": (env.get("encryption") or {}).get("recipient_key_id"),
+            "payload_sha256": env["payload_sha256"],
+            "payload_checked": checked,
+            "content_sha256": self.content_sha256,
+            "file_count": len(self.files) + 1 if checked else None,
+        }
+
 
 def _octal(field_bytes: bytes, what: str) -> int:
     text = field_bytes.rstrip(b"\0 ").lstrip(b" ")

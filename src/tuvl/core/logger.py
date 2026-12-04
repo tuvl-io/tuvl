@@ -205,29 +205,15 @@ _renderer: Any = (
 # Applied to both structlog-native loggers and foreign stdlib log records.
 
 
-def _redact(value: Any, secrets: frozenset[str]) -> Any:
-    if isinstance(value, str):
-        for secret in secrets:
-            if secret in value:
-                value = value.replace(secret, "*****")
-        return value
-    if isinstance(value, dict):
-        return {k: _redact(v, secrets) for k, v in value.items()}
-    if isinstance(value, list | tuple):
-        return type(value)(_redact(v, secrets) for v in value)
-    return value
-
-
 def redact_secrets(_logger: Any, method: str, event_dict: dict[str, Any]) -> dict[str, Any]:
     """Replace the installed environment's secret values wherever they appear, tracebacks included."""
     from tuvl.core import env as runtime_env
 
-    secrets = runtime_env.secret_values()
-    if not secrets:
+    if not runtime_env.secret_values():
         return event_dict
     if event_dict.get("exc_info"):
         event_dict = dict(structlog.processors.format_exc_info(_logger, method, event_dict))
-    return {k: _redact(v, secrets) for k, v in event_dict.items()}
+    return {k: runtime_env.redact(v) for k, v in event_dict.items()}
 
 
 _shared_processors: list[Any] = [

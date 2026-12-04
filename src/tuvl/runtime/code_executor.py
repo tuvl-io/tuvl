@@ -4,7 +4,9 @@ The ``code`` engine validates the agent's inputs, builds a :class:`CodeInvocatio
 the active executor; the runner then checks the outputs against the contract and routes on the
 signal. A custom executor (another process, a sandbox) therefore inherits the contract checks.
 
-``inputs`` holds the validated inputs as JSON data with every ``secure: true`` field masked. Only the
+``inputs`` holds the validated inputs as JSON data with every ``secure: true`` field masked, and
+``params`` the rendered ``code.with``. While a host environment is installed, secret values in
+``params`` are masked too, unless the executor sets ``receives_secrets = True``. Only the
 in-process executor receives ``local``: the unmasked typed input and the agent's ``ctx`` (its
 database transaction, stores and HTTP client), which cannot leave the process.
 """
@@ -37,7 +39,7 @@ class CodeInvocation:
     module: str
     function: str
     inputs: Mapping[str, Any]
-    params: Mapping[str, Any] = field(default_factory=dict)
+    params: Mapping[str, Any] = field(default_factory=dict, repr=False)
     timeout_ms: int | None = None
     memory_limit_mb: int | None = None
     run_id: str | None = None
@@ -58,6 +60,9 @@ class CodeResult:
 
 @runtime_checkable
 class CodeExecutor(Protocol):
+    """An executor that runs code somewhere trusted with the project's secrets declares
+    ``receives_secrets = True``; without it ``code.with`` arrives with them masked."""
+
     async def invoke(self, call: CodeInvocation) -> CodeResult: ...
 
 

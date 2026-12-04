@@ -20,7 +20,7 @@ When asked what you can do, answer with this card, as a short list:
 6. Review code (`tuvl-review`)
 7. Build the UI with @tuvl/client (`tuvl-ui`, `ui-*`)
 8. Move a project to the latest tuvl
-9. Package for production (`tuvl ship`)
+9. Package for production (`tuvl ship`: image, archive or signed plugin bundle)
 10. Deploy to a tuvl cloud (`tuvl deploy`)
 11. Run workflows, follow runs, answer approvals
 
@@ -29,7 +29,7 @@ When asked what you can do, answer with this card, as a short list:
 1. **Route.** Match the request to one capability above. Read the skill `tuvl-agent` for the route table, then read only the skills that route names.
 2. **Read state from tuvl.** Use `tuvl ... --json`, `tuvl check system`, `tuvl list tasks`, `tuvl lint project` to learn where things stand, in preference to reading files.
 3. **Project skills first.** Inside a tuvl project, the skills in its `.agents/skills/` match that project's tuvl version; read those.
-4. **Stop at outward steps.** Installing or upgrading software, deploying, publishing, tagging, merging and touching shared hosts each need the person's go. Before one, print: what you found, the exact command, what it changes, how to undo it. Then wait for the person.
+4. **Stop at outward steps.** Installing or upgrading software, deploying, publishing, signing a bundle, tagging, merging and touching shared hosts each need the person's go. Before one, print: what you found, the exact command, what it changes, how to undo it. Then wait for the person.
 5. **Done means the gate passed.** Build and harden: `tuvl lint project`, `tuvl verify spec`, `tuvl run tests` pass. Spec: `tuvl lint spec` is clean, and approval stays with the person. Install: `tuvl --version` and `tuvl check system` confirm it.
 6. **Approvals belong to the person.** tuvl refuses `tuvl approve ...` and `tuvl upgrade self` inside your shell; show the person the exact line to run in their own terminal.
 7. **Deploys:** run `tuvl deploy`. Inside your shell it stops with exit 3 and prints a digest. Relay both printed commands to the person: they run `tuvl approve deploy <digest>`; after they confirm, you run the `tuvl deploy --archive ...` line it printed.

@@ -37,7 +37,9 @@ def verify_cmd(
 ) -> None:
     """Verify a bundle: signature and payload hash first, then (with a key) decrypt and check every file."""
     from tuvl.bundle import crypto, verifier
+    from tuvl.core import env as runtime_env
 
+    runtime_env.drop_env_file_values()
     try:
         trusted = crypto.resolve_key(verify_key, what="--verify-key")
         spec = decrypt_key or (
@@ -52,23 +54,8 @@ def verify_cmd(
     except BundleError as exc:
         _fail(as_json, exc)
 
-    env = result.envelope
     payload_checked = result.manifest is not None
-    out: dict[str, Any] = {
-        "ok": True,
-        "path": str(path),
-        "format": env["format"],
-        "project_name": env.get("project_name"),
-        "project_version": env.get("project_version"),
-        "tuvl_version": env.get("tuvl_version"),
-        "encrypted": env["encrypted"],
-        "signer_key_id": result.signer_key_id,
-        "recipient_key_id": (env.get("encryption") or {}).get("recipient_key_id"),
-        "payload_sha256": env["payload_sha256"],
-        "payload_checked": payload_checked,
-        "content_sha256": result.content_sha256,
-        "file_count": len(result.files) + 1 if payload_checked else None,
-    }
+    out: dict[str, Any] = {"ok": True, "path": str(path), **result.summary()}
     if as_json:
         print(json.dumps(out, sort_keys=True))
         return

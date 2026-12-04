@@ -22,7 +22,7 @@ directory-mode `tuvl dev` / `tuvl serve app` work as before.
   it is now used instead of `host`, `port` and the other parts. The same goes for `statement_cache_size` and `ssl`
   under a `DataSource`'s `pooling`.
 - A log query on the `host`, `port` or `database` fields of `postgres.engine.building` has to use `where`.
-- In a project, run `tuvl update skills` to get the updated `tuvl-ship` skill.
+- In a project, run `tuvl update skills` to get the updated skills.
 
 ### Added
 
@@ -32,27 +32,33 @@ directory-mode `tuvl dev` / `tuvl serve app` work as before.
   deterministic payload holds only runtime contracts, `code` agents and their local helpers, and the locks,
   plus `bundle-manifest.json` (code agents, environment variables and egress hosts, read statically: agent
   code is parsed, never imported) with a sha256 per file. Development files, `.env`, keys and symlinks never
-  enter it, and a hardcoded credential stops the ship. `tuvl verify bundle` checks the signature and payload
+  enter it, and a hardcoded credential (a known token format, or a `password`/`api_key`/`token` written into the
+  configuration) stops the ship. The bundle key variables are never taken from a `.env`. `tuvl verify bundle` checks the signature and payload
   hash before it decrypts, then every file, within size and count limits; `tuvl generate key --type
-  bundle-sign|bundle-encrypt` makes the keypairs. Wire format and a test vector for other readers:
+  bundle-sign|bundle-encrypt` makes the keypairs (`--write`: under `~/.tuvl/keys/` unless `-o` says otherwise). Wire format and a test vector for other readers:
   [docs/bundles.md](docs/bundles.md).
 - **Serve a bundle.** `tuvl serve app --bundle app.tuvlpkg --verify-key … [--decrypt-key …] [--env-file …]` runs a
   verified `.tuvlpkg` in production mode, from a private read-only directory removed at shutdown. For hosts,
   `tuvl.bundle.BundleRuntime.prepare()` verifies, extracts, validates and imports with no environment reads,
   connections or tasks, and `PreparedBundle.start(env=…)` builds the ASGI app from an explicit environment that
   is never written to `os.environ` (`MissingRuntimeEnvError` names what is missing; secret values are redacted
-  from logs). See [docs/bundles.md](docs/bundles.md#serving-a-bundle).
+  from logs, recorded errors and trace spans). The command takes nothing from a `.env` in the current directory,
+  and drops the decryption key before bundle code is imported. See [docs/bundles.md](docs/bundles.md#serving-a-bundle).
 - **`CodeExecutor`.** `code` agents run through a pluggable executor (`tuvl.runtime.code_executor`); the default
   calls the function in process as before. A custom one receives the validated inputs with `secure` fields
-  masked, and the engine still checks the outputs and routes the signal.
+  masked and `code.with` with declared secret values masked (unless it declares `receives_secrets`), and the engine still
+  checks the outputs and routes the signal.
 - **Datasource URLs.** A `DataSource` takes a standard `connection.url`, a Unix socket directory as `host`, and
   `statement_cache_size` and `ssl` under `pooling` (PgBouncer in transaction mode); Redis takes
   `connection.url` (`redis://`, `rediss://`, `unix://`).
 - **An edition of the agent plugin for Anthropic's directory** (`plugins/tuvl/claude-directory/`): the Claude Code
   agent, its helpers and the two skills, without hooks or scripts, which the directory takes only from verified
   organisations.
-- **Documentation:** [Plugin bundles](docs/bundles.md) is new; the `tuvl-ship` skill, the environment, runtime,
-  engines, observability and CLI pages cover bundles.
+- **Coding agents know about bundles.** The dev MCP server has `bundle_preview` and `verify_bundle` (no signing, no
+  private keys); the `tuvl-agent`, `tuvl-ship`, `agent-code` and `tuvl-data` skills cover bundles and connection
+  URLs; the agent plugin's guard asks before `tuvl ship --format bundle`.
+- **Documentation:** [Plugin bundles](docs/bundles.md) is new; the environment, runtime, engines, observability,
+  coding-agents and CLI pages cover bundles.
 
 ### Changed
 

@@ -28,6 +28,7 @@ import sqlalchemy as sa
 import structlog
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
+from tuvl.core import env as runtime_env
 from tuvl.runtime import journal, wakeup
 from tuvl.runtime.models import TERMINAL_STATUSES, SystemRun
 
@@ -402,7 +403,10 @@ class Worker:
                     run_id,
                     self.owner,
                     "failed",
-                    error={"error_type": "executor_crashed", "message": str(exc)},
+                    error={
+                        "error_type": "executor_crashed",
+                        "message": runtime_env.redact(str(exc)),
+                    },
                 ):
                     await journal.append_event(s, run_id, "run_failed", payload={"error": str(exc)})
                 await s.commit()

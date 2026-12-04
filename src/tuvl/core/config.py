@@ -6,7 +6,6 @@ from typing import Any, Literal
 from urllib.parse import quote_plus
 
 import yaml
-from dotenv import load_dotenv
 from pydantic import computed_field
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
@@ -22,7 +21,7 @@ _PROJECT_DIR = Path("." if _HOSTED else os.environ.get("TUVL_PROJECT_DIR", "."))
 
 # Load .env from the project directory before Settings is instantiated.
 if not _HOSTED:
-    load_dotenv(_PROJECT_DIR / ".env", override=False)
+    runtime_env.load_env_file(_PROJECT_DIR / ".env")
 
 
 #: The values of ``TUVL_ENV`` the engine knows; any other is treated as not production.
@@ -348,10 +347,8 @@ def use_project(project_dir: Path | str) -> None:
     """Point this process at *project_dir*: its ``.env``, the environment and
     the live ``settings`` (created at import, so setting the variable alone is
     too late)."""
-    from dotenv import load_dotenv
-
     path = str(Path(project_dir).resolve())
-    load_dotenv(Path(path) / ".env", override=False)  # the project's own variables; real env wins
+    runtime_env.load_env_file(Path(path) / ".env")  # the project's own variables; real env wins
     os.environ["TUVL_PROJECT_DIR"] = path
     settings.tuvl_project_dir = path
     settings.__dict__.pop("_project_config", None)

@@ -111,6 +111,52 @@ def _load_yaml_config() -> dict:
         return {}
 
 
+def _without_secrets(inner: Any) -> Any:
+    """A span processor that replaces installed secret values before *inner* sees a span."""
+    from opentelemetry.sdk.trace import Event, ReadableSpan, SpanProcessor
+    from opentelemetry.trace import Status
+
+    def clean(span: Any) -> Any:
+        if not runtime_env.secret_values():
+            return span
+        description = span.status.description
+        return ReadableSpan(
+            name=runtime_env.redact(span.name),
+            context=span.context,
+            parent=span.parent,
+            resource=span.resource,
+            attributes=runtime_env.redact(dict(span.attributes or {})),
+            events=[
+                Event(e.name, runtime_env.redact(dict(e.attributes or {})), e.timestamp)
+                for e in span.events
+            ],
+            links=span.links,
+            kind=span.kind,
+            status=Status(
+                span.status.status_code,
+                runtime_env.redact(description) if description else None,
+            ),
+            start_time=span.start_time,
+            end_time=span.end_time,
+            instrumentation_scope=span.instrumentation_scope,
+        )
+
+    class Redacting(SpanProcessor):
+        def on_start(self, span: Any, parent_context: Any = None) -> None:
+            inner.on_start(span, parent_context)
+
+        def on_end(self, span: Any) -> None:
+            inner.on_end(clean(span))
+
+        def shutdown(self) -> None:
+            inner.shutdown()
+
+        def force_flush(self, timeout_millis: int = 30000) -> bool:
+            return bool(inner.force_flush(timeout_millis))
+
+    return Redacting()
+
+
 def init_telemetry() -> None:
     """Configure the global OTel ``TracerProvider`` from tuvl settings.
 
@@ -185,7 +231,7 @@ def init_telemetry() -> None:
     )
 
     provider = TracerProvider(resource=resource)
-    provider.add_span_processor(BatchSpanProcessor(span_exporter))
+    provider.add_span_processor(_without_secrets(BatchSpanProcessor(span_exporter)))
     trace.set_tracer_provider(provider)
 
     # Metrics — loop agents and hooks emit counters (iterations, tool calls,

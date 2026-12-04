@@ -36,7 +36,9 @@ spec. Keep spec approval in your own terminal, and keep your agent's own prompt 
 
 ## Connecting `tuvl serve mcp`
 
-The server is read-only unless started with `--allow-write`, and it refuses `TUVL_ENV=production`.
+The server is read-only unless started with `--allow-write`, and it refuses `TUVL_ENV=production`. For
+[plugin bundles](bundles.md) it has `bundle_preview` (what would be packed, nothing signed or written) and
+`verify_bundle` (signature and payload hash, with a public key only). It has no tool that signs or ships.
 
 **Claude Code** — `.mcp.json`
 
@@ -88,7 +90,7 @@ published at [tuvl-io/tuvl-agents](https://github.com/tuvl-io/tuvl-agents) and t
 
 Every agent gets the `tuvl-agent` and `tuvl-install` skills. Claude Code also gets the tuvl agent itself: a main agent
 and three helpers on fixed models (haiku for look-ups, sonnet for building, opus for specs, reviews and plans), a
-capability banner, and a guard that lets read-only checks through, asks before installs, deploys, pushes and
+capability banner, and a guard that lets read-only checks through, asks before installs, deploys, bundle signing, pushes and
 publishing, and blocks destructive commands.
 
 The source is `plugins/tuvl/` in this repository, and tuvl-agents is a one-way copy of it. Every merge to `main`
