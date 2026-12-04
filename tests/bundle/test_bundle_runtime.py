@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import socket
 import stat
 import sys
@@ -406,6 +407,11 @@ async def test_the_in_process_executor_runs_sync_functions_and_maps_failures() -
 # ── the command line ─────────────────────────────────────────────────────────
 
 
+def _plain(output: str) -> str:
+    """CLI output without colors, box borders or line wrapping (CI forces a color terminal)."""
+    return " ".join(re.sub(r"\x1b\[[0-9;]*m|[│╭╮╰╯─]", "", output).split())
+
+
 def test_serve_bundle_validates_its_flags(bundle_file: Path, tmp_path: Path) -> None:
     from tuvl.cli import app
 
@@ -414,13 +420,13 @@ def test_serve_bundle_validates_its_flags(bundle_file: Path, tmp_path: Path) -> 
         app,
         ["serve", "app", "--bundle", str(bundle_file), "-d", str(tmp_path), "--verify-key", "x"],
     )
-    assert both.exit_code != 0 and "exclude each other" in both.output
+    assert both.exit_code != 0 and "exclude each other" in _plain(both.output)
     no_key = runner.invoke(
         app, ["serve", "app", "--bundle", str(bundle_file)], env={"TUVL_BUNDLE_VERIFY_KEY": ""}
     )
-    assert no_key.exit_code == 2 and "verify-key" in no_key.output
+    assert no_key.exit_code == 2 and "verify-key" in _plain(no_key.output)
     stray = runner.invoke(app, ["serve", "app", "--verify-key", "x"])
-    assert stray.exit_code != 0 and "need --bundle" in stray.output
+    assert stray.exit_code != 0 and "need --bundle" in _plain(stray.output)
     workers = runner.invoke(
         app, ["serve", "app", "--bundle", str(bundle_file), "--verify-key", "x", "-w", "2"]
     )
