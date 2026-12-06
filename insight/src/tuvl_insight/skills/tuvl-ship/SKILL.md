@@ -66,6 +66,10 @@ runs the same gate and writes `dist/<name>-<version>.tuvlpkg`: the runtime contr
 - A production server mounts only what it needs: no Insight or dev routes, and the OpenAPI pages and admin routes are off unless exposed.
   The IAM admin API (`/auth/bootstrap`, `/auth/admin/*`) is the `iam` group and is off: manage users and roles with `tuvl iam` inside the
   deployment, or add the group to `spec.api.expose` / `TUVL_API_EXPOSE` (the list replaces the default, so keep `auth`).
+- A central tuvl IAM (2.2.0+, `docs/sso.md`) needs `TUVL_OIDC_ISSUER` (its public https address), `TUVL_OIDC_RSA_KEY`
+  (`tuvl generate key --type oidc-rsa`) and each `OIDCClient` secret in the cluster Secret, and runs single-tenant. An app that signs in
+  through one (`provider: tuvl`) needs its client secret, `TUVL_OAUTH_BASE_URL` and `TUVL_OAUTH_UI_REDIRECT_URL`; keep
+  `TUVL_TOKEN_TTL_SECONDS` short (900) so a role change there arrives within one refresh. `tuvl iam publish-roles` resends its roles.
 - IAM in a fresh database: keep the starting roles in a `kind: RoleSeed` file (`tuvl iam export --out iam/roles.yaml` writes it from
   development), and set `TUVL_BOOTSTRAP_ADMIN_EMAIL` and `TUVL_BOOTSTRAP_ADMIN_PASSWORD` (or `_PASSWORD_FILE`) in the cluster Secret. They are
   applied once in the life of a database; later changes go through `tuvl iam` (`tuvl iam check` reports drift from the seed).

@@ -12,6 +12,10 @@ release below is the current one.
 
 ## [2.2.0] — 2026-12-06
 
+**One tuvl application can be the sign-in for all the others.** With `TUVL_OIDC_ISSUER` set it is an OpenID
+provider: applications built with tuvl (and others, such as Grafana) sign their users in through it, publish their
+roles to it, and receive at every sign-in the roles its administrators gave each user.
+
 **A project can ship as one signed, encrypted file, and a host can run it without the project directory or Insight:**
 `tuvl ship --format bundle`, `tuvl verify bundle` and `tuvl serve app --bundle`. Image and archive shipping and
 directory-mode `tuvl dev` / `tuvl serve app` work as before. `tuvl` and `tuvl-insight` are released together.
@@ -29,6 +33,8 @@ pip install "tuvl==2.2.0"                         # the production engine only
   under a `DataSource`'s `pooling`.
 - A log query on the `host`, `port` or `database` fields of `postgres.engine.building` has to use `where`.
 - In a project, run `tuvl update skills` to get the updated skills.
+- New `tuvl_system_oidc_*` tables are created at startup in every application; they stay empty unless the
+  application is a central IAM or signs in through one.
 
 ### Security
 
@@ -42,6 +48,25 @@ pip install "tuvl==2.2.0"                         # the production engine only
 
 ### Added
 
+- **Central IAM: tuvl as an OpenID provider** ([docs/sso.md](docs/sso.md)). `TUVL_OIDC_ISSUER` turns an
+  application into an OpenID Connect provider (authorization code flow with PKCE, discovery, userinfo,
+  RP-initiated logout) with a built-in sign-in page in the tuvl theme and single sign-on across applications.
+  Applications are `kind: OIDCClient` documents (exact redirect addresses, secret from the environment). ID tokens
+  are signed RS256 (`TUVL_OIDC_RSA_KEY`, `tuvl generate key --type oidc-rsa`) for compatibility with other OpenID
+  clients, or EdDSA per client. Codes are single-use, refresh tokens rotate and a reused one revokes its family,
+  and only hashes of codes, tokens and session cookies are stored.
+- **Applications publish their roles; the central IAM assigns them.** An application sends its role catalogue at
+  startup (`publish_roles: true`) or with `tuvl iam publish-roles`. Administrators assign roles per application
+  (`tuvl iam app-roles assign|revoke|show|list`, `tuvl iam clients list`, `/auth/admin/oidc/*`), and a role of the
+  central IAM can carry roles in several applications (`tuvl iam app-roles grant finance-team hr employee`). The
+  ID token for an application carries only that application's roles.
+- **`provider: tuvl` federation.** An application signs in through a central tuvl IAM with a federation file
+  naming its `issuer`: endpoints and keys come from discovery, the ID token's signature, audience, expiry and nonce
+  are checked, the roles it published are given and taken at every sign-in (roles it never published stay local),
+  and `/auth/refresh` refreshes at the central IAM first, so a removed role or a sign-out there reaches the
+  application within one refresh. Password sign-in at `/auth/token` is **off** for such an application
+  (`local_login: admins` keeps it for administrators, `all` for everyone); `GET /auth/oauth/{provider}/logout`
+  continues a sign-out to the central IAM.
 - **Signed, encrypted plugin bundles.** `tuvl ship --format bundle` writes `dist/<name>-<version>.tuvlpkg`:
   an uncompressed USTAR tar of a canonical `envelope.json`, its Ed25519 signature and the payload, encrypted
   to a recipient with X25519 + HKDF-SHA256 + AES-256-GCM (`--encrypt-to`; `--no-encrypt` only on purpose). The

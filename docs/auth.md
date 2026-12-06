@@ -10,7 +10,7 @@ tuvl's auth stack is built on **Ed25519-signed JWTs** — offline-verifiable bea
 2. [Token Anatomy](#2-token-anatomy)
 3. [The Verification Pipeline](#3-the-verification-pipeline)
 4. [Login & Identity](#4-login--identity)
-5. [Federation Providers](#5-federation-providers)
+5. [Federation Providers](#5-federation-providers) (and a central tuvl IAM: [Single sign-on](sso.md))
 6. [The IAM Model](#6-the-iam-model)
 7. [Authorization Surfaces](#7-authorization-surfaces)
 8. [One IAM Implementation](#8-one-iam-implementation)
@@ -129,7 +129,7 @@ It belongs to the `iam` API group, which a production server does not mount (see
 
 ### Password login
 
-`POST /auth/token` is a standard OAuth2 password-grant form. The `username` field is the user's email address (a phone number also matches — lookup is `email OR phone_number`).
+`POST /auth/token` is a standard OAuth2 password-grant form. The `username` field is the user's email address (a phone number also matches — lookup is `email OR phone_number`). An application signed in through a central tuvl IAM (`provider: tuvl`) answers `403` unless its federation file says `local_login: admins` or `all` ([Single sign-on](sso.md)).
 
 - **bcrypt off the event loop.** Hashing and verification run at cost factor 12 (~200–300 ms of pure CPU) and are always dispatched through `run_in_threadpool` (`aget_password_hash` / `averify_password` in `tuvl/core/auth/crypto.py`), so login never stalls the ASGI event loop. Passwords are truncated to bcrypt's 72-byte limit before hashing, matching bcrypt's own semantics.
 - **Login-timing equalisation.** When the account is missing, inactive, or passwordless, the handler still verifies the submitted password against a throwaway hash (`_DUMMY_PW_HASH`), so response timing cannot be used to enumerate which emails exist. All failure cases return the same generic 401.
@@ -142,7 +142,7 @@ On success the handler loads the user's roles and the distinct union of their sc
 | Endpoint | Behavior |
 |---|---|
 | `GET /auth/me` | Verifies the calling token; returns `user_id`, `groups` and `scopes` from it, and the user's `email`, `first_name`, `last_name`, `federated_provider` and `created_at` from the directory (`null` when the subject is not an IAM user). |
-| `POST /auth/refresh` | Re-checks the user is active, revokes the old token, mints a fresh one. |
+| `POST /auth/refresh` | Re-checks the user is active (and, for a user signed in through a central tuvl IAM, refreshes there first: `401` when it no longer vouches for them, `503` when it is unreachable), revokes the old token, mints a fresh one. |
 | `POST /auth/logout` | Revokes the current token (204). |
 
 **Ending a user's sessions.** Tokens carry their issue time (`iat`, ms). When a user's access
@@ -216,7 +216,9 @@ The callback returns the same kind of token as password login, or redirects to `
 
 Tick **Enable Device Flow** on the GitHub OAuth app. `tuvl register project` and Insight's Register dialog use this flow ([project](project.md)).
 
-Provider YAMLs can be managed at runtime via `/auth/admin/federation` (list/get/put/delete, `iam:admin` required). A `PUT` is checked against the document's shape (`kind`, `metadata.name` equal to the URL name, known fields only, `spec.provider` one of `google | github | microsoft | custom`, `client_id` and `client_secret` present, endpoint URLs `https://` (plain `http://` only to `localhost`), `allowed_users` for GitHub only) and answers `400` with what is wrong, writing nothing. `client_secret` is redacted (`***`) in read responses, and a `PUT` that sends `***` back keeps the secret that is stored, so an admin screen can edit a provider without ever seeing its secret. The files are local to the replica that served the request: with several replicas, make a change in the image or the mounted config, not through this API. Federation logs name the user by id, never by email.
+**A central tuvl IAM** is `provider: tuvl` with its `issuer`: discovery, ID-token checks, roles the IAM manages, refresh against the IAM and local sign-in turned off are described in [Single sign-on](sso.md). The other side, one tuvl app serving as the OpenID provider for the others, is there too.
+
+Provider YAMLs can be managed at runtime via `/auth/admin/federation` (list/get/put/delete, `iam:admin` required). A `PUT` is checked against the document's shape (`kind`, `metadata.name` equal to the URL name, known fields only, `spec.provider` one of `google | github | microsoft | custom | tuvl`, `client_id` and `client_secret` present, endpoint URLs `https://` (plain `http://` only to `localhost`), `allowed_users` for GitHub only) and answers `400` with what is wrong, writing nothing. `client_secret` is redacted (`***`) in read responses, and a `PUT` that sends `***` back keeps the secret that is stored, so an admin screen can edit a provider without ever seeing its secret. The files are local to the replica that served the request: with several replicas, make a change in the image or the mounted config, not through this API. Federation logs name the user by id, never by email.
 
 ---
 
