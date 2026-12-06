@@ -67,6 +67,10 @@ pip install "tuvl==2.2.0"                         # the production engine only
 - **Datasource URLs.** A `DataSource` takes a standard `connection.url`, a Unix socket directory as `host`, and
   `statement_cache_size` and `ssl` under `pooling` (PgBouncer in transaction mode); Redis takes
   `connection.url` (`redis://`, `rediss://`, `unix://`).
+- **`GET /auth/me` returns the user's profile** ([#114](https://github.com/tuvl-io/tuvl/issues/114)): `email`,
+  `first_name`, `last_name`, `federated_provider` and `created_at`, read from the IAM directory on each call, so an app
+  can show who is signed in without `iam:admin`. They are `null` for a subject that is not an IAM user (the dev
+  principal, a service token). `user_id`, `groups` and `scopes` are unchanged.
 - **An edition of the agent plugin for Anthropic's directory** (`plugins/tuvl/claude-directory/`): the Claude Code
   agent, its helpers and the two skills, without hooks or scripts, which the directory takes only from verified
   organisations.

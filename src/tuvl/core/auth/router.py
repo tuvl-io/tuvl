@@ -249,6 +249,12 @@ class MeResponse(BaseModel):
     user_id: str
     groups: list[str]
     scopes: list[str]
+    #: Profile of the IAM user; ``None`` for a subject that is not one (the dev principal, a service).
+    email: str | None = None
+    first_name: str | None = None
+    last_name: str | None = None
+    federated_provider: str | None = None
+    created_at: datetime.datetime | None = None
 
 
 CurrentToken = Annotated[str, Depends(_oauth2_scheme)]
@@ -273,15 +279,36 @@ async def jwks() -> dict[str, list[dict[str, str]]]:
     response_model=MeResponse,
     summary="Return the identity and permissions embedded in the current token",
 )
-async def get_me(claims: Annotated[Claims, Depends(verify_token)]) -> MeResponse:
+async def get_me(
+    claims: Annotated[Claims, Depends(verify_token)], session: IamSession
+) -> MeResponse:
     """The calling token's user id, groups and scopes — after verification,
     revocation and session checks (the token's payload alone can't say whether
-    it is still valid)."""
+    it is still valid) — and the user's profile from the IAM directory.
+
+    Groups and scopes are the token's, so they change only when the token is refreshed;
+    the profile is read on every call."""
     token_user: TokenUser = user_from_claims(claims)
-    return MeResponse(
+    me = MeResponse(
         user_id=token_user.user_id,
         groups=token_user.groups,
         scopes=token_user.scopes,
+    )
+    try:
+        user_id = uuid.UUID(token_user.user_id)
+    except ValueError:
+        return me
+    user = await iam_service.get_user_by_id(session, user_id)
+    if user is None:
+        return me
+    return me.model_copy(
+        update={
+            "email": user.email,
+            "first_name": user.first_name,
+            "last_name": user.last_name,
+            "federated_provider": user.federated_provider,
+            "created_at": user.created_at,
+        }
     )
 
 

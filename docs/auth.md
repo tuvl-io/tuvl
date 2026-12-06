@@ -141,7 +141,7 @@ On success the handler loads the user's roles and the distinct union of their sc
 
 | Endpoint | Behavior |
 |---|---|
-| `GET /auth/me` | Decodes the calling token; returns `user_id`, `groups`, `scopes`. |
+| `GET /auth/me` | Verifies the calling token; returns `user_id`, `groups` and `scopes` from it, and the user's `email`, `first_name`, `last_name`, `federated_provider` and `created_at` from the directory (`null` when the subject is not an IAM user). |
 | `POST /auth/refresh` | Re-checks the user is active, revokes the old token, mints a fresh one. |
 | `POST /auth/logout` | Revokes the current token (204). |
 
