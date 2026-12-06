@@ -292,6 +292,18 @@ class Settings(BaseSettings):
     # Localhost (127.0.0.0/8, ::1) is always allowed regardless of this value.
     # Example: "192.168.1.0/24,10.0.0.5"
     tuvl_allowed_hosts: str = ""
+    # ── OpenID provider (central IAM) ────────────────────────────────
+    #: This engine's public address as an OpenID provider (``https://iam.corp.example``); empty: not a provider.
+    #: Clients are the project's ``kind: OIDCClient`` documents.
+    tuvl_oidc_issuer: str = ""
+    #: How long a browser stays signed in at the provider, and how long it may sit idle (0: no idle limit).
+    tuvl_oidc_session_hours: int = 12
+    tuvl_oidc_session_idle_minutes: int = 120
+    #: Lifetime of the access and ID tokens a client receives; refresh tokens live while the session does,
+    #: at most this many days.
+    tuvl_oidc_access_token_seconds: int = 600
+    tuvl_oidc_refresh_token_days: int = 14
+
     # ── OAuth2 / Federation ─────────────────────────────────────────
     # Public base URL used to construct OAuth2 redirect_uri values.
     # Must match what you register in the provider's console.

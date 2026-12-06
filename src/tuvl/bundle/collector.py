@@ -33,6 +33,7 @@ RUNTIME_KINDS = frozenset(
         "CollectionRegistry",
         "CollectionConfig",
         "FederationProvider",
+        "OIDCClient",
         "RoleSeed",
         "EnvConfig",
         "Artifact",

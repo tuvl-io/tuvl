@@ -13,10 +13,10 @@ import base64
 import hashlib
 import hmac
 import secrets
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import quote_plus, urlencode
 
-from fastapi import APIRouter, HTTPException, Request, Response, status
+from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 from sqlmodel import select
@@ -112,11 +112,27 @@ def _provider_config(provider: str) -> tuple[dict[str, str], str, str]:
     return base, client_id, client_secret
 
 
+async def _resolve(provider: str) -> tuple[dict[str, str], str, str]:
+    """:func:`_provider_config`, with a tuvl provider's addresses from its discovery document."""
+    urls, client_id, client_secret = _provider_config(provider)
+    if _provider_type(provider) == "tuvl":
+        from tuvl.core.oidc.connector import ProviderError, discover
+
+        try:
+            urls = await discover(provider)
+        except ProviderError as exc:
+            logger.warning("auth.federation.discovery_failed", provider=provider, error=str(exc))
+            raise HTTPException(
+                status_code=502, detail="The sign-in provider is unreachable."
+            ) from exc
+    return urls, client_id, client_secret
+
+
 #: Cookie that ties a browser sign-in to the browser that started it (holds a hash of the state).
 STATE_COOKIE = "tuvl_oauth_state"
 _STATE_COOKIE_PATH = "/auth/oauth"
 #: Providers that take PKCE unless the federation file says ``pkce: false``.
-_PKCE_BY_DEFAULT = frozenset({"google", "microsoft"})
+_PKCE_BY_DEFAULT = frozenset({"google", "microsoft", "tuvl"})
 
 
 def _provider_type(provider: str) -> str:
@@ -150,16 +166,35 @@ async def _login_with_access_token(
     provider: str, urls: dict[str, str], access_token: str, session: AsyncSession
 ) -> str:
     """Profile → verified identity → IAM user (create/link) → tuvl access token."""
-    client = get_http_client(timeout=15.0)
-    profile_resp = await client.get(
-        urls["userinfo_url"],
-        headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json"},
-    )
+    user = await _federated_user(provider, urls, access_token, session)
+    tuvl_token = await iam_service.build_token_for_user(session, user)
+    logger.info("auth.federation.login", user_id=str(user.id), provider=provider)
+    return tuvl_token
 
-    if profile_resp.status_code != 200:
-        raise HTTPException(status_code=502, detail="Failed to fetch user profile from provider.")
 
-    profile: dict[str, Any] = profile_resp.json()
+async def _federated_user(
+    provider: str,
+    urls: dict[str, str],
+    access_token: str | None,
+    session: AsyncSession,
+    *,
+    profile: dict[str, Any] | None = None,
+) -> IAMUser:
+    """Profile (fetched with *access_token*, or verified claims given as *profile*) → verified identity →
+    IAM user, created or linked."""
+    if profile is None:
+        client = get_http_client(timeout=15.0)
+        profile_resp = await client.get(
+            urls["userinfo_url"],
+            headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json"},
+        )
+
+        if profile_resp.status_code != 200:
+            raise HTTPException(
+                status_code=502, detail="Failed to fetch user profile from provider."
+            )
+
+        profile = profile_resp.json()
 
     from tuvl.core.auth.federation_loader import FEDERATION_REGISTRY as _FED
 
@@ -302,6 +337,10 @@ async def _login_with_access_token(
         _default_role_name: str | None = (
             _FED_REG.get(provider, {}).get("spec", {}).get("default_role")
         )
+        if provider_type == "tuvl" and _FED_REG.get(provider, {}).get("spec", {}).get(
+            "sync_roles", True
+        ):
+            _default_role_name = None  # the provider assigns the roles
         if _default_role_name:
             default_role_result = await session.exec(
                 select(IAMRole).where(IAMRole.name == _default_role_name)
@@ -330,10 +369,7 @@ async def _login_with_access_token(
 
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Account is disabled.")
-
-    tuvl_token = await iam_service.build_token_for_user(session, user)
-    logger.info("auth.federation.login", user_id=str(user.id), provider=provider)
-    return tuvl_token
+    return user
 
 
 @router.get(
@@ -341,20 +377,36 @@ async def _login_with_access_token(
     summary="Redirect to an OAuth2 provider for federated login",
     response_class=RedirectResponse,
 )
-async def oauth_start(provider: str, session: IamSession) -> RedirectResponse:
+async def oauth_start(
+    provider: str,
+    session: IamSession,
+    continue_: Annotated[str | None, Query(alias="continue", max_length=4096)] = None,
+) -> RedirectResponse:
     """Redirect the browser to the OAuth2 provider's authorization page.
 
     Supported providers: ``google``, ``github``, ``microsoft``. The state is kept for the callback (with a
     PKCE verifier where the provider takes one) and a cookie ties it to this browser, so a link someone else
     started cannot be finished here.
+
+    ``continue`` is used by this engine's own OpenID sign-in page: after the provider, the browser goes
+    back to the interrupted authorization request instead of receiving a token.
     """
-    urls, client_id, _ = _provider_config(provider)
-    verifier = challenge = None
+    urls, client_id, _ = await _resolve(provider)
+    payload: dict[str, Any] = {}
     if _pkce_enabled(provider):
         verifier, challenge = _pkce_pair()
-    state = await oauth_state_store.new_state(
-        provider, {"verifier": verifier} if verifier else {}, session=session
-    )
+        payload["verifier"] = verifier
+    else:
+        challenge = None
+    if _provider_type(provider) == "tuvl":
+        payload["nonce"] = secrets.token_urlsafe(24)
+    if continue_ is not None:
+        if not settings.tuvl_oidc_issuer or not continue_.startswith("/oidc/authorize?"):
+            raise HTTPException(
+                status_code=400, detail="continue must be an authorization request."
+            )
+        payload["continue"] = continue_
+    state = await oauth_state_store.new_state(provider, payload, session=session)
     redirect_uri = f"{settings.tuvl_oauth_base_url}/auth/oauth/{provider}/callback"
 
     params = {
@@ -367,6 +419,8 @@ async def oauth_start(provider: str, session: IamSession) -> RedirectResponse:
     if challenge:
         params["code_challenge"] = challenge
         params["code_challenge_method"] = "S256"
+    if payload.get("nonce"):
+        params["nonce"] = payload["nonce"]
     qs = urlencode(params, quote_via=quote_plus)
     response = RedirectResponse(url=f"{urls['auth_url']}?{qs}", status_code=302)
     if settings.tuvl_oauth_state_cookie:
@@ -407,7 +461,7 @@ async def oauth_callback(
         logger.warning("auth.federation.state_cookie_mismatch", provider=provider)
         raise HTTPException(status_code=400, detail="This sign-in was not started in this browser.")
 
-    urls, client_id, client_secret = _provider_config(provider)
+    urls, client_id, client_secret = await _resolve(provider)
     redirect_uri = f"{settings.tuvl_oauth_base_url}/auth/oauth/{provider}/callback"
 
     form = {
@@ -432,7 +486,18 @@ async def oauth_callback(
     if not access_token:
         raise HTTPException(status_code=502, detail="Provider returned no access_token.")
 
-    tuvl_token = await _login_with_access_token(provider, urls, access_token, session)
+    if _provider_type(provider) == "tuvl":
+        user = await _tuvl_provider_user(provider, urls, token_data, payload, session)
+    else:
+        user = await _federated_user(provider, urls, access_token, session)
+    if payload.get("continue"):
+        from tuvl.core.oidc.router import start_federated_session
+
+        redirect = await start_federated_session(user, session, str(payload["continue"]))
+        redirect.delete_cookie(STATE_COOKIE, path=_STATE_COOKIE_PATH)
+        return redirect
+    tuvl_token = await iam_service.build_token_for_user(session, user)
+    logger.info("auth.federation.login", user_id=str(user.id), provider=provider)
 
     # If a UI redirect URL is configured, send the browser back with the token
     # as a query param; otherwise the callback returns JSON.
@@ -445,6 +510,58 @@ async def oauth_callback(
 
     response.delete_cookie(STATE_COOKIE, path=_STATE_COOKIE_PATH)
     return TokenResponse(access_token=tuvl_token)
+
+
+async def _tuvl_provider_user(
+    provider: str,
+    urls: dict[str, str],
+    token_data: dict[str, Any],
+    payload: dict[str, Any],
+    session: AsyncSession,
+) -> IAMUser:
+    """A sign-in through a tuvl provider: the ID token checked, the user created or linked, the roles
+    the provider manages synced, and its refresh token kept for later refreshes here."""
+    from tuvl.core.oidc import connector
+
+    try:
+        claims = await connector.verify_id_token(
+            provider, urls, str(token_data.get("id_token") or ""), nonce=payload.get("nonce")
+        )
+    except connector.ProviderError as exc:
+        logger.warning("auth.federation.id_token_refused", provider=provider, error=str(exc))
+        raise HTTPException(status_code=502, detail="The provider's ID token was refused.") from exc
+    user = await _federated_user(provider, urls, None, session, profile=claims)
+    if connector.spec_of(provider).get("sync_roles", True):
+        await connector.sync_roles(
+            session, user, provider, [str(r) for r in claims.get("roles") or []]
+        )
+    await connector.remember(
+        session, user, provider, token_data.get("refresh_token"), subject=str(claims["sub"])
+    )
+    return user
+
+
+@router.get(
+    "/oauth/{provider}/logout",
+    summary="Sign out at a tuvl provider too (continues to its end-session endpoint)",
+    response_class=RedirectResponse,
+)
+async def oauth_logout(
+    provider: str,
+    post_logout_redirect_uri: Annotated[str | None, Query(max_length=2048)] = None,
+) -> RedirectResponse:
+    """Send the browser to the provider's end-session endpoint, which ends the single sign-on session and
+    returns to *post_logout_redirect_uri* when the provider has it registered for this client. Call
+    ``POST /auth/logout`` first to end the session here."""
+    if _provider_type(provider) != "tuvl":
+        raise HTTPException(status_code=404, detail=f"'{provider}' is not a tuvl provider.")
+    urls, client_id, _ = await _resolve(provider)
+    if not urls.get("end_session_url"):
+        raise HTTPException(status_code=501, detail="The provider has no end-session endpoint.")
+    params = {"client_id": client_id}
+    if post_logout_redirect_uri:
+        params["post_logout_redirect_uri"] = post_logout_redirect_uri
+    return RedirectResponse(f"{urls['end_session_url']}?{urlencode(params)}", status_code=302)
 
 
 _DEVICE_URLS: dict[str, str] = {"github": "https://github.com/login/device/code"}

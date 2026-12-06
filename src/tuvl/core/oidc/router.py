@@ -1,0 +1,506 @@
+"""The OpenID provider endpoints (OpenID Connect Core, authorization code flow with PKCE).
+
+Mounted when ``TUVL_OIDC_ISSUER`` is set. Clients are the project's ``kind: OIDCClient`` documents.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import datetime
+import hmac
+import re
+import secrets
+from typing import Any
+from urllib.parse import unquote, urlencode
+
+import jwt
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse, RedirectResponse, Response
+from pydantic import BaseModel, Field
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from tuvl.core.auth import iam_service
+from tuvl.core.auth.iam_service import AuthenticationError, ThrottledError
+from tuvl.core.auth.router import IamSession
+from tuvl.core.logger import logger
+from tuvl.core.oidc import pages, service
+from tuvl.core.oidc.clients import CLIENT_REGISTRY, OIDCClient
+from tuvl.core.oidc.service import OAuthError
+
+router = APIRouter(tags=["oidc"])
+
+SSO_COOKIE = "tuvl_sso"
+CSRF_COOKIE = "tuvl_oidc_csrf"
+#: what the sign-in form carries back unchanged, to repeat the authorization request after it
+REQUEST_FIELDS = (
+    "client_id",
+    "redirect_uri",
+    "response_type",
+    "scope",
+    "state",
+    "nonce",
+    "code_challenge",
+    "code_challenge_method",
+)
+_ROLE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:\-]{0,127}$")
+_NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
+
+
+def _secure() -> bool:
+    return service.issuer().startswith("https://")
+
+
+def _set_sso_cookie(response: Response, cookie: str) -> None:
+    from tuvl.core.config import settings
+
+    response.set_cookie(
+        SSO_COOKIE,
+        cookie,
+        max_age=settings.tuvl_oidc_session_hours * 3600,
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=_secure(),
+    )
+
+
+# ── Discovery ─────────────────────────────────────────────────────────────────
+
+
+@router.get("/.well-known/openid-configuration", summary="OpenID provider metadata")
+async def discovery() -> JSONResponse:
+    base = service.issuer()
+    return JSONResponse(
+        {
+            "issuer": base,
+            "authorization_endpoint": f"{base}/oidc/authorize",
+            "token_endpoint": f"{base}/oidc/token",
+            "userinfo_endpoint": f"{base}/oidc/userinfo",
+            "end_session_endpoint": f"{base}/oidc/logout",
+            "jwks_uri": f"{base}/auth/jwks.json",
+            "response_types_supported": ["code"],
+            "response_modes_supported": ["query"],
+            "grant_types_supported": ["authorization_code", "refresh_token"],
+            "subject_types_supported": ["public"],
+            "id_token_signing_alg_values_supported": ["RS256", "EdDSA"],
+            "scopes_supported": list(service.SUPPORTED_SCOPES),
+            "claims_supported": [
+                "sub",
+                "iss",
+                "aud",
+                "exp",
+                "iat",
+                "auth_time",
+                "nonce",
+                "sid",
+                "azp",
+                "name",
+                "given_name",
+                "family_name",
+                "email",
+                "email_verified",
+                "roles",
+            ],
+            "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"],
+            "code_challenge_methods_supported": ["S256"],
+            "authorization_response_iss_parameter_supported": True,
+            "prompt_values_supported": ["none", "login"],
+        },
+        headers={"Cache-Control": "public, max-age=300"},
+    )
+
+
+# ── Authorization ─────────────────────────────────────────────────────────────
+
+
+def _client_and_redirect(params: dict[str, str]) -> tuple[OIDCClient, str] | Response:
+    """The client and its registered redirect URI, or the error page: these two are never redirected to
+    before they are known to be the client's own."""
+    client = CLIENT_REGISTRY.get(params.get("client_id", ""))
+    if client is None:
+        return pages.message_page(
+            "Sign-in request refused", "This application is not registered.", status=400
+        )
+    redirect_uri = params.get("redirect_uri", "")
+    if redirect_uri not in client.redirect_uris:
+        return pages.message_page(
+            "Sign-in request refused",
+            "This application asked to return to an address it has not registered.",
+            status=400,
+        )
+    return client, redirect_uri
+
+
+def _redirect(redirect_uri: str, values: dict[str, str | None]) -> RedirectResponse:
+    values = {**values, "iss": service.issuer()}
+    query = urlencode({k: v for k, v in values.items() if v is not None})
+    joiner = "&" if "?" in redirect_uri else "?"
+    return RedirectResponse(f"{redirect_uri}{joiner}{query}", status_code=303, headers=_NO_STORE)
+
+
+def _error_redirect(redirect_uri: str, state: str | None, error: OAuthError) -> RedirectResponse:
+    return _redirect(
+        redirect_uri, {"error": error.error, "error_description": error.description, "state": state}
+    )
+
+
+def _check_request(params: dict[str, str]) -> str:
+    """The granted scope; :class:`OAuthError` for anything the client got wrong."""
+    if params.get("response_type") != "code":
+        raise OAuthError("unsupported_response_type", "only response_type=code is supported")
+    scope = service.granted_scopes(params.get("scope", ""))
+    if params.get("code_challenge_method") != "S256" or not params.get("code_challenge"):
+        raise OAuthError("invalid_request", "PKCE is required: code_challenge with method S256")
+    if not 43 <= len(params["code_challenge"]) <= 128:
+        raise OAuthError("invalid_request", "code_challenge is malformed")
+    for key in ("state", "nonce"):
+        if len(params.get(key) or "") > 512:
+            raise OAuthError("invalid_request", f"{key} is too long")
+    return scope
+
+
+def _provider_links(params: dict[str, str]) -> list[tuple[str, str]]:
+    """Sign-in buttons for this provider's own federation (Google, Microsoft ...)."""
+    from tuvl.core.auth.federation_loader import FEDERATION_REGISTRY
+
+    resume = "/oidc/authorize?" + urlencode(
+        {k: v for k, v in params.items() if k in REQUEST_FIELDS}
+    )
+    links = []
+    for name, entry in sorted(FEDERATION_REGISTRY.items()):
+        if entry.get("spec", {}).get("provider") == "tuvl":
+            continue
+        label = entry.get("metadata", {}).get("description") or name.capitalize()
+        links.append((label, f"/auth/oauth/{name}/start?" + urlencode({"continue": resume})))
+    return links
+
+
+def _login_form(
+    params: dict[str, str],
+    client: OIDCClient,
+    *,
+    email: str = "",
+    error: str | None = None,
+    status: int = 200,
+) -> Response:
+    csrf = secrets.token_urlsafe(24)
+    response = pages.login_page(
+        request_fields={k: params[k] for k in REQUEST_FIELDS if params.get(k)},
+        csrf=csrf,
+        client_name=client.description or client.client_id,
+        email=email,
+        error=error,
+        providers=_provider_links(params),
+        status=status,
+    )
+    response.set_cookie(
+        CSRF_COOKIE,
+        csrf,
+        max_age=1800,
+        path="/oidc",
+        httponly=True,
+        samesite="strict",
+        secure=_secure(),
+    )
+    return response
+
+
+async def _finish(
+    db: AsyncSession, client: OIDCClient, session: Any, params: dict[str, str], scope: str
+) -> RedirectResponse:
+    code = await service.issue_code(
+        db,
+        client=client,
+        session=session,
+        redirect_uri=params["redirect_uri"],
+        scope=scope,
+        nonce=params.get("nonce") or None,
+        code_challenge=params["code_challenge"],
+    )
+    logger.info(
+        "oidc.authorize.code_issued", client_id=client.client_id, user_id=str(session.user_id)
+    )
+    return _redirect(params["redirect_uri"], {"code": code, "state": params.get("state")})
+
+
+@router.get("/oidc/authorize", summary="Start an OpenID sign-in (authorization code flow)")
+async def authorize(request: Request, db: IamSession) -> Response:
+    params = dict(request.query_params.items())
+    checked = _client_and_redirect(params)
+    if isinstance(checked, Response):
+        return checked
+    client, redirect_uri = checked
+    state = params.get("state")
+    try:
+        scope = _check_request(params)
+    except OAuthError as exc:
+        return _error_redirect(redirect_uri, state, exc)
+    prompt = set((params.get("prompt") or "").split())
+    live = (
+        None
+        if "login" in prompt
+        else await service.find_session(db, request.cookies.get(SSO_COOKIE))
+    )
+    if live is not None and params.get("max_age", "").isdigit():
+        age = service.now() - live[0].auth_time
+        if age > datetime.timedelta(seconds=int(params["max_age"])):
+            live = None
+    if live is not None:
+        return await _finish(db, client, live[0], params, scope)
+    if "none" in prompt:
+        return _error_redirect(
+            redirect_uri, state, OAuthError("login_required", "the user is not signed in")
+        )
+    return _login_form(params, client)
+
+
+@router.post("/oidc/login", include_in_schema=False)
+async def login(request: Request, db: IamSession) -> Response:
+    form = await request.form()
+    params = {k: str(form.get(k, "")) for k in REQUEST_FIELDS if form.get(k)}
+    checked = _client_and_redirect(params)
+    if isinstance(checked, Response):
+        return checked
+    client, redirect_uri = checked
+    try:
+        scope = _check_request(params)
+    except OAuthError as exc:
+        return _error_redirect(redirect_uri, params.get("state"), exc)
+    csrf = str(form.get("csrf", ""))
+    if not csrf or not hmac.compare_digest(csrf, request.cookies.get(CSRF_COOKIE, "")):
+        return _login_form(params, client, error="The sign-in form expired. Try again.", status=400)
+    email = str(form.get("email", "")).strip()
+    try:
+        user = await iam_service._verified_user(
+            db,
+            login_str=email,
+            password=str(form.get("password", "")),
+            client_ip=request.client.host if request.client else None,
+        )
+    except ThrottledError as exc:
+        return _login_form(
+            params,
+            client,
+            email=email,
+            error=f"Too many attempts. Try again in {exc.retry_after} seconds.",
+            status=429,
+        )
+    except AuthenticationError:
+        return _login_form(
+            params, client, email=email, error="Incorrect email or password.", status=401
+        )
+    cookie, session = await service.start_session(db, user)
+    response = await _finish(db, client, session, params, scope)
+    _set_sso_cookie(response, cookie)
+    response.delete_cookie(CSRF_COOKIE, path="/oidc")
+    logger.info("oidc.login.password", user_id=str(user.id), client_id=client.client_id)
+    return response
+
+
+async def start_federated_session(user: Any, db: AsyncSession, resume: str) -> RedirectResponse:
+    """After a sign-in through one of this provider's own federation providers: the single sign-on
+    session, then back to the authorization request it interrupted."""
+    if not resume.startswith("/oidc/authorize?"):
+        raise ValueError("not an authorization request")
+    cookie, _ = await service.start_session(db, user)
+    response = RedirectResponse(resume, status_code=303, headers=_NO_STORE)
+    _set_sso_cookie(response, cookie)
+    return response
+
+
+# ── Token ─────────────────────────────────────────────────────────────────────
+
+
+def _oauth_error(exc: OAuthError) -> JSONResponse:
+    headers = dict(_NO_STORE)
+    if exc.error == "invalid_client":
+        headers["WWW-Authenticate"] = 'Basic realm="oidc"'
+    return JSONResponse(
+        {"error": exc.error, "error_description": exc.description},
+        status_code=exc.status,
+        headers=headers,
+    )
+
+
+def _authenticate_client(request: Request, form: dict[str, str]) -> OIDCClient:
+    client_id = secret = None
+    header = request.headers.get("authorization", "")
+    if header.lower().startswith("basic "):
+        try:
+            raw = base64.b64decode(header[6:].strip(), validate=True).decode()
+            left, _, right = raw.partition(":")
+            client_id, secret = unquote(left), unquote(right)
+        except (binascii.Error, UnicodeDecodeError) as exc:
+            raise OAuthError("invalid_client", "client authentication failed", 401) from exc
+    elif form.get("client_secret"):
+        client_id, secret = form.get("client_id"), form.get("client_secret")
+    client = CLIENT_REGISTRY.get(client_id or "")
+    if client is None or not secret or not client.secret_matches(secret):
+        logger.warning("oidc.client.auth_failed", client_id=(client_id or "")[:64])
+        raise OAuthError("invalid_client", "client authentication failed", 401)
+    if form.get("client_id") and form["client_id"] != client.client_id:
+        raise OAuthError("invalid_client", "client_id does not match the authenticated client", 401)
+    return client
+
+
+@router.post("/oidc/token", summary="Exchange a code or refresh token for tokens")
+async def token(request: Request, db: IamSession) -> JSONResponse:
+    form = {k: str(v) for k, v in (await request.form()).items()}
+    try:
+        client = _authenticate_client(request, form)
+        grant_type = form.get("grant_type")
+        if grant_type == "authorization_code":
+            code = await service.redeem_code(
+                db,
+                client=client,
+                code=form.get("code", ""),
+                redirect_uri=form.get("redirect_uri", ""),
+                verifier=form.get("code_verifier", ""),
+            )
+            live = await service._session_by_id(db, code.session_id, touch=False)
+            if live is None or live[1].id != code.user_id:
+                raise OAuthError("invalid_grant", "the sign-in session has ended")
+            grant = service.Grant(
+                client=client,
+                user=live[1],
+                session_id=code.session_id,
+                scope=code.scope,
+                auth_time=code.auth_time,
+                nonce=code.nonce,
+            )
+        elif grant_type == "refresh_token":
+            if not client.refresh_tokens:
+                raise OAuthError("unauthorized_client", "this client does not use refresh tokens")
+            grant = await service.refresh_grant(
+                db, client=client, refresh_token=form.get("refresh_token", "")
+            )
+        else:
+            raise OAuthError("unsupported_grant_type", "use authorization_code or refresh_token")
+        body = await service.issue_tokens(db, grant)
+    except OAuthError as exc:
+        return _oauth_error(exc)
+    logger.info("oidc.token.issued", client_id=client.client_id, grant_type=grant_type)
+    return JSONResponse(body, headers=_NO_STORE)
+
+
+# ── UserInfo ──────────────────────────────────────────────────────────────────
+
+
+async def _userinfo(request: Request, db: AsyncSession) -> JSONResponse:
+    header = request.headers.get("authorization", "")
+    token_value = header[7:].strip() if header.lower().startswith("bearer ") else ""
+    found = await service.access_grant(db, token_value) if token_value else None
+    if found is None:
+        return JSONResponse(
+            {"error": "invalid_token"},
+            status_code=401,
+            headers={"WWW-Authenticate": 'Bearer error="invalid_token"', **_NO_STORE},
+        )
+    row, user = found
+    return JSONResponse(
+        await service.user_claims(db, user, row.client_id, row.scope), headers=_NO_STORE
+    )
+
+
+@router.get("/oidc/userinfo", summary="Claims about the signed-in user")
+async def userinfo_get(request: Request, db: IamSession) -> JSONResponse:
+    return await _userinfo(request, db)
+
+
+@router.post("/oidc/userinfo", include_in_schema=False)
+async def userinfo_post(request: Request, db: IamSession) -> JSONResponse:
+    return await _userinfo(request, db)
+
+
+# ── Logout ────────────────────────────────────────────────────────────────────
+
+
+def _hinted_client(id_token_hint: str | None) -> str | None:
+    """The audience of an ID token this provider issued (expired is fine)."""
+    if not id_token_hint:
+        return None
+    try:
+        header = jwt.get_unverified_header(id_token_hint)
+        if header.get("alg") == "EdDSA":
+            from tuvl.core.auth.keys import get_key_manager
+
+            key: Any = get_key_manager().verification_key(header.get("kid"))
+        else:
+            from tuvl.core.oidc.keys import get_rsa_key
+
+            key = get_rsa_key().private_key.public_key()
+        claims = jwt.decode(
+            id_token_hint,
+            key,
+            algorithms=["EdDSA", "RS256"],
+            issuer=service.issuer(),
+            options={"verify_exp": False, "verify_aud": False},
+        )
+    except jwt.PyJWTError:
+        return None
+    aud = claims.get("aud")
+    return aud if isinstance(aud, str) else None
+
+
+@router.get("/oidc/logout", summary="End the single sign-on session (RP-initiated logout)")
+async def logout(
+    request: Request,
+    db: IamSession,
+    client_id: str | None = None,
+    post_logout_redirect_uri: str | None = None,
+    state: str | None = None,
+    id_token_hint: str | None = None,
+) -> Response:
+    cookie = request.cookies.get(SSO_COOKIE)
+    if cookie:
+        await service.end_session(db, service.digest(cookie))
+    client = CLIENT_REGISTRY.get(client_id or _hinted_client(id_token_hint) or "")
+    if client is not None and post_logout_redirect_uri in client.post_logout_redirect_uris:
+        target = post_logout_redirect_uri
+        if state:
+            target += ("&" if "?" in target else "?") + urlencode({"state": state})
+        response: Response = RedirectResponse(target, status_code=303, headers=_NO_STORE)
+    else:
+        response = pages.message_page(
+            "Signed out", "You are signed out. You can close this window."
+        )
+    response.delete_cookie(SSO_COOKIE, path="/")
+    return response
+
+
+# ── A client publishes its roles ──────────────────────────────────────────────
+
+
+class PublishedRole(BaseModel):
+    name: str = Field(max_length=128)
+    description: str | None = Field(default=None, max_length=500)
+    scopes: list[str] = Field(default_factory=list, max_length=200)
+
+
+class PublishRolesRequest(BaseModel):
+    roles: list[PublishedRole] = Field(max_length=500)
+
+
+@router.post("/oidc/roles", summary="A client application publishes its role catalogue")
+async def publish_roles(request: Request, db: IamSession) -> JSONResponse:
+    try:
+        client = _authenticate_client(request, {})
+    except OAuthError as exc:
+        return _oauth_error(exc)
+    try:
+        body = PublishRolesRequest.model_validate(await request.json())
+    except ValueError as exc:
+        return JSONResponse(
+            {"error": "invalid_request", "error_description": str(exc)[:500]}, status_code=400
+        )
+    bad = [r.name for r in body.roles if not _ROLE_NAME.fullmatch(r.name)]
+    if bad:
+        return JSONResponse(
+            {"error": "invalid_request", "error_description": f"invalid role names: {bad[:10]}"},
+            status_code=400,
+        )
+    result = await service.publish_catalogue(
+        db, client.client_id, [r.model_dump() for r in body.roles]
+    )
+    return JSONResponse({"client_id": client.client_id, **result})

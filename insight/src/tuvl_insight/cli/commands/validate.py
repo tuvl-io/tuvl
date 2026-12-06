@@ -50,6 +50,7 @@ _LLM_KIND = "AgentModel"
 _EMBEDDING_KINDS = ("EmbeddingRegistry", "EmbeddingConfig")
 _COLLECTION_KINDS = ("CollectionRegistry", "CollectionConfig")
 _FEDERATION_KIND = "FederationProvider"
+_OIDC_CLIENT_KIND = "OIDCClient"
 _ROLE_SEED_KIND = "RoleSeed"
 _ENV_CONFIG_KIND = "EnvConfig"
 _STORAGE_KIND = "Storage"
@@ -667,8 +668,46 @@ def _validate_federation(files: list[Path], project_dir: Path, result: ValidateR
         spec = data.get("spec") or {}
         if not spec.get("provider"):
             result.warn(label, f"[{name}] spec.provider not set")
+        from tuvl.core.auth.federation_loader import provider_problems
+
+        for problem in provider_problems(data):
+            result.error(label, f"[{name}] {problem}")
 
     return known
+
+
+def _validate_oidc_clients(files: list[Path], project_dir: Path, result: ValidateResult) -> None:
+    """``OIDCClient`` documents (applications signing in through this OpenID provider)."""
+    from tuvl.core.oidc.clients import client_problems
+
+    seen: dict[str, str] = {}
+    for yf in sorted(files):
+        label = _label(project_dir, yf)
+        data, err = _load_yaml(yf)
+        if err:
+            result.error(label, err)
+            continue
+        if not isinstance(data, dict):
+            result.error(label, "File does not parse to a YAML mapping")
+            continue
+        checked = dict(data)
+        spec = checked.get("spec")
+        if isinstance(spec, dict) and "${" in str(spec.get("client_secret", "")):
+            # the value arrives from the environment; only its length can be judged then
+            checked["spec"] = {**spec, "client_secret": "x" * 16}
+        for problem in client_problems(checked):
+            result.error(label, problem)
+        name = (data.get("metadata") or {}).get("name")
+        if isinstance(name, str):
+            if name in seen:
+                result.error(label, f"client '{name}' is also defined in {seen[name]}")
+            seen[name] = label
+        if (
+            isinstance(spec, dict)
+            and spec.get("client_secret")
+            and "${" not in str(spec["client_secret"])
+        ):
+            result.error(label, "spec.client_secret holds a value; use a ${VAR} reference")
 
 
 def _validate_role_seeds(files: list[Path], project_dir: Path, result: ValidateResult) -> None:
@@ -1316,6 +1355,8 @@ def run_validation(
 
             _step("[dim]• Checking federation providers…[/dim]")
             _validate_federation(by_kind.get(_FEDERATION_KIND, []), project_dir, result)
+
+            _validate_oidc_clients(by_kind.get(_OIDC_CLIENT_KIND, []), project_dir, result)
 
             _step("[dim]• Checking role seeds…[/dim]")
             _validate_role_seeds(by_kind.get(_ROLE_SEED_KIND, []), project_dir, result)

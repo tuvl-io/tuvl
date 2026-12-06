@@ -752,6 +752,7 @@ async def init_db() -> None:
             IAMUser,
             IAMUserRole,
         )
+        from tuvl.core.oidc.models import CLIENT_TABLES, PROVIDER_TABLES
 
         iam_tables = [
             table_of(IAMUser),
@@ -763,6 +764,7 @@ async def init_db() -> None:
             table_of(IAMRevokedToken),
             table_of(IAMLoginAttempt),
             table_of(IAMOAuthState),
+            *(table_of(t) for t in (*PROVIDER_TABLES, *CLIENT_TABLES)),
         ]
         await ensure_schema(_engines_rw[_PRIMARY_DS], iam_tables, extra=ensure_iam_columns)
         await ensure_iam_indexes(_engines_rw[_PRIMARY_DS])
