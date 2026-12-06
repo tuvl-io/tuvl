@@ -501,8 +501,9 @@ def test_key_files_default_outside_the_project_and_replace_links(
 @pytest.mark.parametrize(
     "line",
     [
-        "# sk_live_0123456789abcdefABCDEF\n",
-        "# AIzaSyA0123456789abcdefghijklmnopqrstuv\n",
+        # built at runtime so secret scanners do not report the fake values
+        "# " + "sk_" + "live_0123456789abcdefABCDEF\n",
+        "# " + "AI" + "zaSyA0123456789abcdefghijklmnopqrstuv\n",
     ],
 )
 def test_more_credential_formats_stop_the_bundle(project: Path, line: str) -> None:
