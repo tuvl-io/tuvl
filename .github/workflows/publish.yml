@@ -66,7 +66,7 @@ jobs:
           fi
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.13.10"
 
@@ -158,7 +158,7 @@ jobs:
           find . -name '*.bak' -not -path './ui/node_modules/*' -delete
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.13.10"
 
@@ -229,7 +229,7 @@ jobs:
           find . -name '*.bak' -not -path './ui/node_modules/*' -delete
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.13.10"
 
@@ -247,7 +247,7 @@ jobs:
 
       - name: Set up Node.js
         if: runner.environment != 'self-hosted'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: "26"
           cache: "pnpm"
@@ -292,7 +292,7 @@ jobs:
           path: dist/
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
       - name: Sign the files (PEP 740 attestations)
         # uv publish uploads attestations that sit next to the files but does not create them;
         # without them PyPI shows "Loss of provenance" on a project whose earlier releases had them
@@ -344,7 +344,7 @@ jobs:
           path: dist/
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
       - name: Sign the files (PEP 740 attestations)
         # uv publish uploads attestations that sit next to the files but does not create them;
         # without them PyPI shows "Loss of provenance" on a project whose earlier releases had them
