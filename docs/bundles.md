@@ -111,7 +111,7 @@ It names no project files.
     "key_id": "<first 16 hex chars of sha256(raw public key)>",
     "public_key": "<base64, 32 bytes>"
   },
-  "tuvl_version": "2.1.1"
+  "tuvl_version": "2.2.0"
 }
 ```
 
@@ -160,7 +160,7 @@ says the payload was not checked.
 {
   "manifest_version": "1",
   "project": {"name": "refund_flow", "version": "0.1.0", "python_requires": ">=3.13",
-              "tuvl_version": "2.1.1", "extras": ["mcp"]},
+              "tuvl_version": "2.2.0", "extras": ["mcp"]},
   "locks": {"tuvl_lock_sha256": "…", "uv_lock_sha256": "…", "pyproject_sha256": "…"},
   "runtime_summary": {
     "has_code_agents": true,

@@ -10,11 +10,17 @@ release below is the current one.
 
 ---
 
-## [Unreleased]
+## [2.2.0] — 2026-12-06
 
 **A project can ship as one signed, encrypted file, and a host can run it without the project directory or Insight:**
 `tuvl ship --format bundle`, `tuvl verify bundle` and `tuvl serve app --bundle`. Image and archive shipping and
-directory-mode `tuvl dev` / `tuvl serve app` work as before.
+directory-mode `tuvl dev` / `tuvl serve app` work as before. `tuvl` and `tuvl-insight` are released together.
+
+```bash
+uv tool install "tuvl[standard]==2.2.0"           # the CLI and Insight
+pip install "tuvl[standard]==2.2.0"               # or into an environment
+pip install "tuvl==2.2.0"                         # the production engine only
+```
 
 **Read before upgrading from 2.1.1** (nothing in your YAML has to change):
 
@@ -23,6 +29,16 @@ directory-mode `tuvl dev` / `tuvl serve app` work as before.
   under a `DataSource`'s `pooling`.
 - A log query on the `host`, `port` or `database` fields of `postgres.engine.building` has to use `where`.
 - In a project, run `tuvl update skills` to get the updated skills.
+
+### Security
+
+- **Patched development tools in the Insight UI build.** The lockfile resolved `cross-spawn` 7.0.6 and `minimatch`
+  11.0.9 under ESLint (one critical, two high and one low advisory: GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh,
+  GHSA-w3gc-668g-rf8f, GHSA-3924-r96c-gp9w; command injection on Windows and a cache bypass). They are build tools
+  and never part of the published packages; they now resolve to 7.1.2 and 11.0.10. CI's dependency audit now covers
+  development dependencies, which is where these were.
+- A bundle whose payload holds a name as both a file and a directory (`agents` and `agents/x.py`) is refused during
+  verification (`path_conflict`), instead of failing midway through extraction.
 
 ### Added
 
@@ -63,8 +79,8 @@ directory-mode `tuvl dev` / `tuvl serve app` work as before.
 ### Changed
 
 - `tuvl-install` points to uv's installation instructions instead of piping a downloaded script into a shell.
-- The Insight UI is built with Node.js 26, pnpm 12 and TypeScript 6, and its dependencies have minor updates. The unused
-  `minimatch` override is gone.
+- The Insight UI is built with Node.js 26, pnpm 12 and TypeScript 6, and its dependencies have minor updates (Vite
+  8.4, ESLint 10.16, CodeMirror). The unused `minimatch` override is gone.
 - The `postgres.engine.building` log line has one `where` field (`host:port/database`) instead of `host`, `port`
   and `database`.
 

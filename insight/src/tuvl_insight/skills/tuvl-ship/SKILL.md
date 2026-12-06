@@ -36,8 +36,8 @@ and every model provider need no extra.
   of them plus Insight for development.
 
 ## Plugin bundles
-`tuvl ship --format bundle --sign-key <file> --encrypt-to <host.pub>` runs the same gate and writes
-`dist/<name>-<version>.tuvlpkg`: the runtime contracts, `code` agents and locks, signed and encrypted.
+From tuvl 2.2.0 (check with `tuvl --version`). `tuvl ship --format bundle --sign-key <file> --encrypt-to <host.pub>`
+runs the same gate and writes `dist/<name>-<version>.tuvlpkg`: the runtime contracts, `code` agents and locks, signed and encrypted.
 - It needs a signing key, and either a recipient (`--encrypt-to`) or `--no-encrypt`. Use `--no-encrypt` only when the
   person asks for an unencrypted bundle.
 - Keys come from `tuvl generate key --type bundle-sign` (and `bundle-encrypt`) with `--write`; keep private keys outside
