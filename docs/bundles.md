@@ -147,7 +147,8 @@ A reader rejects the bundle at the first failure, in this order:
 3. `payload_name`, `payload_sha256` and `payload_size_bytes` match entry 3.
 4. Decrypt (recompute the AAD from the envelope and the trusted signer key).
 5. Gunzip with a cap of 50 MiB; the inner tar holds at most 2000 regular files with safe relative
-   names (no `..`, `.`, empty segments, leading `/`, backslashes, or case-insensitive duplicates).
+   names (no `..`, `.`, empty segments, leading `/`, backslashes, case-insensitive duplicates,
+   or a name that is both a file and a directory).
 6. `bundle-manifest.json` lists exactly the other files, and each sha256 matches.
 
 `tuvl verify bundle` does all of this in memory. Without a decryption key it stops after step 3 and

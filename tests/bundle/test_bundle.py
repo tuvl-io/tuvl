@@ -348,6 +348,8 @@ def _member(name: str, kind: bytes = tarfile.REGTYPE, link: str = "") -> tarfile
         (_tar(_member("fifo", tarfile.FIFOTYPE)), "unsafe_entry"),
         (_tar(_member("dev", tarfile.CHRTYPE)), "unsafe_entry"),
         (_tar(_member("a.py"), _member("A.py")), "duplicate_entry"),
+        (_tar(_member("agents"), _member("agents/x.py")), "path_conflict"),
+        (_tar(_member("Agents/x.py"), _member("agents")), "path_conflict"),
     ],
 )
 def test_malicious_payloads_are_refused_before_anything_is_written(
