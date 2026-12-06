@@ -33,6 +33,7 @@ ENGINE_SURFACE: dict[str, str] = {
     # ── loading a project: the tooling checks what the engine would load ──
     "tuvl.core.config": "settings and the project directory",
     "tuvl.core.config_loader": "load and walk the project's YAML exactly as the engine does (lint, tests, specs)",
+    "tuvl.core.oidc.clients": "the `kind: OIDCClient` checks the engine applies at load, for client lint",
     "tuvl.core.system_config": ".tuvl/system.yaml: the API surface settings the dev API edits",
     "tuvl.core.project_info": "the project record (id, name, registry) shown and edited by Insight",
     "tuvl.core.logger": "structured logging",
@@ -48,6 +49,7 @@ ENGINE_SURFACE: dict[str, str] = {
     "tuvl.core.models.schemas": "generated request/response schemas (code generation, UI specs)",
     # ── the engine's own vocabulary, so lint rejects exactly what the engine would ──
     "tuvl.core.auth.schemas": "the scope-name pattern, for scope lint",
+    "tuvl.core.auth.federation_loader": "the `kind: FederationProvider` checks the engine applies at load, for federation lint",
     "tuvl.core.auth.seed": "the `kind: RoleSeed` parser, for role-seed lint",
     "tuvl.core.envconfig": "`kind: EnvConfig`: its parser, the engine variable catalog and the manifest that lint, ship and the env dev API check against",
     "tuvl.core.bootstrap": "the valid deployment modes, for system.yaml lint",
