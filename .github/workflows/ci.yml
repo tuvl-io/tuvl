@@ -217,7 +217,8 @@ jobs:
   audit:
     name: Dependency audit (informational)
     runs-on: ${{ github.event.repository.private && fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') || 'ubuntu-latest' }}
-    # Reports known vulnerabilities in what uv.lock and ui/pnpm-lock.yaml pin. Not a required check yet: a new
+    # Reports known vulnerabilities in what uv.lock and ui/pnpm-lock.yaml pin, development tools included: they run
+    # on contributors' machines and in CI. Not a required check yet: a new
     # advisory against an unchanged lockfile must not block unrelated pull requests.
     continue-on-error: true
 
@@ -231,7 +232,7 @@ jobs:
 
       - name: Audit the Python dependencies in uv.lock
         run: |
-          uv export --frozen --no-dev --no-hashes --no-emit-workspace --all-extras --format requirements-txt \
+          uv export --frozen --all-groups --no-hashes --no-emit-workspace --all-extras --format requirements-txt \
             --output-file "$RUNNER_TEMP/requirements.txt"
           uvx pip-audit --requirement "$RUNNER_TEMP/requirements.txt" --no-deps --disable-pip --progress-spinner off
 
@@ -240,9 +241,9 @@ jobs:
         with:
           version: "12"
 
-      - name: Audit the UI's production dependencies
+      - name: Audit the UI's dependencies
         working-directory: ui
-        run: pnpm audit --prod
+        run: pnpm audit
 
   insight-smoke:
     name: Insight smoke (Playwright)
