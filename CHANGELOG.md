@@ -38,6 +38,10 @@ pip install "tuvl==2.2.0"                         # the production engine only
 - Users gain an `email_verified` column, added at startup: `true` for accounts without a federated identity or
   with a password, `false` for accounts a federated sign-in created (set at their next sign-in when the provider
   verifies addresses). Nothing in an application that is not a central IAM reads it.
+- **A local store's `root` has to be under `./data/`, in a hidden directory or outside the project.** The default
+  (`./data/storage`) is fine. A store with `root: ./blobs` or `root: ./uploads` stops the start with a message
+  that says so: move the directory under `./data/` and change `root`. Documents (`*.yaml`) under `data/` are no
+  longer loaded; keep them in the project's own directories.
 - **A `roles:manage` holder manages only the roles they hold themselves.** If your role screen is used by people
   without `iam:admin`, put them in each role they look after (`tuvl iam roles add-user <role> <email>`, or an
   administrator through the same screen); otherwise their changes answer `403`. Enabling a disabled role now takes an
@@ -45,6 +49,12 @@ pip install "tuvl==2.2.0"                         # the production engine only
 
 ### Security
 
+- **A file a caller uploads is no longer read as a project document.** The engine loads every `*.yaml` under the
+  project, a local store's default root (`./data/storage`) is inside the project, and an upload keeps its file
+  name. A caller of any upload trigger could send YAML as `invoice.yaml`, and at the next start the engine
+  registered what it held: a workflow with a public trigger, an MCP server that is a command, a federation
+  provider. The engine no longer reads documents from the project's `data/` directory, and refuses a local store
+  whose `root` is anywhere else it reads from. Stores on S3, GCS or Azure were not affected.
 - **With Redis as the session store, a logged-out token stays logged out however it is written.** Redis kept a
   revocation (`POST /auth/logout`, the old token of `POST /auth/refresh`) under the hash of the token's text, and
   the same token with `==` added after its signature is read as the same token but hashes differently: a logged-out

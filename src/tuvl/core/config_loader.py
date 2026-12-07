@@ -97,12 +97,34 @@ PROCESS_ORDER: list[str] = [
 ]
 
 
+#: The project's data directory: local stores live under it (``./data/storage`` unless a store's ``root``
+#: says otherwise). Callers write there and an upload keeps its file name, so nothing under it is a
+#: project document, whatever it is called.
+DATA_DIR = "data"
+
+
+def is_scanned(root: pathlib.Path, path: pathlib.Path) -> bool:
+    """Whether :func:`walk_yaml_files` reads documents from the directory *path*."""
+    try:
+        parts = path.resolve().relative_to(root.resolve()).parts
+    except ValueError:
+        return False
+    if parts[:1] == (DATA_DIR,):
+        return False
+    return not any(part in _SCAN_EXCLUDE or part.startswith(".") for part in parts)
+
+
 def walk_yaml_files(root: pathlib.Path) -> Iterator[pathlib.Path]:
     """Yield every ``*.yaml`` path under *root*, skipping excluded dirs."""
+    data_dir = pathlib.Path(root, DATA_DIR)
     for dirpath, dirnames, filenames in os.walk(root):
         # Prune excluded dirs in-place so os.walk does not descend into them
         dirnames[:] = sorted(
-            d for d in dirnames if d not in _SCAN_EXCLUDE and not d.startswith(".")
+            d
+            for d in dirnames
+            if d not in _SCAN_EXCLUDE
+            and not d.startswith(".")
+            and pathlib.Path(dirpath, d) != data_dir
         )
         for fname in sorted(filenames):
             if fname.endswith(".yaml") or fname.endswith(".yml"):

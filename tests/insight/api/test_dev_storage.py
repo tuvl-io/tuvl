@@ -18,7 +18,7 @@ async def client(tmp_path: Path) -> AsyncIterator[httpx.AsyncClient]:
     (tmp_path / "storage").mkdir()
     (tmp_path / "storage" / "files.yaml").write_text(
         "kind: Storage\nversion: v1\nmetadata: { name: files }\n"
-        "spec: { provider: local, root: ./blobs, prefix: up/ }\n"
+        "spec: { provider: local, root: ./data/blobs, prefix: up/ }\n"
     )
     (tmp_path / "storage" / "cloud.yaml").write_text(
         "kind: Storage\nversion: v1\nmetadata: { name: cloud }\n"
@@ -47,8 +47,8 @@ async def test_check_and_browse_roundtrip(client: httpx.AsyncClient, tmp_path: P
     checked = (await client.post("/dev/storage/files/check")).json()
     assert checked["ok"] is True
     assert [s["step"] for s in checked["steps"]] == ["list", "put", "head", "get", "delete"]
-    (tmp_path / "blobs" / "up").mkdir(parents=True, exist_ok=True)
-    (tmp_path / "blobs" / "up" / "a.txt").write_text("hi")
+    (tmp_path / "data" / "blobs" / "up").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "data" / "blobs" / "up" / "a.txt").write_text("hi")
     listed = (await client.get("/dev/storage/files/objects", params={"prefix": ""})).json()
     assert [o["key"] for o in listed["items"]] == ["a.txt"]
     assert listed["items"][0]["size"] == 2

@@ -174,6 +174,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     logger.info("Loading all configurations")
     load_all_configs(include_dev_documents=not settings.is_production)
+    from tuvl import storage
+
+    storage.check_local_roots()
     from tuvl.core.oidc.connector import check_providers_loaded
 
     check_providers_loaded()

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from tuvl.storage import (
@@ -95,7 +97,40 @@ def test_local_root_is_relative_to_the_project(
     from tuvl.core.config import settings
 
     monkeypatch.setattr(type(settings), "project_dir", property(lambda self: tmp_path))
-    _, spec = parse_store(doc(provider="local", root="blobs"))
+    _, spec = parse_store(doc(provider="local"))
     backend = build_backend("s", spec)
     assert isinstance(backend, LocalBackend)
-    assert str(backend.root) == str((tmp_path / "blobs").resolve())  # type: ignore[operator]
+    assert str(backend.root) == str((tmp_path / "data" / "storage").resolve())  # type: ignore[operator]
+
+
+@pytest.mark.parametrize("root", ["blobs", ".", "workflows/files", "..", "data/../x", "datastore"])
+def test_a_local_root_where_documents_are_loaded_from_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, root: str
+) -> None:
+    from tuvl.core.config import settings
+    from tuvl.storage import check_local_roots
+
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setattr(type(settings), "project_dir", property(lambda self: project))
+    monkeypatch.setitem(STORE_REGISTRY, "s", parse_store(doc(provider="local", root=root))[1])
+    with pytest.raises(ConfigError, match="where the project's documents are loaded from"):
+        check_local_roots()
+    with pytest.raises(ConfigError, match="where the project's documents are loaded from"):
+        build_backend("s", STORE_REGISTRY["s"])
+
+
+@pytest.mark.parametrize(
+    "root", ["./data/storage", "data/uploads", "data", ".tuvl/files", "../files"]
+)
+def test_a_local_root_the_loader_does_not_read_is_accepted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, root: str
+) -> None:
+    from tuvl.core.config import settings
+    from tuvl.storage import check_local_roots
+
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setattr(type(settings), "project_dir", property(lambda self: project))
+    monkeypatch.setitem(STORE_REGISTRY, "s", parse_store(doc(provider="local", root=root))[1])
+    check_local_roots()

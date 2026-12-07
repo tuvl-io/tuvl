@@ -70,6 +70,31 @@ def resolved(name: str, spec: StoreSpec) -> dict[str, Any]:
     return out
 
 
+def local_root(name: str, root: str) -> Path:
+    """The directory of a local store. It is refused where the engine reads the project's documents
+    from: a caller's upload keeps its file name, and a ``.yaml`` there would be loaded as a workflow or
+    a model at the next start."""
+    from tuvl.core.config import settings
+    from tuvl.core.config_loader import is_scanned
+
+    project = settings.project_dir
+    path = Path(root).expanduser()
+    path = (path if path.is_absolute() else project / path).resolve()
+    if is_scanned(project, path) or project.is_relative_to(path):
+        raise ConfigError(
+            f"storage '{name}': root '{root}' is where the project's documents are loaded from. "
+            "Put it under ./data/ (the default is ./data/storage) or outside the project"
+        )
+    return path
+
+
+def check_local_roots() -> None:
+    """At start: every declared local store has a root the loader does not read (see :func:`local_root`)."""
+    for name, spec in STORE_REGISTRY.items():
+        if spec.provider == "local":
+            local_root(name, _expand(spec.root, name, "root"))
+
+
 def required_env(spec: StoreSpec) -> list[str]:
     """Environment variables the store's ``${…}`` references read without a default."""
     import re
@@ -91,10 +116,7 @@ def build_backend(
     meta = Http(2.0, transport)
     provider = spec.provider
     if provider == "local":
-        from tuvl.core.config import settings
-
-        root = Path(r["root"]).expanduser()
-        return LocalBackend(root if root.is_absolute() else settings.project_dir / root)
+        return LocalBackend(local_root(name, r["root"]))
 
     if provider == "azure":
         key, sas = r["account_key"], r["sas_token"]
@@ -189,6 +211,7 @@ __all__ = [
     "Unavailable",
     "Unsupported",
     "build_backend",
+    "check_local_roots",
     "close_all",
     "get_store",
     "parse_store",

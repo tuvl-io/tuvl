@@ -37,7 +37,7 @@ spec:
 | `account`, `container` | azure | Storage account and container |
 | `account_key`, `sas_token` | azure | `${ENV}` references; with neither, a managed identity is used |
 | `credentials`, `access_token`, `project` | gcs | Service-account JSON (or path to it) or a bearer token, as `${ENV}` references |
-| `root` | local | Directory, relative to the project (default `./data/storage`) |
+| `root` | local | Directory, relative to the project (default `./data/storage`). It has to be under `./data/`, in a hidden directory or outside the project: the engine does not read documents from `data/`, and refuses a store whose root is where it does (a caller's upload keeps its file name, and a `.yaml` there would be loaded as a workflow or a model at the next start) |
 
 **Secrets are `${ENV_VAR}` references only.** A literal key in the YAML is a validation error.
 `${VAR:default}` is accepted; a variable with no value and no default fails when the store is opened.
