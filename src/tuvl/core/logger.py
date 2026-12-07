@@ -72,6 +72,30 @@ def _inject_user_context(_logger: Any, _method: str, event_dict: dict[str, Any])
 # ── Dev console renderer (compact logfmt) ────────────────────────────────────
 
 
+def _inject_tenant_context(
+    _logger: Any, _method: str, event_dict: dict[str, Any]
+) -> dict[str, Any]:
+    """Append ``tenant_id`` to every log record in multi-tenant deployments.
+
+    Reads ``current_tenant_id`` from the contextvar set by the active
+    async task.  If no tenant is set (e.g. system-level log lines) the
+    key is omitted.
+
+    Appended to the structlog pipeline only when
+    ``LOCKED_DEPLOYMENT_MODE == "multi_tenant"`` (see
+    :func:`configure_tenant_logging`).
+    """
+    try:
+        from tuvl.core.context import current_tenant_id as _ctx
+
+        tid = _ctx.get("")
+        if tid:
+            event_dict["tenant_id"] = tid
+    except ImportError:
+        pass
+    return event_dict
+
+
 def _colors_enabled() -> bool:
     """Decide whether to emit ANSI colour codes for dev-console output.
 
@@ -127,8 +151,10 @@ def _format_kv_value(value: Any) -> str:
     ``project=PosixPath('/foo/bar')``.
     """
     if isinstance(value, str):
-        if value == "" or any(c in value for c in ' "\t='):
+        if value == "" or any(c in value for c in ' "\t=\n\r'):
             escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+            # a line break in a value must not start a line of its own in the log
+            escaped = escaped.replace("\n", "\\n").replace("\r", "\\r")
             return f'"{escaped}"'
         return value
     if isinstance(value, bool):
@@ -223,6 +249,9 @@ _shared_processors: list[Any] = [
     structlog.processors.TimeStamper(fmt="iso"),
     inject_otel_context,
     _inject_user_context,
+    # in the chain from the start: a logger caches its processors on first use, so one added once the
+    # mode is known never reached the loggers used before that (the main ``tuvl`` logger among them)
+    _inject_tenant_context,
     redact_secrets,
 ]
 
@@ -311,89 +340,6 @@ logger = get_logger("tuvl")
 # ── Multi-tenant log processor ────────────────────────────────────────────────
 
 
-def _inject_tenant_context(
-    _logger: Any, _method: str, event_dict: dict[str, Any]
-) -> dict[str, Any]:
-    """Append ``tenant_id`` to every log record in multi-tenant deployments.
-
-    Reads ``current_tenant_id`` from the contextvar set by the active
-    async task.  If no tenant is set (e.g. system-level log lines) the
-    key is omitted.
-
-    Appended to the structlog pipeline only when
-    ``LOCKED_DEPLOYMENT_MODE == "multi_tenant"`` (see
-    :func:`configure_tenant_logging`).
-    """
-    try:
-        from tuvl.core.context import current_tenant_id as _ctx
-
-        tid = _ctx.get("")
-        if tid:
-            event_dict["tenant_id"] = tid
-    except ImportError:
-        pass
-    return event_dict
-
-
 def configure_tenant_logging() -> None:
-    """Conditionally append the tenant processor to the structlog pipeline.
-
-    Must be called from the FastAPI lifespan *after*
-    :func:`tuvl.core.bootstrap.run_pre_flight` has set
-    ``LOCKED_DEPLOYMENT_MODE``.
-
-    In single-tenant mode this function is a complete no-op — the logger
-    pipeline is not modified and no structlog cache invalidation occurs.
-    In multi-tenant mode the ``_inject_tenant_context`` processor is
-    inserted immediately before the ``wrap_for_formatter`` step so that
-    ``tenant_id`` appears in every structured log record.
-    """
-    # Lazy import to prevent a circular dependency at module load time.
-    try:
-        import tuvl.core.bootstrap as _bootstrap
-    except ImportError:
-        return
-
-    if _bootstrap.LOCKED_DEPLOYMENT_MODE != "multi_tenant":
-        return
-
-    cfg = structlog.get_config()
-    processors: list[Any] = list(cfg["processors"])
-
-    # Idempotent: bail out if the processor is already present.
-    if _inject_tenant_context in processors:
-        return
-
-    # Insert just before the wrap_for_formatter step so the tenant_id
-    # field is available to the stdlib ProcessorFormatter renderer.
-    insertion_point = next(
-        (
-            i
-            for i, p in enumerate(processors)
-            if p is structlog.stdlib.ProcessorFormatter.wrap_for_formatter
-        ),
-        len(processors) - 1,
-    )
-    processors.insert(insertion_point, _inject_tenant_context)
-
-    structlog.configure(
-        processors=processors,
-        logger_factory=cfg.get("logger_factory", structlog.stdlib.LoggerFactory()),
-        wrapper_class=cfg.get(
-            "wrapper_class",
-            structlog.make_filtering_bound_logger(logging.INFO),
-        ),
-        cache_logger_on_first_use=True,
-    )
-
-    # Foreign (stdlib / 3rd-party) records flow through the root handler's
-    # ProcessorFormatter.foreign_pre_chain, NOT the structlog pipeline above, so
-    # tenant_id must be injected there too — otherwise foreign records carry
-    # user_id (it's in _shared_processors) but never tenant_id, an inconsistency.
-    for handler in logging.getLogger().handlers:
-        fmt = getattr(handler, "formatter", None)
-        pre = getattr(fmt, "foreign_pre_chain", None)
-        if fmt is not None and pre is not None and _inject_tenant_context not in pre:
-            fmt.foreign_pre_chain = list(pre) + [_inject_tenant_context]
-
-    logger.info("bootstrap: tenant log processor enabled")
+    """Kept for callers: the tenant processor is part of the chain from the start (it adds ``tenant_id``
+    only where a tenant is bound), so there is nothing left to configure once the mode is known."""
