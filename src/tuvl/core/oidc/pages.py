@@ -42,14 +42,17 @@ color:var(--muted);letter-spacing:.02em}.foot a{color:inherit}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 """
 
-#: no script, nothing from elsewhere, forms only back to this provider, never framed
+#: no script, nothing from elsewhere, never framed
 _CSP = (
-    "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; form-action 'self'; "
+    "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; "
     "frame-ancestors 'none'; base-uri 'none'"
 )
 
 
-def page(title: str, body: str, *, status: int = 200) -> HTMLResponse:
+def page(title: str, body: str, *, status: int = 200, has_form: bool = False) -> HTMLResponse:
+    # Browsers apply form-action to every redirect that follows the form's POST: back to the application, then
+    # wherever it sends the browser next. Those origins are not known here, so the sign-in page sets none.
+    csp = _CSP if has_form else f"{_CSP}; form-action 'none'"
     html = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -64,7 +67,7 @@ def page(title: str, body: str, *, status: int = 200) -> HTMLResponse:
         html,
         status_code=status,
         headers={
-            "Content-Security-Policy": _CSP,
+            "Content-Security-Policy": csp,
             "X-Frame-Options": "DENY",
             "Referrer-Policy": "no-referrer",
             "Cache-Control": "no-store",
@@ -104,7 +107,7 @@ def login_page(
 <input id="password" name="password" type="password" autocomplete="current-password" required>
 <button type="submit">Sign in</button>
 </form>{others}"""
-    return page(f"Sign in to continue to {client_name}", body, status=status)
+    return page(f"Sign in to continue to {client_name}", body, status=status, has_form=True)
 
 
 def message_page(title: str, message: str, *, status: int = 200) -> HTMLResponse:

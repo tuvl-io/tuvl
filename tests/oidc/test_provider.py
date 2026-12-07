@@ -188,6 +188,10 @@ async def test_the_sign_in_form(world: World) -> None:
     )
     assert page.status_code == 200 and "Built on" in page.text
     assert "<script>" not in page.text and "&lt;script&gt;" in page.text
+    policy = page.headers["content-security-policy"]
+    assert "default-src 'none'" in policy and "frame-ancestors 'none'" in policy
+    # a form-action here would stop the browser following the redirect back to the application
+    assert "form-action" not in policy
     fields = form_fields(page.text)
 
     wrong = await world.hub.post(
@@ -200,6 +204,12 @@ async def test_the_sign_in_form(world: World) -> None:
         "/oidc/login", data={**fields, "email": "ada@corp.test", "password": "pw-123456!"}
     )
     assert stale.status_code == 400 and "expired" in stale.text
+
+
+async def test_pages_without_a_form_take_no_form_posts(world: World) -> None:
+    refused = await world.hub.get("/oidc/authorize", params={"client_id": "nobody"})
+    assert refused.status_code == 400
+    assert "form-action 'none'" in refused.headers["content-security-policy"]
 
 
 async def test_refresh_rotates_and_a_reused_token_ends_the_family(world: World) -> None:
