@@ -57,6 +57,9 @@ POLL_SECONDS = 1.0
 BREAKER_FAILURES = 5
 BREAKER_SECONDS = 300
 TIMEOUT = httpx.Timeout(10.0, connect=5.0)
+#: The longest one send may take, from the name lookup to the last byte read. ``TIMEOUT`` is per read:
+#: a receiver that answers a byte at a time never trips it, and a batch is awaited as a whole.
+SEND_SECONDS = 30.0
 #: Destinations with a kept-alive client, per event loop; the least recently used is closed.
 POOLED_DESTINATIONS = 32
 #: A response body up to this size is read and dropped, so its connection can carry the next one.
@@ -287,7 +290,10 @@ async def deliver_one(engine: AsyncEngine, row: Any) -> Outcome:
             await session.commit()
         return Outcome(error="paused after repeated failures")
     try:
-        outcome = await _send(row)
+        async with asyncio.timeout(SEND_SECONDS):
+            outcome = await _send(row)
+    except TimeoutError:
+        outcome = Outcome(error="timeout")
     except Exception as exc:  # never let one notification stop the loop
         logger.exception("webhook.send_crashed", webhook=row.webhook)
         outcome = Outcome(error=f"internal error ({type(exc).__name__})")
@@ -334,10 +340,22 @@ async def redeliver(engine: AsyncEngine, delivery_id: uuid.UUID) -> bool:
         return bool(cast("CursorResult[Any]", result).rowcount)
 
 
+_last_tick: float | None = None
+
+
+def loop_state(stall_seconds: float) -> str | None:
+    """``running`` or ``stalled`` for ``/health``; ``None`` where the loop was never started."""
+    if _last_tick is None:
+        return None
+    return "stalled" if time.monotonic() - _last_tick > stall_seconds else "running"
+
+
 async def dispatcher_loop(engine: AsyncEngine) -> None:
     """Lifespan background task: deliver until cancelled."""
+    global _last_tick
     logger.info("webhooks.dispatcher_started")
     while True:
+        _last_tick = time.monotonic()
         try:
             busy = await dispatch_once(engine)
         except asyncio.CancelledError:

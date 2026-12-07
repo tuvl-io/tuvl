@@ -214,6 +214,11 @@ pip install "tuvl==2.2.0"                         # the production engine only
 
 ### Fixed
 
+- **One slow receiver no longer stops every webhook.** The timeout of a delivery was per read and a batch was
+  awaited as a whole, so a receiver that answered a byte at a time held all deliveries of that process, and after
+  the lease another replica took the same rows and hung on the same receiver. A delivery now has one deadline of
+  30 seconds, from the name lookup to the last byte. `/health` also answers `503` when the scheduler or the
+  webhook dispatcher has stopped or has not come round, as it does for the worker.
 - **A production server no longer starts without a project file it could not read.** A YAML file that does not
   parse was logged and left out: without the datasource the server came up with no database, no runtime and no
   IAM; without a model, a role seed or a workflow it came up as something other than what was deployed. In

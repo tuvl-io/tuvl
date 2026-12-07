@@ -406,6 +406,30 @@ def create_app(*, bundle: Any = None) -> FastAPI:
     return app
 
 
+def _unhealthy_loops(app: FastAPI) -> dict[str, str]:
+    """The scheduler and the webhook dispatcher, where this process runs them and one is ``stopped``
+    (its task ended on an error) or ``stalled`` (it has not come round for the stall time)."""
+    from tuvl.core.engine import scheduler
+    from tuvl.webhooks import dispatcher
+
+    out: dict[str, str] = {}
+    loops = (
+        ("scheduler", "workflow_scheduler", scheduler),
+        ("webhooks", "webhook_dispatcher", dispatcher),
+    )
+    for name, attribute, module in loops:
+        task = getattr(app.state, attribute, None)
+        if task is None:
+            continue
+        if task.done():
+            # the scheduler ends by itself where no workflow has a schedule
+            if task.cancelled() or task.exception() is not None:
+                out[name] = "stopped"
+        elif module.loop_state(settings.tuvl_worker_stall_seconds) == "stalled":
+            out[name] = "stalled"
+    return out
+
+
 def _meta_routes(app: FastAPI, system_in_docs: bool) -> None:
     @app.get(
         "/",
@@ -434,8 +458,9 @@ def _meta_routes(app: FastAPI, system_in_docs: bool) -> None:
         response_model=None,
     )
     async def health() -> JSONResponse:
-        """Whether this process should be restarted: 503 only when the worker's poll loop is gone or stuck.
-        A database outage does not fail it (that is ``/ready``): restarting would not help."""
+        """Whether this process should be restarted: 503 only when one of its loops is gone or stuck (the
+        worker's poll, the scheduler, the webhook dispatcher). A database outage does not fail it (that is
+        ``/ready``): restarting would not help."""
         from tuvl.core.models.requirements import MODEL_STATUS
         from tuvl.runtime import host as host_module
         from tuvl.runtime.decision import health as decision_health
@@ -446,6 +471,8 @@ def _meta_routes(app: FastAPI, system_in_docs: bool) -> None:
             state = host.worker_state(settings.tuvl_worker_stall_seconds)
             if state in ("stopped", "stalled"):
                 return JSONResponse({"status": "unhealthy", "worker": state}, status_code=503)
+        for loop, state in _unhealthy_loops(app).items():
+            return JSONResponse({"status": "unhealthy", loop: state}, status_code=503)
         models = decision_health()
         if models:
             report["decision_models"] = models
