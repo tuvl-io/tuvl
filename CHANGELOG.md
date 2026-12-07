@@ -56,6 +56,11 @@ pip install "tuvl==2.2.0"                         # the production engine only
 
 ### Security
 
+- **A SAS token no longer appears in a storage error.** With `sas_token` the token is part of every request URL,
+  and the message for a timeout or a connection error carried the whole URL: it reached the journal, the run API
+  and the logs. Storage errors now name the object's path only, as the message for an HTTP status already did.
+  Credentials for a store are also no longer fetched from the cloud's identity service through a proxy named in
+  the environment, and metadata that is not ASCII is a storage error instead of an unhandled exception.
 - **Multi-tenant mode: a production server does not start on a database that does not isolate tenants.** Model
   CRUD has no tenant filter of its own; the row-level-security policies are the isolation. The start only
   logged a hint, so a table without its policy (a model added in a release, a policy never applied) served every

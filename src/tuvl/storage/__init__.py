@@ -113,7 +113,7 @@ def build_backend(
 ) -> Backend:
     r = resolved(name, spec)
     http = Http(spec.timeout, transport)
-    meta = Http(2.0, transport)
+    meta = Http(2.0, transport, trust_env=False)
     provider = spec.provider
     if provider == "local":
         return LocalBackend(local_root(name, r["root"]))
