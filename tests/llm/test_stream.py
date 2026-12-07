@@ -291,6 +291,27 @@ async def test_anthropic_structured_output_streams_the_json(http: Http) -> None:
     assert done.choices[0].finish_reason == "stop" and not done.choices[0].message.tool_calls
 
 
+async def test_an_anthropic_tool_call_cut_off_inside_its_arguments_is_an_error(
+    http: Http,  # noqa: F811
+) -> None:
+    """It became a call with no arguments, which a loop would then run."""
+    from tuvl.llm import LLMError
+
+    serve(
+        http,
+        lambda r: anthropic(
+            message_start(),
+            block_start(0, {"type": "tool_use", "id": "t1", "name": "refund", "input": {}}),
+            block_delta(
+                0, {"type": "input_json_delta", "partial_json": '{"order_id": "o-1", "amo'}
+            ),
+            *message_end("max_tokens", 6),
+        ),
+    )
+    with pytest.raises(LLMError, match="call of 'refund' ended before its arguments were complete"):
+        await collect(model="anthropic/claude-x", max_tokens=6, tools=[])
+
+
 async def test_anthropic_tool_use_is_assembled_and_not_streamed_as_text(http: Http) -> None:  # noqa: F811
     serve(
         http,
