@@ -49,6 +49,9 @@ pip install "tuvl==2.2.0"                         # the production engine only
   keyword was ignored. `additionalProperties`, the length, range and item limits, `pattern` and `const` are now
   applied, so a guardrail that had them becomes stricter; `oneOf`, `anyOf`, `format`, `$ref` and the rest are
   refused with a message that names the keyword. `tuvl lint project` reports it before you deploy.
+- **Clients of the generated `/models` routes must send required `uuid`, `date` and `timestamp` fields.** They
+  were filled when left out (see Fixed); such a request is now `422`. An optional field of those types that is
+  left out is stored empty instead of today or a random id.
 - **A local store's `root` has to be under `./data/`, in a hidden directory or outside the project.** The default
   (`./data/storage`) is fine. A store with `root: ./blobs` or `root: ./uploads` stops the start with a message
   that says so: move the directory under `./data/` and change `root`. Documents (`*.yaml`) under `data/` are no
@@ -211,6 +214,12 @@ pip install "tuvl==2.2.0"                         # the production engine only
 
 ### Fixed
 
+- **Model CRUD no longer invents values for fields the caller left out.** In the Create schema a `uuid`, `date` or
+  `timestamp` field without a `default` was filled with a random id, today or the current time, before `required`
+  was looked at: `POST /models/application` with `{}` answered `201` and stored a foreign key that pointed
+  nowhere and a due date of today. The schema now fills what the model itself fills (a primary key, `created_at`
+  and `updated_at`, an explicit `default: uuid4 | now | utcnow | today`); a required field left out is `422`, an
+  optional one is empty. `default: utcnow` on a `timestamp` field now stores UTC, not the server's local time.
 - **The content hash of a structured artifact (a guardrail, a judge, rules, an MCP server) tells its versions
   apart.** It was taken over the *sorted characters* of the text, so any rearrangement had the same hash:
   `threshold: 0.19` and `0.91`, `pass: yes, fail: no` and the reverse. An edited judge kept its cached verdicts,

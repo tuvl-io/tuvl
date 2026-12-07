@@ -11,7 +11,7 @@ from sqlalchemy.dialects.postgresql import JSONB as _JSONB
 from sqlmodel import Field, SQLModel
 from sqlmodel._compat import SQLModelConfig
 
-from tuvl.core.models.schemas import SCHEMA_REGISTRY, generate_schemas
+from tuvl.core.models.schemas import SCHEMA_REGISTRY, auto_default, generate_schemas
 
 logger = structlog.get_logger("tuvl.models")
 
@@ -237,8 +237,8 @@ def create_sqlmodel_class(schema: dict[str, Any]) -> type[SQLModel]:
             annotations[py_name] = _uuid.UUID
 
         elif raw_default in ("now", "utcnow") and field_type == "timestamp":
-            # Explicit opt-in: auto-populate to the current datetime.
-            field_kwargs["default_factory"] = _dt.datetime.now
+            # Explicit opt-in: the current time. ``utcnow`` is UTC, as a naive value: the column has no zone.
+            field_kwargs["default_factory"] = auto_default(field_spec)
             annotations[py_name] = _dt.datetime | None
 
         elif raw_default == "today" and field_type == "date":
