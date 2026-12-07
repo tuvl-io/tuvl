@@ -248,6 +248,29 @@ async def test_form_validation_and_closed_requests(pg_engine: AsyncEngine) -> No
         await decide(pg_engine, doc, run_id, {"approved": False})
 
 
+async def test_two_decisions_by_id_at_once_decide_once(pg_engine: AsyncEngine) -> None:
+    doc = workflow()
+    run_id = await start(pg_engine, doc)
+    [request] = await approvals(pg_engine, run_id)
+    async with (
+        AsyncSession(pg_engine, expire_on_commit=False) as slow,
+        AsyncSession(pg_engine, expire_on_commit=False) as fast,
+    ):
+        # both requests read the row while it is pending; each takes the lock after that
+        read_before_the_lock = await slow.get(SystemApproval, request.id)
+        assert read_before_the_lock is not None and read_before_the_lock.status == "pending"
+        await human.decide_by_id(
+            fast, request.id, {"approved": False}, MANAGER, workflows={"wf": doc}
+        )
+        await fast.commit()
+        with pytest.raises(ApprovalClosedError, match="already decided"):
+            await human.decide_by_id(
+                slow, request.id, {"approved": True}, MANAGER, workflows={"wf": doc}
+            )
+    [decided] = await approvals(pg_engine, run_id)
+    assert decided.decision == {"approved": False, "note": None}
+
+
 async def test_expiry_takes_the_expired_route(pg_engine: AsyncEngine) -> None:
     doc = workflow(expires="1h")
     run_id = await start(pg_engine, doc)

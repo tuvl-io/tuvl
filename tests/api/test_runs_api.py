@@ -140,6 +140,39 @@ WORKFLOWS = {
             },
         },
     ),
+    # sent back, the run raises the amount and returns to the same human agent
+    "revise": _doc(
+        "revise",
+        {
+            "trigger": {
+                "http": {"path": "/t/revise", "method": "POST"},
+                "input": {"amount": "int"},
+            },
+            "agents": [
+                {
+                    "id": "review",
+                    "description": "review",
+                    "engine": "human",
+                    "inputs": {"amount": "int"},
+                    "outputs": {"approved": "bool"},
+                    "human": {
+                        "title": "Amount {{ amount }}",
+                        "show": ["amount"],
+                        "required_group": "managers",
+                        "route_on": "approved",
+                    },
+                    "routes": {"true": "END", "false": "raise_amount", "error": "END"},
+                },
+                _code(
+                    "raise_amount",
+                    {"default": "review", "error": "END"},
+                    inputs={"amount": "int"},
+                    outputs={"amount": "int"},
+                ),
+            ],
+            "outputs": {"default": {"body": "paid {{ amount }}"}},
+        },
+    ),
 }
 
 
@@ -153,6 +186,10 @@ async def _echo(inp: Any, ctx: Any) -> dict[str, Any]:
 
 async def _nap(inp: Any, ctx: Any) -> None:
     await asyncio.sleep(0.5)
+
+
+async def _raise_amount(inp: Any, ctx: Any) -> dict[str, Any]:
+    return {"amount": inp.amount * 100}
 
 
 #: What the ``streamer`` agent does, in order: ("write", text), ("reset",) or ("sleep", seconds).
@@ -200,6 +237,7 @@ async def host(
         "greet": _greet,
         "echo": _echo,
         "nap": _nap,
+        "raise_amount": _raise_amount,
         "crash": _crash,
         "streamer": _streamer,
     }.items():
@@ -614,6 +652,41 @@ async def test_human_approval_over_http(client: httpx.AsyncClient, host: Runtime
         "status": 200,
         "body": "refunded 30",
     }
+
+
+async def test_an_approval_id_decides_that_request_and_not_a_newer_one(
+    client: httpx.AsyncClient, host: RuntimeHost
+) -> None:
+    waiting = (await client.post("/t/revise", json={"amount": 30}, headers=token("cust"))).json()
+    first = waiting["approval"]
+    assert first["title"] == "Amount 30"
+    sent_back = await client.post(
+        first["decide_url"], json={"values": {"approved": False}}, headers=MANAGER
+    )
+    assert sent_back.status_code == 200
+    await drain(host)
+    [second] = (await client.get("/api/approvals", headers=MANAGER)).json()
+    assert second["title"] == "Amount 3000" and second["approval_id"] != first["approval_id"]
+
+    # a second click, a stale tab or a retry: it is about the request this reviewer saw
+    stale = await client.post(
+        first["decide_url"], json={"values": {"approved": True}}, headers=MANAGER
+    )
+    assert stale.status_code == 409 and "already decided" in stale.json()["detail"]
+    await drain(host)
+    run = (await client.get(f"/api/runs/{waiting['run_id']}", headers=ADMIN)).json()
+    assert run["status"] == "waiting_human"
+    assert [
+        a["approval_id"] for a in (await client.get("/api/approvals", headers=MANAGER)).json()
+    ] == [second["approval_id"]]
+
+    decided = await client.post(
+        second["decide_url"], json={"values": {"approved": True}}, headers=MANAGER
+    )
+    assert decided.status_code == 200 and decided.json()["approval_id"] == second["approval_id"]
+    await drain(host)
+    done = (await client.get(f"/api/runs/{waiting['run_id']}", headers=ADMIN)).json()
+    assert done["status"] == "completed" and done["output"]["body"] == "paid 3000"
 
 
 async def test_abort_a_waiting_run_and_control_rules(

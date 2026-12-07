@@ -212,21 +212,25 @@ async def decide(
     values: Mapping[str, Any],
     reviewer: Reviewer,
     *,
+    approval_id: uuid.UUID | None = None,
     workflows: Mapping[str, WorkflowDocument] | None = None,
     resolver: ModelResolver = registry_resolver,
 ) -> SystemApproval:
-    """Record a reviewer's form for the pending request of *agent_id* and
-    re-queue the run. The caller commits."""
+    """Record a reviewer's form for the latest request of *agent_id*, or for the request *approval_id*
+    and no other, and re-queue the run. The caller commits."""
+    stmt = sa.select(SystemApproval).where(
+        _APPROVALS.c.run_id == run_id,
+        _APPROVALS.c.agent_id == agent_id,
+        _APPROVALS.c.kind == "human",
+    )
+    if approval_id is not None:
+        stmt = stmt.where(_APPROVALS.c.id == approval_id)
     stmt = (
-        sa.select(SystemApproval)
-        .where(
-            _APPROVALS.c.run_id == run_id,
-            _APPROVALS.c.agent_id == agent_id,
-            _APPROVALS.c.kind == "human",
-        )
-        .order_by(_APPROVALS.c.created_at.desc())
+        stmt.order_by(_APPROVALS.c.created_at.desc())
         .limit(1)
         .with_for_update()
+        # a row this session read before the lock is replaced by what the lock found
+        .execution_options(populate_existing=True)
     )
     approval: SystemApproval | None = (await queue._execute(session, stmt)).scalars().first()
     if approval is None:
@@ -283,11 +287,20 @@ async def decide_by_id(
     reviewer: Reviewer,
     **kwargs: Any,
 ) -> SystemApproval:
-    """:func:`decide`, addressed by the approval's id."""
+    """:func:`decide`, for the request with this id: an agent the run came back to has a newer one,
+    which the reviewer who holds this id has not seen."""
     approval = await session.get(SystemApproval, approval_id)
     if approval is None or approval.kind != "human":
         raise ApprovalNotFoundError(f"no human approval {approval_id}")
-    return await decide(session, approval.run_id, approval.agent_id, values, reviewer, **kwargs)
+    return await decide(
+        session,
+        approval.run_id,
+        approval.agent_id,
+        values,
+        reviewer,
+        approval_id=approval_id,
+        **kwargs,
+    )
 
 
 async def cancel_pending(session: AsyncSession, run_id: uuid.UUID) -> int:
