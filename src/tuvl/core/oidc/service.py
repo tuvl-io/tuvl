@@ -219,8 +219,7 @@ async def user_claims(
             {"name": name or None, "given_name": user.first_name, "family_name": user.last_name}
         )
     if "email" in scopes:
-        # the directory is the authority for its users' addresses
-        claims.update({"email": user.email, "email_verified": True})
+        claims.update({"email": user.email, "email_verified": bool(user.email_verified)})
     if "roles" in scopes:
         claims["roles"] = await roles_for(db, user.id, client_id)
     return {k: v for k, v in claims.items() if v is not None}

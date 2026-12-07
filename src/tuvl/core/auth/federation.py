@@ -326,6 +326,7 @@ async def _federated_user(
             federated_provider=provider,
             federated_sub=sub,
             is_active=True,
+            email_verified=email_verified,
         )
         session.add(user)
         await session.commit()
@@ -365,6 +366,13 @@ async def _federated_user(
         if user.federated_provider is None:
             user.federated_provider = provider
             user.federated_sub = sub
+            await session.commit()
+        if (
+            email_verified
+            and not user.email_verified
+            and iam_service.normalize_email(email) == iam_service.normalize_email(user.email)
+        ):
+            user.email_verified = True
             await session.commit()
 
     if not user.is_active:

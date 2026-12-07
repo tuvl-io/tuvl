@@ -196,6 +196,71 @@ async def test_wrong_nonce_is_refused(hr: World) -> None:
         await connector.verify_id_token("central", urls, id_token, nonce="mine")
 
 
+async def _hub_user_from_upstream(world: World, *, verified: bool) -> IAMUser:
+    """A hub account made by the hub's own federation, as a provider that does or does not verify addresses."""
+    from tuvl.core.auth import federation as hub_federation
+
+    FEDERATION_REGISTRY["upstream"] = {
+        "kind": "FederationProvider",
+        "metadata": {"name": "upstream"},
+        "spec": {"provider": "custom", "client_id": "x", "client_secret": "y"},
+    }
+    try:
+        async with await world.hub_session() as db:
+            return await hub_federation._federated_user(
+                "upstream",
+                {},
+                None,
+                db,
+                profile={"sub": "up-1", "email": "root@hr.test", "email_verified": verified},
+            )
+    finally:
+        del FEDERATION_REGISTRY["upstream"]
+
+
+async def _module_callback_with_hub_session(world: World, hub_user: IAMUser) -> Any:
+    async with await world.hub_session() as db:
+        cookie, _ = await service.start_session(db, hub_user)
+    world.hub.cookies.set("tuvl_sso", cookie)
+    start = await world.module.get("/auth/oauth/central/start")
+    page = await world.hub.get("/oidc/authorize", params=query(start.headers["location"]))
+    assert page.status_code == 303, page.text
+    back = query(page.headers["location"])
+    return await world.module.get(
+        "/auth/oauth/central/callback", params={"code": back["code"], "state": back["state"]}
+    )
+
+
+async def _module_administrator(world: World) -> IAMUser:
+    async with await world.module_session() as db:
+        admin, _ = await iam_service.create_user(db, email="root@hr.test", password="pw-123456!")
+        role, _ = await iam_service.create_role(db, name="admins", scopes=["iam:admin"])
+        await iam_service.assign_role(db, admin.id, role.id)
+        return admin
+
+
+async def test_an_address_the_hub_never_verified_does_not_link_an_account(world: World) -> None:
+    FEDERATION_REGISTRY["central"] = federation(publish_roles=False)
+    await _module_administrator(world)
+    hub_user = await _hub_user_from_upstream(world, verified=False)
+    assert hub_user.email_verified is False
+
+    callback = await _module_callback_with_hub_session(world, hub_user)
+    assert callback.status_code == 403 and "did not verify" in callback.json()["detail"]
+
+
+async def test_an_address_the_hub_verified_links_the_account(world: World) -> None:
+    FEDERATION_REGISTRY["central"] = federation(publish_roles=False)
+    admin = await _module_administrator(world)
+    hub_user = await _hub_user_from_upstream(world, verified=True)
+    assert hub_user.email_verified is True
+
+    callback = await _module_callback_with_hub_session(world, hub_user)
+    assert callback.status_code == 200, callback.text
+    claims = jwt.decode(callback.json()["access_token"], options={"verify_signature": False})
+    assert claims["sub"] == str(admin.id)
+
+
 async def test_local_sign_in_is_off_by_default(hr: World) -> None:
     async with await hr.module_session() as db:
         await iam_service.create_user(db, email="ops@hr.test", password="pw-123456!")

@@ -384,6 +384,7 @@ async def bootstrap(
         last_name=last_name,
         hashed_password=hashed_password,
         is_active=True,
+        email_verified=True,
     )
     session.add(user)
     await session.flush()
@@ -642,6 +643,7 @@ async def create_user(
         last_name=last_name,
         hashed_password=hashed,
         is_active=is_active,
+        email_verified=True,
     )
     session.add(user)
     try:
@@ -757,6 +759,7 @@ async def update_user(
     first_name: Any = UNSET,
     last_name: Any = UNSET,
     phone_number: Any = UNSET,
+    email_verified: Any = UNSET,
 ) -> tuple[IAMUser, list[str]]:
     """Update only the fields whose caller-supplied value is not :data:`UNSET`
     and not ``None`` — matching the original REST ``is not None`` semantics
@@ -782,6 +785,8 @@ async def update_user(
         user.last_name = last_name
     if phone_number is not UNSET and phone_number is not None:
         user.phone_number = phone_number
+    if email_verified is not UNSET and email_verified is not None:
+        user.email_verified = email_verified
 
     await session.flush()
     await _keep_an_admin(session, before)
@@ -1185,7 +1190,7 @@ async def reset_admin(
     user = await get_user_by_login(session, email)
     hashed = await aget_password_hash(password)
     if user is None:
-        user = IAMUser(email=email, hashed_password=hashed, is_active=True)
+        user = IAMUser(email=email, hashed_password=hashed, is_active=True, email_verified=True)
         session.add(user)
         await session.flush()
     else:

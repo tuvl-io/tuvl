@@ -203,6 +203,7 @@ async def seed_iam(
             email=created_admin,
             hashed_password=await aget_password_hash(admin_password),
             is_active=True,
+            email_verified=True,
         )
         session.add(user)
         await session.flush()

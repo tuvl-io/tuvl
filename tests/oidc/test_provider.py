@@ -330,6 +330,29 @@ async def test_admin_api_assigns_client_roles(world: World) -> None:
     assert (await world.hub.get(url)).status_code == 401
 
 
+async def test_email_verified_is_what_the_directory_vouches_for(world: World) -> None:
+    from tuvl.core.auth.models import IAMUser
+    from tuvl.core.auth.token import mint_token
+
+    made_by_admin = await world.hub_user()
+    assert made_by_admin.email_verified is True
+    async with await world.hub_session() as db:
+        unverified = IAMUser(email="eve@elsewhere.test", federated_provider="up", federated_sub="1")
+        db.add(unverified)
+        await db.commit()
+        claims = await service.user_claims(db, unverified, "hr", "openid email")
+    assert claims["email_verified"] is False
+
+    admin = {"Authorization": f"Bearer {mint_token('admin', [], ['iam:admin'], ttl_seconds=60)}"}
+    vouched = await world.hub.patch(
+        f"/auth/admin/users/{unverified.id}", json={"email_verified": True}, headers=admin
+    )
+    assert vouched.status_code == 200 and vouched.json()["email_verified"] is True
+    async with await world.hub_session() as db:
+        user = await iam_service.get_user_by_id(db, unverified.id)
+        assert (await service.user_claims(db, user, "hr", "openid email"))["email_verified"] is True
+
+
 async def test_an_eddsa_client_gets_ed25519_id_tokens(world: World) -> None:
     CLIENT_REGISTRY.clear()
     register_client_from_dict(client_doc(id_token_alg="EdDSA"))

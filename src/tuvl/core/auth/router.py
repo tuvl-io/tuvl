@@ -88,6 +88,10 @@ class UpdateUserRequest(BaseModel):
         default=None,
         description="Set to false to disable login, true to re-enable.",
     )
+    email_verified: bool | None = Field(
+        default=None,
+        description="Vouch for the address (true) or not: an OpenID provider sends it as email_verified.",
+    )
 
 
 class CreateRoleRequest(BaseModel):
@@ -124,6 +128,7 @@ class UserResponse(BaseModel):
     first_name: str | None
     last_name: str | None
     is_active: bool
+    email_verified: bool = False
     roles: list[str]
 
 
@@ -454,6 +459,7 @@ async def create_user(
         first_name=user.first_name,
         last_name=user.last_name,
         is_active=user.is_active,
+        email_verified=user.email_verified,
         roles=roles,
     )
 
@@ -502,6 +508,7 @@ async def list_users(
             first_name=u.first_name,
             last_name=u.last_name,
             is_active=u.is_active,
+            email_verified=u.email_verified,
             roles=roles,
         )
         for u, roles in pairs
@@ -529,6 +536,7 @@ async def get_user(
         first_name=user.first_name,
         last_name=user.last_name,
         is_active=user.is_active,
+        email_verified=user.email_verified,
         roles=roles,
     )
 
@@ -576,6 +584,7 @@ async def update_user(
             first_name=req.first_name,
             last_name=req.last_name,
             phone_number=req.phone_number,
+            email_verified=req.email_verified,
         )
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -590,6 +599,7 @@ async def update_user(
         first_name=user.first_name,
         last_name=user.last_name,
         is_active=user.is_active,
+        email_verified=user.email_verified,
         roles=roles,
     )
 

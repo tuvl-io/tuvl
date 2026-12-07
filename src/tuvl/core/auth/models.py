@@ -54,6 +54,12 @@ class IAMUser(SQLModel, table=True):
     last_name: str | None = Field(default=None)
     hashed_password: str | None = Field(default=None)
     is_active: bool = Field(default=True)
+    #: The address is vouched for: an administrator made the account, or the provider it signed in through
+    #: verified it. An OpenID provider sends it as ``email_verified``; other applications link accounts on it.
+    email_verified: bool = Field(
+        default=False,
+        sa_column=sa.Column(sa.Boolean, nullable=False, server_default=sa.false()),
+    )
     created_at: datetime.datetime = Field(
         default_factory=datetime.datetime.utcnow,
         sa_column=sa.Column(sa.DateTime, default=datetime.datetime.utcnow, nullable=False),

@@ -95,6 +95,36 @@ async def test_a_column_a_table_lacks_is_added(empty: AsyncEngine) -> None:
     assert "is_active" in columns
 
 
+async def test_users_of_an_older_database_get_email_verified(empty: AsyncEngine) -> None:
+    from tuvl.core.auth.models import IAMUser
+
+    users = IAMUser.__table__.name
+    await postgres.ensure_schema(empty, TABLES)
+    async with empty.begin() as conn:
+        await conn.execute(sa.text(f'ALTER TABLE "{users}" DROP COLUMN email_verified'))
+        for email, password, provider in (
+            ("made-by-admin@x.test", "hash", None),
+            ("federated-only@x.test", None, "google"),
+            ("linked@x.test", "hash", "google"),
+        ):
+            await conn.execute(
+                sa.text(
+                    f'INSERT INTO "{users}" (id, email, hashed_password, federated_provider, is_active, created_at) '
+                    "VALUES (gen_random_uuid(), :e, :p, :f, true, now())"
+                ),
+                {"e": email, "p": password, "f": provider},
+            )
+    async with empty.begin() as conn:
+        await postgres.ensure_iam_columns(conn)
+    async with empty.connect() as conn:
+        rows = await conn.execute(sa.text(f'SELECT email, email_verified FROM "{users}"'))
+        assert dict(rows.all()) == {
+            "made-by-admin@x.test": True,
+            "federated-only@x.test": False,
+            "linked@x.test": True,
+        }
+
+
 # ── one pool unless there is a read replica ───────────────────────────────────
 
 

@@ -681,9 +681,27 @@ async def ensure_iam_columns(conn: AsyncConnection) -> None:
     """Add the columns IAM tables gained after a database was first booted (``create_all`` never alters).
 
     Idempotent. Roles can be disabled since 2.1; an older database has no ``is_active`` on its roles.
+    Users carry ``email_verified`` since 2.2.
     """
-    from tuvl.core.auth.models import IAMRole
+    from tuvl.core.auth.models import IAMRole, IAMUser
 
+    users = table_of(IAMUser).name
+    if await _has_column(conn, users, "email") and not await _has_column(
+        conn, users, "email_verified"
+    ):
+        await conn.execute(
+            text(
+                f'ALTER TABLE "{users}" ADD COLUMN IF NOT EXISTS '
+                "email_verified BOOLEAN NOT NULL DEFAULT false"
+            )
+        )
+        # accounts an administrator made or gave a password; one a federated sign-in made is marked at its next
+        await conn.execute(
+            text(
+                f'UPDATE "{users}" SET email_verified = true '
+                "WHERE federated_provider IS NULL OR hashed_password IS NOT NULL"
+            )
+        )
     roles = table_of(IAMRole).name
     if not await _has_column(conn, roles, "is_active"):
         await conn.execute(
