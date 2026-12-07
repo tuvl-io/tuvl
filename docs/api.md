@@ -15,7 +15,7 @@ surface per workflow. (gRPC was removed in 2.0.)
 | `GET /api/runs/{id}/export` | The run's journal as a replayable fixture |
 | | A workflow that names a disabled or undefined model is not started: `409 {"error": "workflow_unavailable", "reasons": [...]}` (the same for MCP calls and child runs). With `multi_tenant` on, a run belongs to the caller's tenant and other tenants' runs answer `404` |
 | `POST /api/runs/{id}/pause\|resume\|abort\|steer` | Operator control (`runs:control`); steer takes `{ message }` |
-| `GET /api/approvals` | Open approvals the caller may decide |
+| `GET /api/approvals` | Open approvals the caller may decide, oldest first (`limit`, 100 by default, 500 at most) |
 | `POST /api/approvals/{id}` | Decide: `{ values }` for a human form, `{ decision: approve\|edit\|reject, edited_args?, message? }` for a tool call |
 | `POST /api/runs/{id}/human/{agent_id}` | Submit a human agent's form (alias) |
 | `/models/{model}/â€¦` | CRUD for models that opt in with `spec.api.crud: [list, read, create, update, delete]`. `PATCH` changes the fields the body names, `null` included (a field the body leaves out is untouched; `null` on a required field is `422`). A list is ordered by primary key. A write the database refuses is `409` (a duplicate, or a record that is referred to) or `422` (a required field is missing); the answer names the constraint, never the values |
@@ -43,9 +43,10 @@ anonymous caller of a public trigger in production sees only `{ "error_type": â€
 values. The text stays in the journal. `TUVL_EXPOSE_ERRORS=true` shows it to everyone, `false` hides it from an anonymous
 caller in dev mode as well; unset, dev mode shows it.
 
-**Body size.** A JSON request body over `TUVL_MAX_BODY_BYTES` (1 MiB; `0` turns the cap off) is `413`, by its
-`Content-Length` before it is read and by the bytes received when it is chunked. A `multipart/form-data` upload is bounded
-by the trigger's `upload` settings instead. A protected trigger answers `401` or `403` before its body is read.
+**Body size.** A request body over `TUVL_MAX_BODY_BYTES` (1 MiB; `0` turns the cap off) is `413`, by its
+`Content-Length` before it is read and by the bytes received when it is chunked. An upload to a trigger that has `upload`
+settings is bounded by those instead; a `multipart/form-data` body sent to any other route is cut off at the same limit.
+A protected trigger answers `401` or `403` before its body is read.
 
 ### SSE events
 

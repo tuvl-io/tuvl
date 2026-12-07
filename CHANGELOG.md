@@ -38,9 +38,32 @@ pip install "tuvl==2.2.0"                         # the production engine only
 - Users gain an `email_verified` column, added at startup: `true` for accounts without a federated identity or
   with a password, `false` for accounts a federated sign-in created (set at their next sign-in when the provider
   verifies addresses). Nothing in an application that is not a central IAM reads it.
+- **A `roles:manage` holder manages only the roles they hold themselves.** If your role screen is used by people
+  without `iam:admin`, put them in each role they look after (`tuvl iam roles add-user <role> <email>`, or an
+  administrator through the same screen); otherwise their changes answer `403`. Enabling a disabled role now takes an
+  administrator, because nobody holds a disabled role.
 
 ### Security
 
+- **With Redis as the session store, a logged-out token stays logged out however it is written.** Redis kept a
+  revocation (`POST /auth/logout`, the old token of `POST /auth/refresh`) under the hash of the token's text, and
+  the same token with `==` added after its signature is read as the same token but hashes differently: a logged-out
+  token worked again until it expired, and could be refreshed. A revocation is now kept under the token's `jti` in
+  Redis as it is in Postgres, and a token without a `jti` (one the engine did not mint) is known by its signed part
+  in either store. Revocations written by an earlier release still hold. Session ends (a disabled or deleted user, a
+  role or scope taken away, a password change) were never affected.
+- **The request body limit no longer depends on a header the caller writes.** A body with a `multipart/form-data`
+  content type was exempt from `TUVL_MAX_BODY_BYTES` on every route, so anyone could make a worker read a body of any
+  size by sending it to a JSON route under that content type (FastAPI reads a declared body before it authenticates
+  the caller). Now only a route that takes uploads lifts the limit, after it has authenticated the caller and in
+  favour of the trigger's `upload` settings; on every other route a multipart body is cut off at the limit and
+  answered `413`. The exemption for the dev API covered every path that begins with `/dev` (a trigger at
+  `/devices/...` too): it is now `/dev` and `/dev/...` only, and only in dev mode.
+- **A role manager can no longer join a role that works as a group.** `PUT /auth/roles/{id}/members/{user}` let a
+  `roles:manage` holder change any role whose scopes they held, and a role that grants no scope passed for everyone.
+  But a role's name is also the group that a workflow's or an approval's `required_group` and a model's `*_groups`
+  ask for: a manager could add themselves to `cfo` and decide approvals as one. A caller without `iam:admin` now
+  changes a role only if they hold it themselves (and, as before, hold every scope it grants).
 - **Patched development tools in the Insight UI build.** The lockfile resolved `cross-spawn` 7.0.6 and `minimatch`
   11.0.9 under ESLint (one critical, two high and one low advisory: GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh,
   GHSA-w3gc-668g-rf8f, GHSA-3924-r96c-gp9w; command injection on Windows and a cache bypass). They are build tools
@@ -134,6 +157,15 @@ pip install "tuvl==2.2.0"                         # the production engine only
 
 ### Fixed
 
+- **`POST /api/approvals/{id}` decides the request with that id and no other.** It looked the request up by id and
+  then decided the latest request of the same agent. In a workflow that comes back to a human agent (review, revise,
+  review again) a second click, a stale tab or a retry on the first request decided the new one, whose data the
+  reviewer had not seen; it now answers `409`. Two decisions for one id that arrive together could also both be
+  recorded, because the request was read before it was locked; the second is now `409`.
+- **`GET /api/approvals` lists what the caller may decide, however many other requests are pending.** It took the
+  oldest `limit` pending requests (500 at most) and then dropped the ones the caller may not decide, so a reviewer
+  whose requests came after that many requests of other groups saw an empty list. The group, scope and requester
+  rules are now part of the query, before the limit.
 - **Insight saves, opens and deletes federation providers again**
   ([#133](https://github.com/tuvl-io/tuvl/issues/133)). It sent the file name (`sdp-cop.yaml`) where the API takes
   the provider name: versions before 2.1.0 stored the provider as `federation/sdp-cop.yaml.yaml`, and later ones

@@ -568,9 +568,11 @@ async def list_approvals(
     request: Request, limit: int = Query(default=100, ge=1, le=500)
 ) -> list[dict[str, Any]]:
     user = require(await current_user(request), human.DECIDE_SCOPE)
+    reviewer = _reviewer(user)
     stmt = (
         sa.select(SystemApproval)
-        .where(SystemApproval.status == "pending")  # type: ignore[arg-type]
+        # filtered here, before the limit: a page of other groups' requests would hide the caller's
+        .where(SystemApproval.status == "pending", human.decidable_by(reviewer))  # type: ignore[arg-type]
         .order_by(SystemApproval.created_at)  # type: ignore[arg-type]
         .limit(limit)
     )
@@ -578,7 +580,6 @@ async def list_approvals(
         stmt = stmt.where(SystemApproval.__table__.c.tenant_id == (user.tenant_id or ""))  # type: ignore[attr-defined]
     async with AsyncSession(get_host().engine) as s:
         rows = (await queue._execute(s, stmt)).scalars().all()
-    reviewer = _reviewer(user)
     visible = []
     for approval in rows:
         try:

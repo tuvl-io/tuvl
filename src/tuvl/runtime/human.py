@@ -205,6 +205,30 @@ def authorise(approval: SystemApproval, reviewer: Reviewer) -> None:
         )
 
 
+def decidable_by(reviewer: Reviewer) -> sa.ColumnElement[bool]:
+    """What :func:`authorise` allows, as a condition on the approvals table, so that a list filters
+    before it limits. ``tests/runtime/test_human_engine.py`` holds the two to the same answer."""
+    if not (reviewer.is_admin or DECIDE_SCOPE in reviewer.scopes):
+        return sa.false()
+    group = sa.func.coalesce(_APPROVALS.c.required_group, "")
+    scope = sa.func.coalesce(_APPROVALS.c.required_scope, "")
+    gated = sa.or_(group != "", scope != "")
+    requester: sa.ColumnElement[bool] = sa.false()
+    if reviewer.user_id is not None:
+        requester = sa.func.coalesce(_APPROVALS.c.requested_by == reviewer.user_id, sa.false())
+    if reviewer.is_admin:
+        return sa.or_(sa.not_(gated), sa.not_(requester))
+    return sa.or_(
+        sa.and_(
+            gated,
+            sa.not_(requester),
+            sa.or_(group == "", group.in_(sorted(reviewer.groups))),
+            sa.or_(scope == "", scope.in_(sorted(reviewer.scopes))),
+        ),
+        sa.and_(sa.not_(gated), requester),
+    )
+
+
 async def decide(
     session: AsyncSession,
     run_id: uuid.UUID,
@@ -212,21 +236,25 @@ async def decide(
     values: Mapping[str, Any],
     reviewer: Reviewer,
     *,
+    approval_id: uuid.UUID | None = None,
     workflows: Mapping[str, WorkflowDocument] | None = None,
     resolver: ModelResolver = registry_resolver,
 ) -> SystemApproval:
-    """Record a reviewer's form for the pending request of *agent_id* and
-    re-queue the run. The caller commits."""
+    """Record a reviewer's form for the latest request of *agent_id*, or for the request *approval_id*
+    and no other, and re-queue the run. The caller commits."""
+    stmt = sa.select(SystemApproval).where(
+        _APPROVALS.c.run_id == run_id,
+        _APPROVALS.c.agent_id == agent_id,
+        _APPROVALS.c.kind == "human",
+    )
+    if approval_id is not None:
+        stmt = stmt.where(_APPROVALS.c.id == approval_id)
     stmt = (
-        sa.select(SystemApproval)
-        .where(
-            _APPROVALS.c.run_id == run_id,
-            _APPROVALS.c.agent_id == agent_id,
-            _APPROVALS.c.kind == "human",
-        )
-        .order_by(_APPROVALS.c.created_at.desc())
+        stmt.order_by(_APPROVALS.c.created_at.desc())
         .limit(1)
         .with_for_update()
+        # a row this session read before the lock is replaced by what the lock found
+        .execution_options(populate_existing=True)
     )
     approval: SystemApproval | None = (await queue._execute(session, stmt)).scalars().first()
     if approval is None:
@@ -283,11 +311,20 @@ async def decide_by_id(
     reviewer: Reviewer,
     **kwargs: Any,
 ) -> SystemApproval:
-    """:func:`decide`, addressed by the approval's id."""
+    """:func:`decide`, for the request with this id: an agent the run came back to has a newer one,
+    which the reviewer who holds this id has not seen."""
     approval = await session.get(SystemApproval, approval_id)
     if approval is None or approval.kind != "human":
         raise ApprovalNotFoundError(f"no human approval {approval_id}")
-    return await decide(session, approval.run_id, approval.agent_id, values, reviewer, **kwargs)
+    return await decide(
+        session,
+        approval.run_id,
+        approval.agent_id,
+        values,
+        reviewer,
+        approval_id=approval_id,
+        **kwargs,
+    )
 
 
 async def cancel_pending(session: AsyncSession, run_id: uuid.UUID) -> int:

@@ -91,7 +91,7 @@ verify_token / verify_bearer_token
     ├── dev-mode shortcut: dev key → synthetic iam:admin claims   (§9)
     ├── decode_token: signature (EdDSA only), issuer, sub/iat/iss present, exp
     ├── token_blacklist.refusal(token, claims)   ← Redis, or Postgres when no Redis is deployed
-    │     ├── revoked?                           ← jti (Postgres) / SHA-256 of the token (Redis)
+    │     ├── revoked?                           ← by the token's jti, in either store
     │     └── issued before the user's sessions ended? ← iat vs sessions ended at
             │
             ▼
@@ -155,7 +155,7 @@ the next sign-in. Tokens without `iat` (minted before this existed) count as old
 
 Revocation and session end (`tuvl/core/auth/blacklist.py`) live in one of two places, chosen by the deployment:
 
-- **Redis**, when the project has a `type: redis` datasource and it is reachable: keys `tuvl:blacklist:<sha256 of the token>` and `tuvl:sessions-ended:<user id>`, with an expiry matching the token lifetime (none for a token that has no `exp`). A check is one round trip. Keep Redis persistent, or a restart forgets what it held.
+- **Redis**, when the project has a `type: redis` datasource and it is reachable: keys `tuvl:blacklist:<the token's jti>` and `tuvl:sessions-ended:<user id>`, with an expiry matching the token lifetime (none for a token that has no `exp`). A check is one round trip. Keep Redis persistent, or a restart forgets what it held.
 - **Postgres**, on the primary datasource, when there is no Redis datasource: tables `tuvl_system_iam_revoked_tokens` (the token's `jti`, removed once the token would have expired) and `tuvl_system_iam_session_ends` (one row per user, which outlives a deleted user). A write is made in the transaction of the change that caused it, so they commit or roll back together. A worker keeps its own answer for `TUVL_SESSION_CACHE_SECONDS` (default 5; `0` asks the database on every request); a change made in another worker or by `tuvl iam` is seen within that time, a change in the same process at once.
 
 Either way a revocation or session end made by one worker, by `tuvl iam` in a process of its own, or before a restart, is seen by every other worker. `tuvl iam` selects the store the same way the server does; if a Redis datasource is configured but cannot be reached from where the command runs it refuses to change access, rather than record the change where the server does not look. If the server cannot reach Redis at boot it logs `redis.unreachable.fallback_postgres` and uses Postgres (`TUVL_REQUIRE_REDIS=true` refuses to boot instead).
@@ -389,7 +389,7 @@ spec:
     expose: [auth, roles]      # the list replaces the default, so keep auth
 ```
 
-or `TUVL_API_EXPOSE=auth,roles`. Callers need the scope **`roles:manage`** (`iam:admin` also passes). Give it to the role your administrators use, in the `RoleSeed`:
+or `TUVL_API_EXPOSE=auth,roles`. Callers need the scope **`roles:manage`** (`iam:admin` also passes). Give it to the role of the people who decide membership, in the `RoleSeed`, and make them members of the roles they look after:
 
 ```yaml
 - name: role-managers
@@ -403,11 +403,11 @@ or `TUVL_API_EXPOSE=auth,roles`. Callers need the scope **`roles:manage`** (`iam
 | `GET /auth/roles/candidates?q=` | Find users to add: id, email, names, `is_active`; paged |
 | `PUT /auth/roles/{id}/members/{user_id}` | Add a user to the role (repeating it is harmless) |
 | `DELETE /auth/roles/{id}/members/{user_id}` | Remove a user from the role |
-| `PATCH /auth/roles/{id}` with `{"is_active": false}` | Disable the role: it keeps its members and scopes but grants nothing, and its members' sessions end. `true` enables it again |
+| `PATCH /auth/roles/{id}` with `{"is_active": false}` | Disable the role: it keeps its members and scopes but grants nothing, and its members' sessions end. `true` enables it again (an administrator: see below) |
 
 **What it does not do.** Creating or deleting roles, changing the scopes a role grants, adding a scope to an endpoint, creating users and federation are development-time work: `RoleSeed`, the endpoint's `scope`, and `tuvl iam`. None of them is reachable over HTTP in production.
 
-**A manager cannot hand out access they do not hold.** Whoever can change membership could otherwise add themselves to a stronger role. So a caller without `iam:admin` may change a role only if every scope the role grants is one they hold themselves, and never a role that carries `iam:admin` or `roles:manage`: those change hands through an administrator or `tuvl iam`. A refused change answers `403` and names the reason. The last-administrator rule above applies here too (`409`). Every change is logged as an `auth.iam.roles` event with the acting user, the role and the user.
+**A manager cannot hand out access they do not hold.** Whoever can change membership could otherwise add themselves to a stronger role. So a caller without `iam:admin` may change a role only if they hold it themselves and every scope it grants is one they hold, and never a role that carries `iam:admin` or `roles:manage`: those change hands through an administrator or `tuvl iam`. Holding the role itself matters because its name is also a group: a `required_group` on a workflow or an approval, and a model's `*_groups`, open to its members whatever scopes it grants. So an administrator (or `tuvl iam roles add-user`) puts a manager in each role they are to look after. Nobody holds a disabled role, so a manager can disable a role they hold, and an administrator enables it again. A refused change answers `403` and names the reason. The last-administrator rule above applies here too (`409`). Every change is logged as an `auth.iam.roles` event with the acting user, the role and the user.
 
 From TypeScript, `@tuvl/client` wraps these routes as `client.roles()`.
 

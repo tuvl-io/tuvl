@@ -99,7 +99,7 @@ async def _manageable(session: AsyncSession, caller: TokenUser, role_id: uuid.UU
         raise HTTPException(status_code=404, detail="Role not found.")
     scopes = await iam_service.load_role_scopes(session, role_id)
     try:
-        iam_service.check_can_manage_role(caller.scopes, role.name, scopes)
+        iam_service.check_can_manage_role(caller.scopes, caller.groups, role.name, scopes)
     except ForbiddenError as exc:
         raise _fail(exc) from exc
     return role
