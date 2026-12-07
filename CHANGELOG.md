@@ -64,6 +64,12 @@ pip install "tuvl==2.2.0"                         # the production engine only
   But a role's name is also the group that a workflow's or an approval's `required_group` and a model's `*_groups`
   ask for: a manager could add themselves to `cfo` and decide approvals as one. A caller without `iam:admin` now
   changes a role only if they hold it themselves (and, as before, hold every scope it grants).
+- **A tool call that waits for approval runs only when it was approved.** A loop that was resumed ran its waiting
+  call for every closed request that was not a rejection. An abort of a waiting run cancels the request, and a
+  steer or a pause sent before a worker picked the abort up replaces it: the loop then ran the call nobody had
+  approved, with `runs:control` alone (the approval's group, scope and requester rule were never asked). A loop now
+  runs the call only after an `approve` or `edit` decision; a step whose request was cancelled ends with `aborted`,
+  and so does a loop whose pause was cancelled.
 - **Patched development tools in the Insight UI build.** The lockfile resolved `cross-spawn` 7.0.6 and `minimatch`
   11.0.9 under ESLint (one critical, two high and one low advisory: GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh,
   GHSA-w3gc-668g-rf8f, GHSA-3924-r96c-gp9w; command injection on Windows and a cache bypass). They are build tools

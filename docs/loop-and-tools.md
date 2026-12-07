@@ -73,6 +73,9 @@ still run one at a time (they share the run's database session).
    `POST /api/approvals/{id}` `{ decision: approve | edit | reject, edited_args?, message? }`.
 4. The run is re-queued; approve/edit executes the call, reject returns the rejection to the model.
 
+Nothing else runs the call. An abort cancels the request, and the step then ends with `aborted` even when a
+steer or a pause replaced the abort before a worker picked it up.
+
 ## Outcome
 
 The final turn must return the `outputs` schema plus `outcome: enum[<normal route keys>]`; the
