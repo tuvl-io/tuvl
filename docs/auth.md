@@ -91,7 +91,7 @@ verify_token / verify_bearer_token
     ├── dev-mode shortcut: dev key → synthetic iam:admin claims   (§9)
     ├── decode_token: signature (EdDSA only), issuer, sub/iat/iss present, exp
     ├── token_blacklist.refusal(token, claims)   ← Redis, or Postgres when no Redis is deployed
-    │     ├── revoked?                           ← jti (Postgres) / SHA-256 of the token (Redis)
+    │     ├── revoked?                           ← by the token's jti, in either store
     │     └── issued before the user's sessions ended? ← iat vs sessions ended at
             │
             ▼
@@ -155,7 +155,7 @@ the next sign-in. Tokens without `iat` (minted before this existed) count as old
 
 Revocation and session end (`tuvl/core/auth/blacklist.py`) live in one of two places, chosen by the deployment:
 
-- **Redis**, when the project has a `type: redis` datasource and it is reachable: keys `tuvl:blacklist:<sha256 of the token>` and `tuvl:sessions-ended:<user id>`, with an expiry matching the token lifetime (none for a token that has no `exp`). A check is one round trip. Keep Redis persistent, or a restart forgets what it held.
+- **Redis**, when the project has a `type: redis` datasource and it is reachable: keys `tuvl:blacklist:<the token's jti>` and `tuvl:sessions-ended:<user id>`, with an expiry matching the token lifetime (none for a token that has no `exp`). A check is one round trip. Keep Redis persistent, or a restart forgets what it held.
 - **Postgres**, on the primary datasource, when there is no Redis datasource: tables `tuvl_system_iam_revoked_tokens` (the token's `jti`, removed once the token would have expired) and `tuvl_system_iam_session_ends` (one row per user, which outlives a deleted user). A write is made in the transaction of the change that caused it, so they commit or roll back together. A worker keeps its own answer for `TUVL_SESSION_CACHE_SECONDS` (default 5; `0` asks the database on every request); a change made in another worker or by `tuvl iam` is seen within that time, a change in the same process at once.
 
 Either way a revocation or session end made by one worker, by `tuvl iam` in a process of its own, or before a restart, is seen by every other worker. `tuvl iam` selects the store the same way the server does; if a Redis datasource is configured but cannot be reached from where the command runs it refuses to change access, rather than record the change where the server does not look. If the server cannot reach Redis at boot it logs `redis.unreachable.fallback_postgres` and uses Postgres (`TUVL_REQUIRE_REDIS=true` refuses to boot instead).

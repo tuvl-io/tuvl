@@ -41,6 +41,13 @@ pip install "tuvl==2.2.0"                         # the production engine only
 
 ### Security
 
+- **With Redis as the session store, a logged-out token stays logged out however it is written.** Redis kept a
+  revocation (`POST /auth/logout`, the old token of `POST /auth/refresh`) under the hash of the token's text, and
+  the same token with `==` added after its signature is read as the same token but hashes differently: a logged-out
+  token worked again until it expired, and could be refreshed. A revocation is now kept under the token's `jti` in
+  Redis as it is in Postgres, and a token without a `jti` (one the engine did not mint) is known by its signed part
+  in either store. Revocations written by an earlier release still hold. Session ends (a disabled or deleted user, a
+  role or scope taken away, a password change) were never affected.
 - **Patched development tools in the Insight UI build.** The lockfile resolved `cross-spawn` 7.0.6 and `minimatch`
   11.0.9 under ESLint (one critical, two high and one low advisory: GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh,
   GHSA-w3gc-668g-rf8f, GHSA-3924-r96c-gp9w; command injection on Windows and a cache bypass). They are build tools
