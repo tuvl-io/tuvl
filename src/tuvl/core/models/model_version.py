@@ -92,6 +92,7 @@ async def apply_db_enabled_overrides() -> None:
             loader._register_model_from_dict(
                 {**cfg, "enabled": True},
                 filename=f"<admin-toggle {row.name}@{row.schema_version}>",
+                replace=True,
             )
             logger.info(
                 "model_versions.override.activated",

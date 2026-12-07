@@ -60,6 +60,11 @@ pip install "tuvl==2.2.0"                         # the production engine only
 
 ### Security
 
+- **A second document for the same model no longer replaces the first.** Two versions of a model that differ in
+  shape already stopped the load; two documents with the same name and version did not: the last file read won,
+  and with it its list of `secure` fields, so a stale copy that marks fewer fields returned the others to every
+  reader. A second document for a model and version, and a second model on the same table, now stop the load with
+  a message that names both.
 - **An agent input named like a `secure` field is masked in the prompt.** Masking looked inside each input's
   value and never at the input's own name, so `ssn: str` passed to an `llm` or `loop` agent reached the model as
   it was, where `customer.ssn` was masked. `policy.allow_secure_to_llm` still lets values through.
