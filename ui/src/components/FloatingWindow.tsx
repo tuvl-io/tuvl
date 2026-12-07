@@ -65,7 +65,7 @@ export function FloatingWindow({ title, label, storageKey, onClose, actions, chi
     return () => window.removeEventListener('resize', onResize)
   }, [])
 
-  const begin = (edge: Edge | 'move') => (e: React.PointerEvent) => {
+  const begin = (edge: Edge | 'move', e: React.PointerEvent) => {
     if (maximized || e.button !== 0) return
     if (edge === 'move' && (e.target as HTMLElement).closest('button, select, input, a')) return
     e.preventDefault()
@@ -99,7 +99,7 @@ export function FloatingWindow({ title, label, storageKey, onClose, actions, chi
   return (
     <div role="dialog" aria-label={label} style={style}
       className={`fixed z-50 flex flex-col bg-slate-950 border border-slate-700 shadow-2xl shadow-black/60 ${maximized ? '' : 'rounded-lg'}`}>
-      <div onPointerDown={begin('move')} onDoubleClick={(e) => { if (!(e.target as HTMLElement).closest('button')) setMaximized((m) => !m) }}
+      <div onPointerDown={(e) => begin('move', e)} onDoubleClick={(e) => { if (!(e.target as HTMLElement).closest('button')) setMaximized((m) => !m) }}
         className={`flex items-center gap-2 px-3 h-10 shrink-0 border-b border-slate-800 bg-slate-900 select-none ${maximized ? '' : 'rounded-t-lg cursor-move'}`}>
         <div className="flex-1 min-w-0 flex items-center gap-2 text-xs">{title}</div>
         {actions}
@@ -112,7 +112,7 @@ export function FloatingWindow({ title, label, storageKey, onClose, actions, chi
       </div>
       <div className="flex-1 min-h-0">{children}</div>
       {!maximized && EDGES.map((edge) => (
-        <div key={edge} aria-hidden="true" onPointerDown={begin(edge)} className={`absolute ${EDGE_CLASS[edge]}`} />
+        <div key={edge} aria-hidden="true" onPointerDown={(e) => begin(edge, e)} className={`absolute ${EDGE_CLASS[edge]}`} />
       ))}
     </div>
   )
