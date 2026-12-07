@@ -27,7 +27,7 @@ from tuvl.core.bootstrap import VALID_DEPLOYMENT_MODES
 from tuvl.core.config_loader import PROCESS_ORDER as _RUNTIME_KINDS
 from tuvl.core.config_loader import SKIP_KINDS as _RUNTIME_SKIP_KINDS
 from tuvl.core.config_loader import walk_yaml_files
-from tuvl.core.engine.guardrails import GUARDRAIL_CHECKS
+from tuvl.core.engine.guardrails import GUARDRAIL_CHECKS, spec_problems
 from tuvl.core.models.loader import TYPE_MAP
 from tuvl.core.system_config import (
     API_DOCS_MODES,
@@ -1035,6 +1035,12 @@ def _validate_artifacts(
                     result.error(label, f"[{name}] checks[{i}]: max_chars requires 'limit'")
                 elif ck == "json_schema" and not isinstance(check.get("schema"), dict):
                     result.error(label, f"[{name}] checks[{i}]: json_schema requires 'schema'")
+                else:
+                    # whatever else the engine would refuse at load (a keyword it does not apply, …)
+                    for problem in spec_problems({"checks": [check]}):
+                        result.error(
+                            label, f"[{name}] {problem.replace('checks[0]', f'checks[{i}]')}"
+                        )
         version = (data.get("metadata") or {}).get("version", 1)
         _record(label, str(name), str(type_), version if isinstance(version, int) else 1)
 

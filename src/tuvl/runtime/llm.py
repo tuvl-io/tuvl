@@ -96,10 +96,16 @@ def fence(value: str, **attrs: str) -> str:
 
 
 def _masked(view: dict[str, Any]) -> dict[str, Any]:
-    """*view* as a model may see it: every ``secure`` field's value replaced by ``*****``."""
+    """*view* as a model may see it: every ``secure`` field's value replaced by ``*****``, whether the
+    field is an input of its own or sits inside one."""
+    from tuvl.core.engine.masking import _REDACTED
+    from tuvl.core.models import loader
     from tuvl.core.models.secure import mask_for_model
 
-    return {key: mask_for_model(value) for key, value in view.items()}
+    names = loader.SECURE_FIELDS
+    return {
+        key: _REDACTED if key in names else mask_for_model(value) for key, value in view.items()
+    }
 
 
 def _input_block(agent: Any, view: dict[str, Any]) -> str:
@@ -164,12 +170,12 @@ async def _guard(refs: list[str], content: str, gate: str, agent_id: str) -> str
     an ``error`` (``judge_uncertain`` / ``judge_unavailable``)."""
     if not refs:
         return content
-    from tuvl.core.artifacts.registry import ARTIFACT_REGISTRY, parse_ref
+    from tuvl.core.artifacts.registry import lookup, parse_ref
     from tuvl.core.engine.guardrails import GuardrailViolationError, run_guardrails
     from tuvl.runtime import judges
 
     for ref in refs:
-        entry = ARTIFACT_REGISTRY.get(parse_ref(ref)[0])
+        entry = lookup(parse_ref(ref)[0])
         if entry is None or entry.type != "judge":
             content = await run_guardrails([ref], content, gate=gate, step_id=agent_id)
             continue

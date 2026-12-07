@@ -43,6 +43,12 @@ logger = structlog.get_logger(__name__)
 COLLECTION_REGISTRY: dict[str, dict[str, Any]] = {}
 
 
+def _first(name: str, filename: str) -> None:
+    """Refuse a second declaration of *name*: the last one read used to win without a word."""
+    if name in COLLECTION_REGISTRY:
+        raise ValueError(f"Collection '{name}' is declared twice (again in {filename}). Keep one.")
+
+
 def _register_collection_from_dict(data: dict[str, Any], filename: str = "<unknown>") -> None:
     """Register entries from a ``CollectionRegistry`` or ``CollectionConfig`` dict."""
     kind = data.get("kind")
@@ -56,6 +62,7 @@ def _register_collection_from_dict(data: dict[str, Any], filename: str = "<unkno
         if not name:
             logger.warning("collection.config.missing_name", file=filename)
             return
+        _first(name, filename)
         COLLECTION_REGISTRY[name] = {
             "name": name,
             "description": spec.get("description", ""),
@@ -76,6 +83,7 @@ def _register_collection_from_dict(data: dict[str, Any], filename: str = "<unkno
         if not name:
             logger.warning("collection.registry.entry_missing_name")
             continue
+        _first(name, filename)
         COLLECTION_REGISTRY[name] = {
             "name": name,
             "description": entry.get("description", ""),

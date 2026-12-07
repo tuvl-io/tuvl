@@ -23,9 +23,18 @@ _EXTRA_BLOCKED = tuple(
         "2002::/16",  # 6to4: embeds an IPv4 address
     )
 )
-#: where a cloud provider answers with the instance's credentials; no destination is ever worth that
+#: where a cloud provider answers with the instance's credentials or configuration; no destination is
+#: ever worth that. The last two are public-looking addresses that only answer from inside a VM: Azure's
+#: WireServer and Oracle's metadata service.
 _METADATA = tuple(
-    ipaddress.ip_network(n) for n in ("169.254.0.0/16", "fd00:ec2::/32", "100.100.100.200/32")
+    ipaddress.ip_network(n)
+    for n in (
+        "169.254.0.0/16",
+        "fd00:ec2::/32",
+        "100.100.100.200/32",
+        "168.63.129.16/32",
+        "192.0.0.192/32",
+    )
 )
 _INTERNAL_SUFFIXES = (".local", ".localhost", ".internal", ".intranet", ".lan", ".home", ".corp")
 

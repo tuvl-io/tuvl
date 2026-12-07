@@ -282,7 +282,7 @@ async def test_a_file_can_be_stored_for_the_run_form(
         {
             "kind": "Storage",
             "metadata": {"name": "inbox"},
-            "spec": {"provider": "local", "root": str(tmp_path / "blobs")},
+            "spec": {"provider": "local", "root": str(tmp_path / "data" / "blobs")},
         }
     )
     try:

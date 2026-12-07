@@ -15,6 +15,7 @@ grant — the same trust model as agent tools.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -28,8 +29,9 @@ logger = structlog.get_logger(__name__)
 
 ARTIFACT_REF_RE = re.compile(r"^artifact://([A-Za-z0-9][A-Za-z0-9_.-]*)(?:@(\d+))?$")
 
-#: Lower rank wins a name collision (boot warns on shadowing).
-SOURCE_PRECEDENCE: dict[str, int] = {"file": 0, "db": 1, "external": 2}
+#: Lower rank wins a name collision (boot warns on shadowing). An upload comes last: it never replaces
+#: what was checked in or what a pack's hash pins.
+SOURCE_PRECEDENCE: dict[str, int] = {"file": 0, "external": 1, "db": 2}
 
 
 class ArtifactResolutionError(ValueError):
@@ -64,12 +66,46 @@ class ArtifactEntry:
         return max(enabled) if enabled else max(self.versions, default=0)
 
 
-# name → entry (one source per name; collision precedence file → db → external)
+# name → entry (one source per name; collision precedence file → external → db)
 ARTIFACT_REGISTRY: dict[str, ArtifactEntry] = {}
+
+#: Multi-tenant mode: each tenant's uploaded artifacts, tenant → name → entry. Files and packs are the
+#: project's and stay in ``ARTIFACT_REGISTRY`` for everyone; an upload belongs to the tenant that made it.
+TENANT_REGISTRY: dict[str, dict[str, ArtifactEntry]] = {}
+
+
+def upload_tenant() -> str | None:
+    """Whose uploads apply now: the bound tenant in multi-tenant mode (``""`` when none is bound, which
+    sees only what the project ships), ``None`` in single-tenant mode."""
+    import tuvl.core.bootstrap as bootstrap
+
+    if bootstrap.LOCKED_DEPLOYMENT_MODE != "multi_tenant":
+        return None
+    from tuvl.core.context import current_tenant_id
+
+    return current_tenant_id.get("")
+
+
+def lookup(name: str) -> ArtifactEntry | None:
+    """The artifact *name* as the running task sees it: the project's, else its own tenant's upload."""
+    shared = ARTIFACT_REGISTRY.get(name)
+    tenant = upload_tenant()
+    if shared is not None or tenant is None:
+        return shared
+    return TENANT_REGISTRY.get(tenant, {}).get(name)
+
+
+def visible() -> dict[str, ArtifactEntry]:
+    """Every artifact the running task sees (see :func:`lookup`)."""
+    tenant = upload_tenant()
+    if tenant is None:
+        return dict(ARTIFACT_REGISTRY)
+    return {**TENANT_REGISTRY.get(tenant, {}), **ARTIFACT_REGISTRY}
 
 
 def content_hash(content: Any) -> str:
-    raw = content if isinstance(content, str) else repr(sorted(str(content)))
+    """The identity of an artifact's content: prose as it is, a structured spec as canonical JSON."""
+    raw = content if isinstance(content, str) else json.dumps(content, sort_keys=True, default=str)
     return hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()
 
 
@@ -84,13 +120,27 @@ def register_artifact(
     enabled: bool = True,
     path: Path | None = None,
     mtime: float | None = None,
+    tenant: str | None = None,
 ) -> None:
     """Register one artifact version, enforcing name-collision precedence.
 
     A name owned by a higher-precedence source shadows later sources entirely
-    (warned, never merged) — a checked-in file always beats a remote pack.
+    (warned, never merged): a checked-in file beats a remote pack, and both beat an upload.
+
+    In multi-tenant mode an upload (``source="db"``) is registered for *tenant* (the bound one when not
+    given) and no other.
     """
-    entry = ARTIFACT_REGISTRY.get(name)
+    registry = ARTIFACT_REGISTRY
+    owner = (tenant if tenant is not None else upload_tenant()) if source == "db" else None
+    if owner is not None:
+        shared = ARTIFACT_REGISTRY.get(name)
+        if shared is not None:
+            logger.warning(
+                "artifact.shadowed", name=name, kept_source=shared.source, shadowed_source=source
+            )
+            return
+        registry = TENANT_REGISTRY.setdefault(owner, {})
+    entry = registry.get(name)
     if entry is not None and entry.source != source:
         if SOURCE_PRECEDENCE[entry.source] <= SOURCE_PRECEDENCE[source]:
             logger.warning(
@@ -109,7 +159,7 @@ def register_artifact(
         entry = None
     if entry is None:
         entry = ArtifactEntry(name=name, type=type_, description=description)
-        ARTIFACT_REGISTRY[name] = entry
+        registry[name] = entry
     if description and not entry.description:
         entry.description = description
     entry.versions[version] = ArtifactVersion(
@@ -143,6 +193,10 @@ def _dev_refresh(av: ArtifactVersion) -> None:
     restarts on ``*.yaml``)."""
     if av.source != "file" or av.path is None:
         return
+    from tuvl.core.config import settings
+
+    if not settings.tuvl_dev_mode:
+        return  # a production server serves what it started with
     try:
         mtime = av.path.stat().st_mtime
     except OSError:
@@ -162,7 +216,7 @@ def _dev_refresh(av: ArtifactVersion) -> None:
 
 def get_version(name: str, version: int | None, *, where: str) -> ArtifactVersion:
     """Resolve a name + optional pinned version to one enabled version."""
-    entry = ARTIFACT_REGISTRY.get(name)
+    entry = lookup(name)
     if entry is None:
         raise ArtifactResolutionError(
             f"{where}: unknown artifact '{name}' — no artifact with this name is "
@@ -189,7 +243,7 @@ def resolve_prose(value: str, *, site: str, where: str) -> str:
     if not is_artifact_ref(value):
         return value
     name, version = parse_ref(value)
-    entry = ARTIFACT_REGISTRY.get(name)
+    entry = lookup(name)
     av = get_version(name, version, where=where)
     allowed = REF_SITE_COMPAT.get(site, PROSE_TYPES)
     if entry is not None and entry.type not in allowed:
@@ -205,7 +259,7 @@ def resolve_prose(value: str, *, site: str, where: str) -> str:
 def resolve_structured(value: str, *, site: str, where: str) -> dict[str, Any]:
     """Resolve an ``artifact://`` ref to a structured artifact's spec dict."""
     name, version = parse_ref(value)
-    entry = ARTIFACT_REGISTRY.get(name)
+    entry = lookup(name)
     av = get_version(name, version, where=where)
     allowed = REF_SITE_COMPAT.get(site, frozenset())
     if entry is not None and entry.type not in allowed:

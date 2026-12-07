@@ -188,6 +188,7 @@ async def test_in_development_the_reloader_is_stopped_and_the_process_exits(monk
     killed: list[tuple[int, int]] = []
     exited: list[int] = []
     monkeypatch.setattr(settings, "tuvl_dev_mode", True)
+    monkeypatch.setenv("TUVL_DEV_RELOADER", "1")  # set by `tuvl dev` for its children
     monkeypatch.setattr(app_module.os, "getppid", lambda: 4242)
     monkeypatch.setattr(app_module.os, "kill", lambda pid, sig: killed.append((pid, sig)))
     monkeypatch.setattr(app_module.os, "_exit", lambda code: exited.append(code))
@@ -206,3 +207,109 @@ async def test_in_production_the_startup_fails_without_touching_the_parent(monke
     with pytest.raises(postgres.PostgresStartupError, match="down"):
         await app_module._database_unreachable(postgres.PostgresStartupError("down"))
     assert killed == []
+
+
+async def test_model_versions_are_recorded_once_by_replicas_and_survive_a_date_default(
+    pg_engine: AsyncEngine,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two replicas on a new database both inserted the same rows and one died on the unique constraint;
+    and YAML reads ``default: 2024-01-01`` as a date, which json.dumps refused."""
+    import datetime as dt
+    import json
+
+    from tuvl.core.models import loader as model_loader
+    from tuvl.core.models.model_version import ModelVersion, sync_model_versions
+
+    table = ModelVersion.__table__  # type: ignore[attr-defined]
+    document = {
+        "kind": "ModelDefinition",
+        "metadata": {"name": "Contract"},
+        "spec": {"fields": [{"name": "starts_on", "type": "date", "default": dt.date(2024, 1, 1)}]},
+    }
+    monkeypatch.setattr(model_loader, "MODEL_VERSION_REGISTRY", {"Contract": {"v1": document}})
+    monkeypatch.setattr(postgres, "_engines_rw", {"main": pg_engine})
+    monkeypatch.setattr(postgres, "_PRIMARY_DS", "main")
+    async with pg_engine.begin() as conn:
+        await conn.run_sync(lambda c: table.drop(c, checkfirst=True))
+        await conn.run_sync(table.create)
+    try:
+        await asyncio.gather(*(sync_model_versions() for _ in range(6)))
+        async with pg_engine.begin() as conn:
+            await conn.execute(sa.update(table).values(enabled=False))  # an administrator's toggle
+        await sync_model_versions()  # the next start keeps it
+        async with pg_engine.connect() as conn:
+            rows = (
+                await conn.execute(sa.select(table.c.name, table.c.enabled, table.c.config_json))
+            ).all()
+        assert [(r.name, r.enabled) for r in rows] == [("Contract", False)]
+        assert json.loads(rows[0].config_json)["spec"]["fields"][0]["default"] == "2024-01-01"
+    finally:
+        async with pg_engine.begin() as conn:
+            await conn.run_sync(lambda c: table.drop(c, checkfirst=True))
+
+
+async def test_a_toggle_that_cannot_be_applied_does_not_stop_the_start(
+    pg_engine: AsyncEngine,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An administrator turned on a version that shares a table with an enabled one of another shape:
+    the next start raised in init_db and the server could not come up to undo it."""
+    import sqlmodel
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+    from sqlmodel.ext.asyncio.session import AsyncSession
+    from structlog.testing import capture_logs
+
+    from tuvl.core.models import loader as model_loader
+    from tuvl.core.models.model_version import ModelVersion, apply_db_enabled_overrides
+
+    def document(version: str, enabled: bool, extra: list[dict[str, Any]]) -> dict[str, Any]:
+        fields = [{"name": "id", "type": "uuid", "primary_key": True}, *extra]
+        return {
+            "kind": "ModelDefinition",
+            "enabled": enabled,
+            "metadata": {"name": "Toggled", "schema_version": version},
+            "spec": {"tablename": "toggled", "fields": fields},
+        }
+
+    for name in (
+        "MODEL_REGISTRY",
+        "MODEL_VERSION_REGISTRY",
+        "MODEL_DATASOURCE_MAP",
+        "MODEL_RELATIONS",
+    ):
+        monkeypatch.setattr(model_loader, name, {})
+    monkeypatch.setattr(model_loader, "SCHEMA_REGISTRY", {})
+    monkeypatch.setattr(sqlmodel.SQLModel, "metadata", sa.MetaData())
+    model_loader._register_model_from_dict(document("v1", True, []), "v1.yaml")
+    model_loader._register_model_from_dict(
+        document("v2", False, [{"name": "score", "type": "integer", "required": True}]), "v2.yaml"
+    )
+    table = ModelVersion.__table__  # type: ignore[attr-defined]
+    monkeypatch.setattr(postgres, "_engines_rw", {"main": pg_engine})
+    monkeypatch.setattr(
+        postgres,
+        "_sessions_rw",
+        {"main": async_sessionmaker(pg_engine, class_=AsyncSession, expire_on_commit=False)},
+    )
+    monkeypatch.setattr(postgres, "_PRIMARY_DS", "main")
+    async with pg_engine.begin() as conn:
+        await conn.run_sync(lambda c: table.drop(c, checkfirst=True))
+    await apply_db_enabled_overrides()  # a first start: no table yet, nothing to apply
+    async with pg_engine.begin() as conn:
+        await conn.run_sync(table.create)
+        await conn.execute(
+            sa.insert(table).values(
+                name="Toggled", schema_version="v2", enabled=True, config_json="{}"
+            )
+        )
+    try:
+        with capture_logs() as logs:
+            await apply_db_enabled_overrides()
+        assert [e["event"] for e in logs if e["log_level"] == "error"] == [
+            "model_versions.override.refused"
+        ]
+        assert model_loader.MODEL_REGISTRY["Toggled"].__schema_version__ == "v1"  # type: ignore[attr-defined]
+    finally:
+        async with pg_engine.begin() as conn:
+            await conn.run_sync(lambda c: table.drop(c, checkfirst=True))

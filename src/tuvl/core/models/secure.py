@@ -65,7 +65,7 @@ def strip_hidden(model_name: str, data: Any, scopes: Collection[str]) -> Any:
 
 def mask_for_model(value: Any) -> Any:
     """*value* as JSON data with every ``secure`` field's value replaced by ``*****``, for text a model will read."""
-    from tuvl.core.engine.masking import mask_secure_json
+    from tuvl.core.engine.masking import _REDACTED, mask_secure_json
     from tuvl.core.models import loader
 
     names = set(loader.SECURE_FIELDS)
@@ -74,5 +74,5 @@ def mask_for_model(value: Any) -> Any:
     try:
         data = json.loads(json.dumps(value, default=str))
     except (TypeError, ValueError):
-        return value
+        return _REDACTED  # what cannot be looked into is not shown
     return mask_secure_json(data, names) if isinstance(data, dict | list) else data

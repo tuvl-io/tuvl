@@ -211,6 +211,19 @@ def schedulable() -> dict[str, str]:
     return schedules
 
 
+#: When the loop is next due to wake; ``None`` while it does not run.
+_next_wake: datetime | None = None
+
+
+def loop_state(stall_seconds: float) -> str | None:
+    """``running`` or ``stalled`` for ``/health``: stalled when a fire is overdue by *stall_seconds*.
+    ``None`` where the loop does not run (no workflow has a schedule)."""
+    if _next_wake is None:
+        return None
+    late = (datetime.now(UTC) - _next_wake).total_seconds()
+    return "stalled" if late > stall_seconds else "running"
+
+
 async def scheduler_loop() -> None:
     """Lifespan background task — see module docstring."""
     schedules = schedulable()
@@ -229,12 +242,17 @@ async def scheduler_loop() -> None:
         except Exception:  # an expression that never matches must not stop the other schedules
             logger.exception("scheduler.schedule_dropped", workflow=name, cron=expr)
 
-    while next_fire:
-        try:
-            await _wait_and_fire(iterators, next_fire)
-        except Exception:
-            logger.exception("scheduler.tick_failed")
-            await asyncio.sleep(5)
+    global _next_wake
+    try:
+        while next_fire:
+            _next_wake = min(next_fire.values())
+            try:
+                await _wait_and_fire(iterators, next_fire)
+            except Exception:
+                logger.exception("scheduler.tick_failed")
+                await asyncio.sleep(5)
+    finally:
+        _next_wake = None
     logger.error("scheduler.no_schedules_left")
 
 

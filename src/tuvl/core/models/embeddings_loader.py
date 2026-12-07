@@ -54,6 +54,12 @@ def _endpoint(spec: dict[str, Any]) -> dict[str, Any]:
     return {k: spec[k] for k in ("api_base", "api_key") if spec.get(k)}
 
 
+def _first(name: str, filename: str) -> None:
+    """Refuse a second declaration of *name*: the last one read used to win without a word."""
+    if name in EMBEDDING_REGISTRY:
+        raise ValueError(f"Embedding '{name}' is declared twice (again in {filename}). Keep one.")
+
+
 def _register_embedding_from_dict(data: dict[str, Any], filename: str = "<unknown>") -> None:
     """Register all entries from a parsed ``EmbeddingRegistry`` (or ``EmbeddingConfig``) dict."""
     kind = data.get("kind")
@@ -67,6 +73,7 @@ def _register_embedding_from_dict(data: dict[str, Any], filename: str = "<unknow
         if not name:
             logger.warning("embedding.config.missing_name", file=filename)
             return
+        _first(name, filename)
         EMBEDDING_REGISTRY[name] = {
             "name": name,
             "provider": spec.get("provider", ""),
@@ -89,6 +96,7 @@ def _register_embedding_from_dict(data: dict[str, Any], filename: str = "<unknow
         if not name:
             logger.warning("embedding.registry.entry_missing_name")
             continue
+        _first(name, filename)
         EMBEDDING_REGISTRY[name] = {
             "name": name,
             "provider": entry.get("provider", ""),

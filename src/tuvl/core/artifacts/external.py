@@ -13,15 +13,16 @@ Each source is a ``.tar.gz`` of prose ``.md`` (front-matter) and structured
 ``sha256`` before anything enters the registry, then unpacked into the
 hash-keyed disk cache ``.tuvl/artifacts/cache/<sha256>/`` — a warm cache means
 offline restarts, and a tampered re-fetch can never shadow a pinned artifact.
-External artifacts sit LAST in the name-collision precedence: a checked-in
-file always beats a remote pack.
+In the name-collision precedence a checked-in file beats a remote pack, and a pack beats an upload.
 """
 
 from __future__ import annotations
 
 import hashlib
 import io
+import os
 import pathlib
+import shutil
 import tarfile
 from typing import Any
 
@@ -95,21 +96,45 @@ def _register_cached_dir(cache_dir: pathlib.Path, source_name: str) -> int:
     return count
 
 
+#: Largest pack the engine downloads: it is held in memory until its hash is checked.
+MAX_PACK_BYTES = 64 * 1024 * 1024
+
+
 async def _fetch(url: str) -> bytes:
     from tuvl.core.infra.http_client import get_http_client
 
     client = get_http_client(timeout=60)
-    response = await client.get(url)
-    response.raise_for_status()
-    return response.content
+    chunks: list[bytes] = []
+    size = 0
+    async with client.stream("GET", url) as response:
+        response.raise_for_status()
+        async for chunk in response.aiter_bytes():
+            size += len(chunk)
+            if size > MAX_PACK_BYTES:
+                raise ValueError(f"the pack is larger than {MAX_PACK_BYTES} bytes")
+            chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def _unpack(archive: bytes, dest: pathlib.Path) -> None:
-    dest.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
-        # filter="data" refuses absolute paths, traversal, links — a hostile
-        # archive cannot write outside the cache dir.
-        tar.extractall(dest, filter="data")
+    """Extract beside *dest* and rename: the cache holds a pack whole or not at all. A directory left
+    half-filled by an extraction that stopped would be taken for a warm cache at every later start."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    partial = dest.with_name(f".{dest.name}.{os.getpid()}.partial")
+    shutil.rmtree(partial, ignore_errors=True)
+    try:
+        partial.mkdir()
+        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+            # filter="data" refuses absolute paths, traversal, links — a hostile
+            # archive cannot write outside the cache dir.
+            tar.extractall(partial, filter="data")
+        try:
+            partial.rename(dest)
+        except OSError:
+            if not dest.is_dir():  # another process put the same pack there first
+                raise
+    finally:
+        shutil.rmtree(partial, ignore_errors=True)
 
 
 async def load_external_artifacts() -> None:

@@ -128,8 +128,10 @@ async def _database_unreachable(exc: PostgresStartupError) -> None:
         raise exc
     import signal as _signal
 
+    # only the reloader of ``tuvl dev``, which marks its children: another parent (make, a wrapper
+    # script, an IDE's runner) is not ours to stop
     parent = os.getppid()
-    if parent and parent != 1:
+    if os.environ.get("TUVL_DEV_RELOADER") == "1" and parent and parent != 1:
         os.kill(parent, _signal.SIGTERM)
     os._exit(1)
 
@@ -143,6 +145,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         project=settings.project_dir,
         db=f"{settings.postgres_host}:{settings.postgres_port}/{settings.postgres_db}",
     )
+    config_problem = settings.project_config_error()
+    if config_problem and settings.is_production:
+        raise RuntimeError(f"refusing to start — {config_problem}")
     if not settings.env_is_known:
         logger.warning(
             "settings.unknown_env",
@@ -173,7 +178,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         get_rsa_key()
 
     logger.info("Loading all configurations")
-    load_all_configs(include_dev_documents=not settings.is_production)
+    load_all_configs(
+        include_dev_documents=not settings.is_production, strict=settings.is_production
+    )
+    from tuvl import storage
+
+    storage.check_local_roots()
     from tuvl.core.oidc.connector import check_providers_loaded
 
     check_providers_loaded()
@@ -228,9 +238,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     except PostgresStartupError as exc:
         await _database_unreachable(exc)
 
-    from tuvl.core.datasources.rls import warn_if_role_bypasses_rls
+    from tuvl.core.datasources.rls import check_tenant_isolation_at_boot
 
-    await warn_if_role_bypasses_rls()
+    await check_tenant_isolation_at_boot(production=settings.is_production)
 
     logger.info("Syncing model versions to DB")
     from tuvl.core.models.model_version import sync_model_versions
@@ -302,6 +312,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await _aclose_http_clients()
     await _llm.aclose()
     await _webhook_dispatcher.aclose()
+    from tuvl import storage as _storage
+
+    await _storage.close_all()
     publishing = getattr(app.state, "oidc_publish", None)
     if publishing is not None:
         publishing.cancel()
@@ -401,6 +414,30 @@ def create_app(*, bundle: Any = None) -> FastAPI:
     return app
 
 
+def _unhealthy_loops(app: FastAPI) -> dict[str, str]:
+    """The scheduler and the webhook dispatcher, where this process runs them and one is ``stopped``
+    (its task ended on an error) or ``stalled`` (it has not come round for the stall time)."""
+    from tuvl.core.engine import scheduler
+    from tuvl.webhooks import dispatcher
+
+    out: dict[str, str] = {}
+    loops = (
+        ("scheduler", "workflow_scheduler", scheduler),
+        ("webhooks", "webhook_dispatcher", dispatcher),
+    )
+    for name, attribute, module in loops:
+        task = getattr(app.state, attribute, None)
+        if task is None:
+            continue
+        if task.done():
+            # the scheduler ends by itself where no workflow has a schedule
+            if task.cancelled() or task.exception() is not None:
+                out[name] = "stopped"
+        elif module.loop_state(settings.tuvl_worker_stall_seconds) == "stalled":
+            out[name] = "stalled"
+    return out
+
+
 def _meta_routes(app: FastAPI, system_in_docs: bool) -> None:
     @app.get(
         "/",
@@ -429,8 +466,9 @@ def _meta_routes(app: FastAPI, system_in_docs: bool) -> None:
         response_model=None,
     )
     async def health() -> JSONResponse:
-        """Whether this process should be restarted: 503 only when the worker's poll loop is gone or stuck.
-        A database outage does not fail it (that is ``/ready``): restarting would not help."""
+        """Whether this process should be restarted: 503 only when one of its loops is gone or stuck (the
+        worker's poll, the scheduler, the webhook dispatcher). A database outage does not fail it (that is
+        ``/ready``): restarting would not help."""
         from tuvl.core.models.requirements import MODEL_STATUS
         from tuvl.runtime import host as host_module
         from tuvl.runtime.decision import health as decision_health
@@ -441,6 +479,8 @@ def _meta_routes(app: FastAPI, system_in_docs: bool) -> None:
             state = host.worker_state(settings.tuvl_worker_stall_seconds)
             if state in ("stopped", "stalled"):
                 return JSONResponse({"status": "unhealthy", "worker": state}, status_code=503)
+        for loop, state in _unhealthy_loops(app).items():
+            return JSONResponse({"status": "unhealthy", loop: state}, status_code=503)
         models = decision_health()
         if models:
             report["decision_models"] = models

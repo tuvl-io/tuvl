@@ -97,12 +97,34 @@ PROCESS_ORDER: list[str] = [
 ]
 
 
+#: The project's data directory: local stores live under it (``./data/storage`` unless a store's ``root``
+#: says otherwise). Callers write there and an upload keeps its file name, so nothing under it is a
+#: project document, whatever it is called.
+DATA_DIR = "data"
+
+
+def is_scanned(root: pathlib.Path, path: pathlib.Path) -> bool:
+    """Whether :func:`walk_yaml_files` reads documents from the directory *path*."""
+    try:
+        parts = path.resolve().relative_to(root.resolve()).parts
+    except ValueError:
+        return False
+    if parts[:1] == (DATA_DIR,):
+        return False
+    return not any(part in _SCAN_EXCLUDE or part.startswith(".") for part in parts)
+
+
 def walk_yaml_files(root: pathlib.Path) -> Iterator[pathlib.Path]:
     """Yield every ``*.yaml`` path under *root*, skipping excluded dirs."""
+    data_dir = pathlib.Path(root, DATA_DIR)
     for dirpath, dirnames, filenames in os.walk(root):
         # Prune excluded dirs in-place so os.walk does not descend into them
         dirnames[:] = sorted(
-            d for d in dirnames if d not in _SCAN_EXCLUDE and not d.startswith(".")
+            d
+            for d in dirnames
+            if d not in _SCAN_EXCLUDE
+            and not d.startswith(".")
+            and pathlib.Path(dirpath, d) != data_dir
         )
         for fname in sorted(filenames):
             if fname.endswith(".yaml") or fname.endswith(".yml"):
@@ -124,8 +146,15 @@ def _forget_model_tables(classes: Iterable[type]) -> None:
         registry._dispose_cls(cls)
 
 
+class ProjectLoadError(RuntimeError):
+    """A project file could not be read as YAML, and the caller asked not to go on without it."""
+
+
 def load_all_configs(
-    project_dir: pathlib.Path | str | None = None, *, include_dev_documents: bool = True
+    project_dir: pathlib.Path | str | None = None,
+    *,
+    include_dev_documents: bool = True,
+    strict: bool = False,
 ) -> None:
     """Scan *project_dir* recursively and populate all registries by kind.
 
@@ -137,6 +166,10 @@ def load_all_configs(
     include_dev_documents:
         ``False`` skips ``Test`` and ``TaskPlan`` documents — a production
         server never needs them, even if one reaches the image.
+    strict:
+        A file that does not parse is logged and left out; with ``strict`` the load then raises
+        :class:`ProjectLoadError` naming every such file. A production server asks for it: without the
+        datasource, a model or a role seed it would come up as something else than what was deployed.
     """
     if project_dir is None:
         from tuvl.core.config import settings
@@ -177,6 +210,9 @@ def load_all_configs(
     from tuvl.storage.spec import STORE_REGISTRY
 
     ARTIFACT_REGISTRY.clear()
+    from tuvl.core.artifacts.db import forget_tenants
+
+    forget_tenants()
     STORE_REGISTRY.clear()
     AGENT_MODEL_REGISTRY.clear()
     _forget_model_tables(MODEL_REGISTRY.values())
@@ -211,6 +247,7 @@ def load_all_configs(
     # ── 2. Walk tree and parse all YAML files ──────────────────────────────
     by_kind: dict[str, list[tuple[dict[str, Any], str]]] = defaultdict(list)
     unknown_kinds: set[str] = set()
+    unreadable: list[str] = []
 
     for yaml_path in walk_yaml_files(root):
         try:
@@ -228,9 +265,11 @@ def load_all_configs(
                 error=str(exc),
                 hint=yaml_error_hint(exc),
             )
+            unreadable.append(f"{yaml_path.relative_to(root)}{location}")
             continue
         except OSError as exc:
             logger.error("config.yaml.read_error", file=str(yaml_path), error=str(exc))
+            unreadable.append(str(yaml_path.relative_to(root)))
             continue
 
         for data in docs:
@@ -249,6 +288,10 @@ def load_all_configs(
 
     if unknown_kinds:
         logger.debug("config.yaml.unhandled_kinds", kinds=sorted(unknown_kinds))
+    if unreadable and strict:
+        raise ProjectLoadError(
+            "refusing to start — project file(s) that are not valid YAML: " + ", ".join(unreadable)
+        )
 
     # ── 3. Dispatch in dependency order ───────────────────────────────────
     from tuvl.core.artifacts.loader import _register_artifact_from_dict
