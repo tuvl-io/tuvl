@@ -108,8 +108,9 @@ pip install "tuvl==2.2.0"                         # the production engine only
 ### Changed
 
 - `tuvl-install` points to uv's installation instructions instead of piping a downloaded script into a shell.
-- The Insight UI is built with Node.js 26, pnpm 12 and TypeScript 6, and its dependencies have minor updates (Vite
-  8.4, ESLint 10.16, CodeMirror). The unused `minimatch` override is gone.
+- The Insight UI is built with Node.js 26, pnpm 12 and TypeScript 6, and its dependencies are current: React Flow
+  (`@xyflow/react`) 13, `eslint-plugin-react-hooks` 7.1, Vite 8.4, ESLint 10.16, CodeMirror. TypeScript 7 waits for
+  `typescript-eslint` to support it. The unused `minimatch` override is gone.
 - The `postgres.engine.building` log line has one `where` field (`host:port/database`) instead of `host`, `port`
   and `database`.
 
