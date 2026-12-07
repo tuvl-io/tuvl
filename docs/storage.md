@@ -25,7 +25,7 @@ spec:
 | Field | Applies to | Description |
 |---|---|---|
 | `provider` | all | `s3`, `azure`, `gcs` or `local` |
-| `prefix` | all | Keys are confined under it; `list` never shows keys outside it |
+| `prefix` | all | Keys are confined under it; `list` never shows keys outside it. End it with `/`: the prefix is put in front of a key as text, so `uploads` also reaches `uploads-private/…` (the engine warns at load) |
 | `readonly` | all | Refuses `put`, `copy`, `delete` and `presign` with `PUT` |
 | `max_object_bytes` | all | Largest object the tool writes or reads (default 16 MiB, at most 64 MiB) |
 | `presign_max_seconds` | all | Longest lifetime of a presigned URL (default 3600) |
