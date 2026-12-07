@@ -642,8 +642,11 @@ def _validate_federation(files: list[Path], project_dir: Path, result: ValidateR
     """Kind-recognition + shape check for ``FederationProvider`` YAMLs
     (TD-14 — previously unvalidated). Returns known provider names."""
     known: set[str] = set()
+    defined_in: dict[str, str] = {}
     for yf in sorted(files):
         label = _label(project_dir, yf)
+        if yf.name.endswith((".yaml.yaml", ".yml.yaml")):
+            result.warn(label, f"file name ends in {yf.suffixes[-2]}.yaml; rename it to one .yaml")
         data, err = _load_yaml(yf)
         if err:
             result.error(label, err)
@@ -664,6 +667,13 @@ def _validate_federation(files: list[Path], project_dir: Path, result: ValidateR
             result.error(label, "metadata.name is required")
             continue
         known.add(name)
+        if name in defined_in:
+            result.error(
+                label,
+                f"[{name}] is also defined in {defined_in[name]}; the engine loads only one of them, "
+                "so delete or rename one",
+            )
+        defined_in.setdefault(name, label)
 
         spec = data.get("spec") or {}
         if not spec.get("provider"):

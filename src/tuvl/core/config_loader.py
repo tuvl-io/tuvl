@@ -150,7 +150,7 @@ def load_all_configs(
 
     # ── 1. Clear all registries ────────────────────────────────────────────
     from tuvl.core.artifacts.registry import ARTIFACT_REGISTRY
-    from tuvl.core.auth.federation_loader import FEDERATION_REGISTRY
+    from tuvl.core.auth.federation_loader import FEDERATION_REGISTRY, FEDERATION_SOURCES
     from tuvl.core.auth.seed import ROLE_SEED_REGISTRY
     from tuvl.core.datasources.loader import (
         DATASOURCE_REGISTRY,
@@ -188,6 +188,7 @@ def load_all_configs(
     DATASOURCE_REGISTRY.clear()
     _reset_primary_state()
     FEDERATION_REGISTRY.clear()
+    FEDERATION_SOURCES.clear()
     CLIENT_REGISTRY.clear()
     ROLE_SEED_REGISTRY.clear()
     ENV_MANIFEST.clear()

@@ -402,16 +402,17 @@ function ProviderForm({
     if (!form.clientSecret.trim()) { setError('Client secret is required.'); return }
 
     const cfg = formToConfig(form)
-    const filename = `${cfg.metadata.name}.yaml`
+    // the API takes the provider name; it adds the .yaml itself
+    const name = cfg.metadata.name
     try {
-      await save.mutateAsync({ name: filename, body: cfg })
+      await save.mutateAsync({ name, body: cfg })
       setSavedForm(form)
       setSaveStatus('saved')
       if (savedTimerRef.current) clearTimeout(savedTimerRef.current)
       savedTimerRef.current = setTimeout(() => setSaveStatus('idle'), 2500)
-      onSaved(filename)
-    } catch {
-      setError('Failed to save. Is the engine running?')
+      onSaved(name)
+    } catch (e: unknown) {
+      setError(e instanceof Error && e.message ? `Not saved: ${e.message}` : 'Failed to save. Is the engine running?')
     }
   }
 
@@ -660,8 +661,7 @@ export function FederationPage() {
     setIsNew(true)
   }
 
-  const handleSaved = (filename: string) => {
-    const name = filename.replace(/\.yaml$/, '')
+  const handleSaved = (name: string) => {
     setIsNew(false)
     setSelected(name)
   }
@@ -727,7 +727,7 @@ export function FederationPage() {
           )}
           {showForm && (
             <ProviderForm
-              existingName={selected ? `${selected}.yaml` : undefined}
+              existingName={selected ?? undefined}
               onSaved={handleSaved}
               onDeleted={handleDeleted}
               onCancel={() => { setIsNew(false); if (!selected) setSelected(null) }}
