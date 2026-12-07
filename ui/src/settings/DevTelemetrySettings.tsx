@@ -3,9 +3,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { checkDevTelemetry, devTelemetry, forgetDevToken, registerDeveloper, rotateDevToken, saveDevTelemetry } from '../devApi'
 import type { DevTelemetryState } from '../devApi'
 
-type Form = Pick<DevTelemetryState, 'enabled' | 'server' | 'identity' | 'commands' | 'token_env'>
+type Form = Pick<DevTelemetryState, 'enabled' | 'server' | 'identity' | 'commands'>
 
-const EMPTY: Form = { enabled: false, server: '', identity: 'initials', commands: true, token_env: 'TUVL_DEV_TELEMETRY_TOKEN' }
+const EMPTY: Form = { enabled: false, server: '', identity: 'initials', commands: true }
 
 /** Optional: share what developers do on this project through the team's collector, and see what the others did. Development only. */
 export function DevTelemetrySettings() {
@@ -17,7 +17,7 @@ export function DevTelemetrySettings() {
 
   // copy the stored settings into the form only when they change, so typing is not overwritten by the status refresh
   const d = state.data
-  const stored: Form | null = d ? { enabled: d.enabled, server: d.server, identity: d.identity, commands: d.commands, token_env: d.token_env } : null
+  const stored: Form | null = d ? { enabled: d.enabled, server: d.server, identity: d.identity, commands: d.commands } : null
   const storedKey = stored ? JSON.stringify(stored) : null
   const [syncedKey, setSyncedKey] = useState<string | null>(null)
   if (stored && storedKey !== syncedKey) {
@@ -73,18 +73,14 @@ export function DevTelemetrySettings() {
           </label>
           <label className="text-sm text-slate-300">Team collector (https)
             <input className={input} value={form.server} placeholder="https://collector.example.com" aria-label="Team collector" onChange={(e) => setForm({ ...form, server: e.target.value })} />
+            {s?.problem ? <span role="alert" className="block mt-1 text-xs text-rose-400">Not used: {s.problem}</span> : null}
           </label>
-          <div className="grid grid-cols-2 gap-4">
-            <label className="text-sm text-slate-300">What the events say about you
-              <select className={input} value={form.identity} aria-label="Identity" onChange={(e) => setForm({ ...form, identity: e.target.value as Form['identity'] })}>
-                <option value="initials">Initials only</option>
-                <option value="full">Name and email</option>
-              </select>
-            </label>
-            <label className="text-sm text-slate-300">Token variable (optional override)
-              <input className={input} value={form.token_env} aria-label="Token variable" onChange={(e) => setForm({ ...form, token_env: e.target.value })} />
-            </label>
-          </div>
+          <label className="text-sm text-slate-300">What the events say about you
+            <select className={input} value={form.identity} aria-label="Identity" onChange={(e) => setForm({ ...form, identity: e.target.value as Form['identity'] })}>
+              <option value="initials">Initials only</option>
+              <option value="full">Name and email</option>
+            </select>
+          </label>
           <label className="flex items-center gap-2 text-sm text-slate-300">
             <input type="checkbox" checked={form.commands} onChange={(e) => setForm({ ...form, commands: e.target.checked })} /> Also send one event per command run (no arguments)
           </label>
@@ -124,6 +120,8 @@ export function DevTelemetrySettings() {
           ) : (
             <form className="rounded-lg border border-slate-800 bg-slate-900/40 p-4 grid gap-3" onSubmit={(e) => { e.preventDefault(); setMessage(null); register.mutate() }}>
               <p className="text-xs text-slate-500">Register once to get a token of your own; it sends and reads for you. Ask whoever runs the collector for the team&apos;s join code. Save the collector&apos;s address first.</p>
+              {s?.server ? <p className="text-xs text-slate-400">Your name, email and the join code go to <b>{s.server}</b>. Nothing is sent to a collector you have not registered with.</p> : null}
+              {s?.env_token_unused ? <p className="text-xs text-amber-400">{s.token_env} is set and not used: it is sent only to the collector that TUVL_DEV_TELEMETRY_SERVER names in your own environment.</p> : null}
               <input className={input} aria-label="Your name" placeholder="Your name" value={regName} onChange={(e) => setReg({ ...reg, name: e.target.value })} />
               <input className={input} aria-label="Your email" placeholder="you@company.com" value={regEmail} onChange={(e) => setReg({ ...reg, email: e.target.value })} />
               <input className={input} aria-label="Join code" type="password" placeholder="The team's join code" value={reg.team_code} onChange={(e) => setReg({ ...reg, team_code: e.target.value })} />

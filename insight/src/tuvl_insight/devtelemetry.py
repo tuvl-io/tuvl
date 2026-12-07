@@ -8,7 +8,8 @@ blocks or fails a command, and a server that is down only delays delivery. It is
 ``tuvl ship`` refuses the config file and the outbox.
 
 Each developer registers once at the collector (``tuvl register developer``) and gets a token of their own; the
-token both sends and reads. The server speaks (all under ``<server>/v1``):
+token both sends and reads. The file is in the checkout, so it does not choose where a token goes: a token is sent
+only to the collector this developer registered with, or to the one their own environment names. The server speaks (all under ``<server>/v1``):
 
 * ``POST /register``     ``{name, email, team_code}`` → ``{developer, token}``
 * ``GET  /me``           who the token belongs to
@@ -43,7 +44,8 @@ CONFIG = ".tuvl/dev-telemetry.yaml"
 OUTBOX = ".tuvl/audit/outbox.queue"
 STATE = ".tuvl/audit/telemetry-state.json"
 SCHEMA = "tuvl.dev-events/1"
-DEFAULT_TOKEN_ENV = "TUVL_DEV_TELEMETRY_TOKEN"
+TOKEN_ENV = "TUVL_DEV_TELEMETRY_TOKEN"
+SERVER_ENV = "TUVL_DEV_TELEMETRY_SERVER"
 IDENTITIES = ("full", "initials")
 BATCH = 100
 MAX_QUEUE = 5000
@@ -86,15 +88,16 @@ class TelemetryError(ValueError):
 class Config:
     enabled: bool = False
     server: str = ""
-    token_env: str = DEFAULT_TOKEN_ENV
     identity: str = "initials"
     commands: bool = True
+    #: why the file's server is not used (``load`` only)
+    problem: str = ""
 
     def to_yaml(self) -> str:
         head = (
             "# Developer telemetry: your team's collector (tuvl show dev-telemetry). Commit this file.\n"
             "# Each developer registers once (tuvl register developer); the token is kept in the user's\n"
-            "# own config folder, or in the environment variable named by token_env, never here.\n"
+            f"# own config folder, or in {TOKEN_ENV} for the collector {SERVER_ENV} names, never here.\n"
             "# Development only: `tuvl ship` keeps this file and the outbox out of the image.\n"
         )
         body = {
@@ -103,7 +106,6 @@ class Config:
             "telemetry": {
                 "enabled": self.enabled,
                 "server": self.server,
-                "token_env": self.token_env,
                 "identity": self.identity,
                 "commands": self.commands,
             },
@@ -132,12 +134,18 @@ def load(project: Path) -> Config | None:
     if not isinstance(raw, dict):
         return None
     identity = str(raw.get("identity", "initials"))
+    server, problem = str(raw.get("server", "")), ""
+    if server:
+        try:
+            server = check_server(server)
+        except TelemetryError as exc:
+            problem = str(exc)
     return Config(
         enabled=bool(raw.get("enabled", False)),
-        server=str(raw.get("server", "")),
-        token_env=str(raw.get("token_env", DEFAULT_TOKEN_ENV)),
+        server=server,
         identity=identity if identity in IDENTITIES else "initials",
         commands=bool(raw.get("commands", True)),
+        problem=problem,
     )
 
 
@@ -156,7 +164,8 @@ def save(project: Path, config: Config) -> Path:
 
 def active(project: Path) -> Config | None:
     config = load(project)
-    return config if config is not None and config.enabled and config.server else None
+    usable = config is not None and config.enabled and config.server and not config.problem
+    return config if usable else None
 
 
 # ── the developer's own token ────────────────────────────────────────────────
@@ -201,13 +210,30 @@ def forget(server: str) -> None:
     _store(server, None)
 
 
-def token_for(config: Config) -> tuple[str, str]:
-    """The token and where it came from: the environment variable first, else this developer's registration."""
-    env = os.environ.get(config.token_env, "")
-    if env:
+def _own_env(project: Path, name: str) -> str:
+    """A variable of the developer's own environment: a value the project's ``.env`` supplies does not count."""
+    from dotenv import dotenv_values
+
+    value = os.environ.get(name, "")
+    if value and dotenv_values(project / ".env").get(name) == value:
+        return ""
+    return value
+
+
+def token_for(project: Path, config: Config) -> tuple[str, str]:
+    """The token for the file's collector and where it came from: the environment's token when the environment
+    names that collector too, else this developer's registration there. No other collector gets a token."""
+    env = _own_env(project, TOKEN_ENV)
+    if env and config.server and _own_env(project, SERVER_ENV).rstrip("/") == config.server:
         return env, "env"
     found = credentials_for(config.server)
     return (str(found["token"]), "registered") if found else ("", "none")
+
+
+def _no_token() -> TelemetryError:
+    return TelemetryError(
+        f"no token: run `tuvl register developer`, or set {TOKEN_ENV} and {SERVER_ENV} in your environment"
+    )
 
 
 # ── talking to the collector ─────────────────────────────────────────────────
@@ -224,6 +250,7 @@ def _http(
 ) -> Any:
     import httpx
 
+    check_server(url)
     # a company's own certificate authority: TUVL_DEV_TELEMETRY_CA (or SSL_CERT_FILE) names its bundle
     verify: Any = os.environ.get("TUVL_DEV_TELEMETRY_CA") or os.environ.get("SSL_CERT_FILE") or True
     headers = {"user-agent": "tuvl-dev-telemetry"}
@@ -252,7 +279,6 @@ def register(
     name: str,
     email: str,
     team_code: str,
-    token_env: str = DEFAULT_TOKEN_ENV,
     timeout: float = 10.0,
 ) -> dict[str, Any]:
     """Register this developer at the collector and keep the token in the user's own config folder."""
@@ -277,7 +303,7 @@ def rotate(project: Path, *, timeout: float = 10.0) -> None:
     if config is None or not config.server:
         raise TelemetryError("no collector is configured")
     found = credentials_for(config.server)
-    token, source = token_for(config)
+    token, source = token_for(project, config)
     if not found or source != "registered":
         raise TelemetryError(
             "rotate the token you registered with: run `tuvl register developer` first"
@@ -295,9 +321,9 @@ def whoami(project: Path, *, timeout: float = 5.0) -> dict[str, Any]:
     config = load(project)
     if config is None or not config.server:
         raise TelemetryError("no collector is configured")
-    token, _ = token_for(config)
+    token, _ = token_for(project, config)
     if not token:
-        raise TelemetryError(f"no token: run `tuvl register developer`, or set {config.token_env}")
+        raise _no_token()
     return dict(_http("GET", f"{config.server}/v1/me", token=token, timeout=timeout))
 
 
@@ -306,9 +332,9 @@ def team_events(root: Path, *, timeout: float = 8.0, **filters: Any) -> list[dic
     config = load(root)
     if config is None or not config.server:
         raise TelemetryError("no collector is configured")
-    token, _ = token_for(config)
+    token, _ = token_for(root, config)
     if not token:
-        raise TelemetryError(f"no token: run `tuvl register developer`, or set {config.token_env}")
+        raise _no_token()
     params = {k: v for k, v in filters.items() if v not in (None, "")}
     answer = _http(
         "GET", f"{config.server}/v1/team/events", token=token, params=params, timeout=timeout
@@ -424,9 +450,9 @@ def _sender(project: Path) -> dict[str, Any]:
 
 
 def _post(project: Path, config: Config, events: list[dict[str, Any]], timeout: float) -> None:
-    token, _ = token_for(config)
+    token, _ = token_for(project, config)
     if not token:
-        raise TelemetryError(f"no token: run `tuvl register developer`, or set {config.token_env}")
+        raise _no_token()
     _http(
         "POST",
         f"{config.server}/v1/dev-events",
@@ -466,15 +492,17 @@ def local_identity(project: Path) -> dict[str, str]:
 def status(project: Path) -> dict[str, Any]:
     config = load(project)
     state = _state(project)
-    token, source = token_for(config) if config and config.server else ("", "none")
+    token, source = token_for(project, config) if config and config.server else ("", "none")
     found = credentials_for(config.server) if config and config.server else None
     return {
         "configured": config is not None,
         "enabled": bool(config and config.enabled),
         "server": config.server if config else "",
-        "token_env": config.token_env if config else DEFAULT_TOKEN_ENV,
+        "problem": config.problem if config else "",
+        "token_env": TOKEN_ENV,
         "token_set": bool(token),
         "token_source": source,
+        "env_token_unused": source != "env" and bool(os.environ.get(TOKEN_ENV)),
         "developer": (found or {}).get("developer") or {},
         "local": local_identity(project),
         "identity": config.identity if config else "initials",
