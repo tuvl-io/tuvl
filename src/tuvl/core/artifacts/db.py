@@ -15,20 +15,27 @@ logger = structlog.get_logger(__name__)
 
 
 def _decode_content(type_: str, content: str) -> Any:
+    """The stored text as the artifact's content; ``None`` for a structured artifact whose text is not a
+    JSON object (an empty spec would stand in for it: a guardrail with no checks)."""
     if type_ in PROSE_TYPES:
         return content
     try:
-        return json.loads(content)
+        decoded = json.loads(content)
     except json.JSONDecodeError:
-        return {}
+        return None
+    return decoded if isinstance(decoded, dict) else None
 
 
 def _register(row: Any, tenant: str | None = None) -> None:
+    content = _decode_content(row.type, row.content)
+    if content is None:
+        logger.error("artifacts.db.unreadable", name=row.name, version=row.version, type=row.type)
+        return
     register_artifact(
         name=row.name,
         type_=row.type,
         version=row.version,
-        content=_decode_content(row.type, row.content),
+        content=content,
         source="db",
         description=row.description or "",
         enabled=row.enabled,
@@ -58,15 +65,12 @@ async def merge_db_artifacts() -> None:
     from sqlalchemy import select
     from sqlmodel import col
 
-    try:
-        async with _sessions_rw[_PRIMARY_DS]() as session:
-            result = await session.execute(
-                select(SystemArtifact).where(col(SystemArtifact.enabled).is_(True))
-            )
-            rows = list(result.scalars().all())
-    except Exception as exc:
-        logger.info("artifacts.db_merge.skipped", reason=type(exc).__name__)
-        return
+    # the table exists by now (``init_db``): a failure here is a failure, not a first start
+    async with _sessions_rw[_PRIMARY_DS]() as session:
+        result = await session.execute(
+            select(SystemArtifact).where(col(SystemArtifact.enabled).is_(True))
+        )
+        rows = list(result.scalars().all())
 
     for row in rows:
         _register(row)

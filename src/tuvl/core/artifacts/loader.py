@@ -146,10 +146,15 @@ def _register_artifact_from_dict(
     _validate_structured_spec(str(name), filename, spec)
     content = {k: v for k, v in spec.items() if k != "type"}
     version = (data.get("metadata") or {}).get("version", 1)
+    if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+        raise ValueError(
+            f"Artifact '{name}' in '{filename}': metadata.version must be a positive integer, "
+            f"got {version!r}"
+        )
     register_artifact(
         name=str(name),
         type_=str(type_),
-        version=int(version) if isinstance(version, int) else 1,
+        version=version,
         content=content,
         source=source,
         description=str((data.get("metadata") or {}).get("description") or ""),

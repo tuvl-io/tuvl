@@ -394,3 +394,79 @@ def test_validate_warm_cache_artifacts_known(tmp_path):
     result = ValidateResult()
     known = _validate_artifacts(tmp_path, result)
     assert "org-prompt" in known
+
+
+# ── a pack is in the cache whole or not at all; rows that cannot be read are not artifacts ────
+
+
+def _raw_pack(*members: tuple[str, bytes | None]) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name, data in members:
+            info = tarfile.TarInfo(name)
+            if data is None:
+                info.type = tarfile.FIFOTYPE  # refused by filter="data"
+                tar.addfile(info)
+            else:
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+@pytest.mark.asyncio
+async def test_a_pack_that_failed_to_unpack_is_not_a_warm_cache(monkeypatch, tmp_path):
+    """The cache directory was made before extraction, so a pack that stopped midway was used as it was
+    left at every later start: no fetch, no check, part of the pack."""
+    payload = _raw_pack(
+        ("a-first.md", _md("first", "prompt", "from the pack").encode()),
+        ("b-pipe", None),
+        ("c-second.md", _md("second", "prompt", "from the pack").encode()),
+    )
+    digest = hashlib.sha256(payload).hexdigest()
+    fetched: list[str] = []
+
+    async def _fetch(url):
+        fetched.append(url)
+        return payload
+
+    monkeypatch.setattr("tuvl.core.artifacts.external._fetch", _fetch)
+    _set_sources(
+        monkeypatch, tmp_path, [{"name": "pack", "url": "https://x/p.tgz", "sha256": digest}]
+    )
+    for start in (1, 2):
+        await load_external_artifacts()
+        assert len(fetched) == start and ARTIFACT_REGISTRY == {}
+    cache = tmp_path / ".tuvl" / "artifacts" / "cache"
+    assert not (cache / digest).exists() and list(cache.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_a_stored_row_that_is_not_json_is_left_out(monkeypatch):
+    """It became an empty spec: for a guardrail, one with no checks."""
+    rows = [
+        SimpleNamespace(
+            name="g", type="guardrail", version=1, content="{not json", description="", enabled=True
+        ),
+        SimpleNamespace(
+            name="l", type="rules", version=1, content="[1, 2]", description="", enabled=True
+        ),
+    ]
+    import tuvl.core.datasources.postgres as pg
+
+    monkeypatch.setattr(pg, "_engines_rw", {"main": object()})
+    monkeypatch.setattr(pg, "_PRIMARY_DS", "main")
+    monkeypatch.setattr(pg, "_sessions_rw", _fake_sessions(rows))
+    await merge_db_artifacts()
+    assert ARTIFACT_REGISTRY == {}
+
+
+def test_a_structured_artifact_with_a_version_that_is_no_number_is_refused():
+    from tuvl.core.artifacts.loader import _register_artifact_from_dict
+
+    doc = {
+        "kind": "Artifact",
+        "metadata": {"name": "h", "version": "3"},
+        "spec": {"type": "hook", "on": "after_step", "action": "log"},
+    }
+    with pytest.raises(ValueError, match="metadata.version must be a positive integer"):
+        _register_artifact_from_dict(doc, "h.yaml")
