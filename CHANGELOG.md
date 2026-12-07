@@ -45,6 +45,10 @@ pip install "tuvl==2.2.0"                         # the production engine only
 - **Run `tuvl generate lock` once if your project has structured artifacts.** Their content hash is computed
   differently (see Fixed), so the hashes `tuvl.lock` holds for guardrails, judges, rules, hooks and MCP servers
   change; prose artifacts keep theirs.
+- **A guardrail that used a JSON-Schema keyword the engine does not apply now stops the load.** Until now such a
+  keyword was ignored. `additionalProperties`, the length, range and item limits, `pattern` and `const` are now
+  applied, so a guardrail that had them becomes stricter; `oneOf`, `anyOf`, `format`, `$ref` and the rest are
+  refused with a message that names the keyword. `tuvl lint project` reports it before you deploy.
 - **A local store's `root` has to be under `./data/`, in a hidden directory or outside the project.** The default
   (`./data/storage`) is fine. A store with `root: ./blobs` or `root: ./uploads` stops the start with a message
   that says so: move the directory under `./data/` and change `root`. Documents (`*.yaml`) under `data/` are no
@@ -56,6 +60,13 @@ pip install "tuvl==2.2.0"                         # the production engine only
 
 ### Security
 
+- **Guardrails fail closed.** A check with a name the engine does not know (`regex-deny` for `regex_deny`) was a
+  warning and the content passed; `max_chars` without `limit` checked nothing; `json_schema` ignored every keyword
+  but `type`, `required`, `properties`, `items` and `enum`. `tuvl lint project` catches a wrong name in a project
+  file, but an uploaded guardrail or one from a pack never passes through lint. A guardrail's shape is now checked
+  when it is registered, whatever its source, and a check that cannot be applied is a `guardrail_violation`.
+  `json_schema` also applies `const`, `additionalProperties`, `minLength`, `maxLength`, `pattern`, `minimum`,
+  `maximum`, `minItems` and `maxItems`; any other validation keyword is refused.
 - **Outbound URLs are no longer written to the log.** `httpx` logs each request line with its whole URL at INFO,
   and the engine's logging passed it on: a key in the query string of an HTTP tool's URL (`?api_key=${KEY}`), or a
   token in a webhook address, was in the log on every call, although the journal shows such a URL with `${KEY}` as

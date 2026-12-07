@@ -235,6 +235,12 @@ calls get a stable `Idempotency-Key`; MCP calls are at-least-once, so give write
 - `budget.max_tokens` and `budget.timeout` are required (V011).
 - Guardrails: `input`/`output` lists of `guardrail` or `judge` artifacts. A failing output judge emits
   `guardrail_violation`; an unavailable or uncertain judge fails closed (`error`).
+  A `guardrail` artifact lists deterministic `checks`: `regex_deny` (`patterns`), `max_chars` (`limit`),
+  `json_schema` (`schema`) and `pii_mask`. `json_schema` applies `type`, `enum`, `const`, `required`,
+  `properties`, `additionalProperties`, `items`, `minLength`, `maxLength`, `pattern`, `minimum`, `maximum`,
+  `minItems` and `maxItems`. A guardrail fails closed too: a check with another name, a missing `limit` or
+  `patterns`, or any other JSON-Schema keyword (`oneOf`, `format`, …) is refused when the artifact is
+  loaded or uploaded, and is a `guardrail_violation` if it runs anyway.
 - **Showing the answer while it is written.** `llm: { stream_tokens: true, stream_field: draft }` sends the text of one `str` output
   to the run's event stream as the model produces it (`token_delta` events, see [API](api.md#sse-events)), so a UI is not frozen
   for the length of the call. `stream_field` names the output; it can be left out when the agent has exactly one `str` output. The model

@@ -156,20 +156,34 @@ def _register_artifact_from_dict(
     logger.info("Artifact loaded", name=name, type=type_, source=source)
 
 
-def _validate_structured_spec(name: str, filename: str, spec: dict[str, Any]) -> None:
-    """Shape-check the 2.0 structured types (judge, rules) at load time."""
+def structured_spec_problem(type_: str, spec: dict[str, Any]) -> str | None:
+    """Why a structured artifact's *spec* cannot be used, or ``None``: the shape of a judge or of rules,
+    and a guardrail whose checks the engine can apply. One rule for files, packs and uploads."""
     from pydantic import BaseModel, ValidationError
 
     from tuvl.contract.schema import JudgeSpec, RulesSpec
 
+    if type_ == "guardrail":
+        from tuvl.core.engine.guardrails import spec_problems
+
+        problems = spec_problems(spec)
+        return "; ".join(problems) if problems else None
     shapes: dict[str, type[BaseModel]] = {"judge": JudgeSpec, "rules": RulesSpec}
-    model = shapes.get(str(spec.get("type")))
+    model = shapes.get(type_)
     if model is None:
-        return
+        return None
     try:
-        model.model_validate(spec)
+        model.model_validate({**spec, "type": type_})
     except ValidationError as exc:
-        raise ValueError(f"Artifact '{name}' in '{filename}': {exc}") from exc
+        return str(exc)
+    return None
+
+
+def _validate_structured_spec(name: str, filename: str, spec: dict[str, Any]) -> None:
+    """Shape-check a structured artifact at load time."""
+    problem = structured_spec_problem(str(spec.get("type")), spec)
+    if problem:
+        raise ValueError(f"Artifact '{name}' in '{filename}': {problem}")
 
 
 _STRUCTURED_SITES = ("guardrails", "hooks", "mcp.server", "judge", "decide.rules")

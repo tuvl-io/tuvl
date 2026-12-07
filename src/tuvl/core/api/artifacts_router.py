@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from tuvl.core.artifacts.kinds import ARTIFACT_TYPES, MAX_ARTIFACT_BYTES, PROSE_TYPES
+from tuvl.core.artifacts.loader import structured_spec_problem
 from tuvl.core.artifacts.registry import (
     ARTIFACT_REGISTRY,
     content_hash,
@@ -125,6 +126,9 @@ async def upload_artifact(
             raise HTTPException(
                 status_code=422, detail="structured artifact content must be a JSON object."
             )
+        problem = structured_spec_problem(body.type, content_obj)
+        if problem:
+            raise HTTPException(status_code=422, detail=f"{body.type} artifact: {problem}")
 
     entry = ARTIFACT_REGISTRY.get(body.name)
     if entry is not None and entry.type != body.type:
