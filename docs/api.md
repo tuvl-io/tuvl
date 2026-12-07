@@ -15,7 +15,7 @@ surface per workflow. (gRPC was removed in 2.0.)
 | `GET /api/runs/{id}/export` | The run's journal as a replayable fixture |
 | | A workflow that names a disabled or undefined model is not started: `409 {"error": "workflow_unavailable", "reasons": [...]}` (the same for MCP calls and child runs). With `multi_tenant` on, a run belongs to the caller's tenant and other tenants' runs answer `404` |
 | `POST /api/runs/{id}/pause\|resume\|abort\|steer` | Operator control (`runs:control`); steer takes `{ message }` |
-| `GET /api/approvals` | Open approvals the caller may decide |
+| `GET /api/approvals` | Open approvals the caller may decide, oldest first (`limit`, 100 by default, 500 at most) |
 | `POST /api/approvals/{id}` | Decide: `{ values }` for a human form, `{ decision: approve\|edit\|reject, edited_args?, message? }` for a tool call |
 | `POST /api/runs/{id}/human/{agent_id}` | Submit a human agent's form (alias) |
 | `/models/{model}/…` | CRUD for models that opt in with `spec.api.crud: [list, read, create, update, delete]`. `PATCH` changes the fields the body names, `null` included (a field the body leaves out is untouched; `null` on a required field is `422`). A list is ordered by primary key. A write the database refuses is `409` (a duplicate, or a record that is referred to) or `422` (a required field is missing); the answer names the constraint, never the values |

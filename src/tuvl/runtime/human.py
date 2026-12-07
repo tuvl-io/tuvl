@@ -205,6 +205,30 @@ def authorise(approval: SystemApproval, reviewer: Reviewer) -> None:
         )
 
 
+def decidable_by(reviewer: Reviewer) -> sa.ColumnElement[bool]:
+    """What :func:`authorise` allows, as a condition on the approvals table, so that a list filters
+    before it limits. ``tests/runtime/test_human_engine.py`` holds the two to the same answer."""
+    if not (reviewer.is_admin or DECIDE_SCOPE in reviewer.scopes):
+        return sa.false()
+    group = sa.func.coalesce(_APPROVALS.c.required_group, "")
+    scope = sa.func.coalesce(_APPROVALS.c.required_scope, "")
+    gated = sa.or_(group != "", scope != "")
+    requester: sa.ColumnElement[bool] = sa.false()
+    if reviewer.user_id is not None:
+        requester = sa.func.coalesce(_APPROVALS.c.requested_by == reviewer.user_id, sa.false())
+    if reviewer.is_admin:
+        return sa.or_(sa.not_(gated), sa.not_(requester))
+    return sa.or_(
+        sa.and_(
+            gated,
+            sa.not_(requester),
+            sa.or_(group == "", group.in_(sorted(reviewer.groups))),
+            sa.or_(scope == "", scope.in_(sorted(reviewer.scopes))),
+        ),
+        sa.and_(sa.not_(gated), requester),
+    )
+
+
 async def decide(
     session: AsyncSession,
     run_id: uuid.UUID,

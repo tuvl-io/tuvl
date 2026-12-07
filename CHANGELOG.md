@@ -162,6 +162,10 @@ pip install "tuvl==2.2.0"                         # the production engine only
   review again) a second click, a stale tab or a retry on the first request decided the new one, whose data the
   reviewer had not seen; it now answers `409`. Two decisions for one id that arrive together could also both be
   recorded, because the request was read before it was locked; the second is now `409`.
+- **`GET /api/approvals` lists what the caller may decide, however many other requests are pending.** It took the
+  oldest `limit` pending requests (500 at most) and then dropped the ones the caller may not decide, so a reviewer
+  whose requests came after that many requests of other groups saw an empty list. The group, scope and requester
+  rules are now part of the query, before the limit.
 - **Insight saves, opens and deletes federation providers again**
   ([#133](https://github.com/tuvl-io/tuvl/issues/133)). It sent the file name (`sdp-cop.yaml`) where the API takes
   the provider name: versions before 2.1.0 stored the provider as `federation/sdp-cop.yaml.yaml`, and later ones

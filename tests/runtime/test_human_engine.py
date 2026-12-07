@@ -234,6 +234,53 @@ async def test_authorisation_rules(pg_engine: AsyncEngine) -> None:
     )
 
 
+async def test_the_list_filter_and_authorise_give_the_same_answer(pg_engine: AsyncEngine) -> None:
+    requests = [
+        SystemApproval(
+            run_id=uuid.uuid4(),
+            agent_id="a",
+            kind=kind,
+            required_group=group,
+            required_scope=scope,
+            requested_by=requester,
+        )
+        for kind in ("human", "tool")
+        for group in (None, "", "support_manager", "finance")
+        for scope in (None, "", "refunds:approve")
+        for requester in (None, "ann", "bob")
+    ]
+    async with AsyncSession(pg_engine, expire_on_commit=False) as s:
+        s.add_all(requests)
+        await s.commit()
+    reviewers = [
+        Reviewer(user_id, frozenset(groups), frozenset(scopes))
+        for user_id in (None, "ann")
+        for groups in ((), ("support_manager",), ("support_manager", "finance"))
+        for scopes in (
+            (),
+            ("refunds:approve",),
+            ("approvals:decide",),
+            ("approvals:decide", "refunds:approve"),
+            ("iam:admin",),
+        )
+    ]
+    answers = set()
+    for reviewer in reviewers:
+        allowed = set()
+        for request in requests:
+            try:
+                human.authorise(request, reviewer)
+            except ApprovalForbiddenError:
+                continue
+            allowed.add(request.id)
+        async with AsyncSession(pg_engine) as s:
+            stmt = sa.select(SystemApproval.id).where(human.decidable_by(reviewer))  # type: ignore[call-overload]
+            listed = set((await queue._execute(s, stmt)).scalars().all())
+        assert listed == allowed, reviewer
+        answers.add(frozenset(allowed))
+    assert frozenset() in answers and len(answers) > 6  # the cases do tell reviewers apart
+
+
 async def test_form_validation_and_closed_requests(pg_engine: AsyncEngine) -> None:
     doc = workflow()
     run_id = await start(pg_engine, doc)

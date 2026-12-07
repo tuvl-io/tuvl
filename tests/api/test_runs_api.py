@@ -140,6 +140,31 @@ WORKFLOWS = {
             },
         },
     ),
+    "payout": _doc(
+        "payout",
+        {
+            "trigger": {
+                "http": {"path": "/t/payout", "method": "POST"},
+                "input": {"amount": "int"},
+            },
+            "agents": [
+                {
+                    "id": "release",
+                    "description": "release",
+                    "engine": "human",
+                    "inputs": {"amount": "int"},
+                    "outputs": {"approved": "bool"},
+                    "human": {
+                        "title": "Payout {{ amount }}",
+                        "required_group": "finance",
+                        "route_on": "approved",
+                    },
+                    "routes": {"true": "END", "false": "END", "error": "END"},
+                },
+            ],
+            "outputs": {"default": {"body": "paid"}},
+        },
+    ),
     # sent back, the run raises the amount and returns to the same human agent
     "revise": _doc(
         "revise",
@@ -226,6 +251,7 @@ ALICE = token("alice", ["greet:run", "runs:read"])
 MANAGER = token("mo", ["approvals:decide", "runs:read"], ["managers"])
 ADMIN = token("root", ["iam:admin"])
 OPERATOR = token("ops", ["runs:control"])
+FINANCE = token("fay", ["approvals:decide"], ["finance"])
 
 
 @pytest.fixture
@@ -687,6 +713,23 @@ async def test_an_approval_id_decides_that_request_and_not_a_newer_one(
     await drain(host)
     done = (await client.get(f"/api/runs/{waiting['run_id']}", headers=ADMIN)).json()
     assert done["status"] == "completed" and done["output"]["body"] == "paid 3000"
+
+
+async def test_the_approval_list_is_filtered_before_it_is_cut(
+    client: httpx.AsyncClient, host: RuntimeHost
+) -> None:
+    for amount in (1, 2, 3):  # older requests, for another group
+        await client.post("/t/refund", json={"amount": amount}, headers=token("cust"))
+    mine = (await client.post("/t/payout", json={"amount": 9}, headers=token("cust"))).json()
+    assert mine["approval"]["required_group"] == "finance"
+
+    for limit in (1, 3, 500):
+        listed = await client.get("/api/approvals", params={"limit": limit}, headers=FINANCE)
+        assert [a["approval_id"] for a in listed.json()] == [mine["approval"]["approval_id"]]
+    oldest = (await client.get("/api/approvals", params={"limit": 2}, headers=MANAGER)).json()
+    assert [a["title"] for a in oldest] == ["Refund 1", "Refund 2"]
+    everyone = (await client.get("/api/approvals", headers=ADMIN)).json()
+    assert len(everyone) == 4
 
 
 async def test_abort_a_waiting_run_and_control_rules(
