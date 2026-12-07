@@ -167,10 +167,11 @@ def generate_cmd(
     env_line = f"{env_var}={key_value}"
 
     if not write:
+        # Plain write: Rich would wrap and box the line, and the copied value would not parse.
+        typer.echo(env_line)
         console.print(
             Panel(
-                f"[bold]{env_line}[/bold]\n\n"
-                "[dim]Add this line to your project .env, then run `tuvl serve app`.\n"
+                "[dim]Add the line above to your project .env, then run `tuvl serve app`.\n"
                 "Keep it secret and stable — changing it invalidates all existing "
                 "tokens.[/dim]",
                 title=f"[green]{env_var}[/green]",

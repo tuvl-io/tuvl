@@ -22,6 +22,7 @@ import hmac
 import re
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 from tuvl.core.logger import logger
 
@@ -38,7 +39,7 @@ _SPEC_FIELDS = frozenset(
         "refresh_tokens",
     }
 )
-_LOCAL_HTTP = ("http://localhost", "http://127.0.0.1", "http://[::1]")
+_LOCAL_HTTP_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _MIN_SECRET = 16
 
 
@@ -63,9 +64,16 @@ CLIENT_REGISTRY: dict[str, OIDCClient] = {}
 def _is_redirect(url: Any) -> bool:
     if not isinstance(url, str) or "#" in url or any(c.isspace() for c in url):
         return False
-    if url.startswith("https://") and len(url) > len("https://"):
+    try:
+        parts = urlsplit(url)
+        _ = parts.port  # a port that is not a number raises only when read
+    except ValueError:
+        return False
+    if parts.username is not None or parts.password is not None or not parts.hostname:
+        return False
+    if parts.scheme == "https":
         return True
-    return any(url.startswith((base + ":", base + "/")) for base in _LOCAL_HTTP)
+    return parts.scheme == "http" and parts.hostname in _LOCAL_HTTP_HOSTS
 
 
 def client_problems(data: Any) -> list[str]:
