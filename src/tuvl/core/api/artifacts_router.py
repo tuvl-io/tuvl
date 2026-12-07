@@ -19,12 +19,14 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from tuvl.core.artifacts.db import ensure_tenant_artifacts
 from tuvl.core.artifacts.kinds import ARTIFACT_TYPES, MAX_ARTIFACT_BYTES, PROSE_TYPES
 from tuvl.core.artifacts.loader import structured_spec_problem
 from tuvl.core.artifacts.registry import (
-    ARTIFACT_REGISTRY,
     content_hash,
+    lookup,
     register_artifact,
+    visible,
 )
 from tuvl.core.auth.access import bind_principal_context, require_scope
 from tuvl.core.auth.schemas import TokenUser
@@ -52,7 +54,9 @@ class ArtifactUpload(BaseModel):
 
 @router.get("")
 async def list_artifacts(_: TokenUser = _READ) -> dict[str, Any]:
-    """List every registered artifact (all sources) with version metadata."""
+    """List every registered artifact (all sources) with version metadata. In multi-tenant mode: the
+    project's artifacts and the caller's tenant's uploads."""
+    await ensure_tenant_artifacts()
     return {
         "artifacts": sorted(
             (
@@ -64,7 +68,7 @@ async def list_artifacts(_: TokenUser = _READ) -> dict[str, Any]:
                     "versions": sorted(e.versions),
                     "latest": e.latest,
                 }
-                for e in ARTIFACT_REGISTRY.values()
+                for e in visible().values()
             ),
             key=lambda a: a["name"],
         )
@@ -77,7 +81,8 @@ async def get_artifact(
 ) -> dict[str, Any]:
     from tuvl.core.artifacts.registry import ArtifactResolutionError, get_version
 
-    entry = ARTIFACT_REGISTRY.get(name)
+    await ensure_tenant_artifacts()
+    entry = lookup(name)
     if entry is None:
         raise HTTPException(status_code=404, detail="Artifact not found.")
     try:
@@ -141,7 +146,8 @@ async def upload_artifact(
         if problem:
             raise HTTPException(status_code=422, detail=f"{body.type} artifact: {problem}")
 
-    entry = ARTIFACT_REGISTRY.get(body.name)
+    await ensure_tenant_artifacts()
+    entry = lookup(body.name)
     if entry is not None and entry.source != "db":
         owner = "the project's files" if entry.source == "file" else "a pinned pack"
         raise HTTPException(

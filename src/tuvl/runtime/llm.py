@@ -170,12 +170,12 @@ async def _guard(refs: list[str], content: str, gate: str, agent_id: str) -> str
     an ``error`` (``judge_uncertain`` / ``judge_unavailable``)."""
     if not refs:
         return content
-    from tuvl.core.artifacts.registry import ARTIFACT_REGISTRY, parse_ref
+    from tuvl.core.artifacts.registry import lookup, parse_ref
     from tuvl.core.engine.guardrails import GuardrailViolationError, run_guardrails
     from tuvl.runtime import judges
 
     for ref in refs:
-        entry = ARTIFACT_REGISTRY.get(parse_ref(ref)[0])
+        entry = lookup(parse_ref(ref)[0])
         if entry is None or entry.type != "judge":
             content = await run_guardrails([ref], content, gate=gate, step_id=agent_id)
             continue

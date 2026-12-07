@@ -238,6 +238,7 @@ run belongs to one tenant:
 - **Callers reach only their own tenant's runs.** Reads, the event stream, export, pause/resume/abort,
   the run list and approvals are filtered by tenant, whatever scopes the caller holds, `iam:admin`
   and `runs:control` included. Another tenant's run answers `404`.
+- **Uploaded artifacts belong to the tenant that uploaded them.** What the project ships (its `artifacts/` files and its `artifact_sources` packs) is every tenant's. An artifact uploaded through `/api/artifacts` is seen, listed and resolved by its own tenant only; its version numbers and the `(tenant, name, version)` constraint are per tenant; and it is read from the database, by tenant and under that tenant's policy, the first time a process serves that tenant (a start has no tenant, so nothing is loaded then). A workflow may refer to a name the project does not ship: the start does not check it, and a run of a tenant that has not uploaded it fails with `unknown artifact`.
 - **What the database enforces, and what the application does.** The row-level-security policy that
   `tuvl generate rls` writes covers your **model tables** and the system tables for the vector store and artifacts. The
   **run tables** (`runs`, `run_events`, `run_checkpoints`, `approvals`, `webhook_deliveries`, `run_deltas`) have no

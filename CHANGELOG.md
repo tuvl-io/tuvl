@@ -66,6 +66,13 @@ pip install "tuvl==2.2.0"                         # the production engine only
 
 ### Security
 
+- **Multi-tenant mode: an uploaded artifact belongs to its tenant.** The artifact registry was one per process
+  with no tenant: a prompt, a guardrail or an MCP server uploaded by one tenant became the latest version of that
+  name for every tenant's workflows on that worker, and `GET /api/artifacts` listed it to everyone. With the
+  row-level-security policies applied, the rows were read at start with no tenant bound, which is no row at all:
+  every upload was gone after a restart. An upload is now kept, listed and resolved for its own tenant only, read
+  by tenant when a process first serves that tenant, and unique per `(tenant, name, version)`; what the project
+  ships stays shared.
 - **An artifact upload can no longer change what the server runs.** `POST /api/artifacts` took every type with
   `artifacts:write`, which the documentation calls prompt-level trust, and an upload outranked an artifact of the
   same name from an integrity-pinned pack. An `mcp` artifact with `transport: stdio` names a command, so an
@@ -224,6 +231,10 @@ pip install "tuvl==2.2.0"                         # the production engine only
 
 ### Fixed
 
+- **Uploading an artifact works on PostgreSQL.** `POST /api/artifacts` wrote a time with a zone into a column
+  without one, which the default driver (asyncpg) refuses: every upload answered `500`.
+- **A production server serves the file artifacts it started with.** A prose artifact was read again whenever its
+  file changed on disk, in production as in `tuvl dev`.
 - **One slow receiver no longer stops every webhook.** The timeout of a delivery was per read and a batch was
   awaited as a whole, so a receiver that answered a byte at a time held all deliveries of that process, and after
   the lease another replica took the same rows and hung on the same receiver. A delivery now has one deadline of

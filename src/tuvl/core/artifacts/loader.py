@@ -34,9 +34,11 @@ from tuvl.core.artifacts.kinds import (
 from tuvl.core.artifacts.registry import (
     ARTIFACT_REGISTRY,
     ArtifactResolutionError,
+    parse_ref,
     register_artifact,
     resolve_prose,
     resolve_structured,
+    upload_tenant,
 )
 
 logger = structlog.get_logger(__name__)
@@ -198,9 +200,15 @@ def resolve_artifact_refs() -> list[str]:
     from tuvl.contract.registry import WORKFLOWS
 
     problems: list[str] = []
+    per_tenant = upload_tenant() is not None
     for doc in WORKFLOWS.values():
         for where, site, ref in document_artifact_refs(doc):
             try:
+                if per_tenant and parse_ref(ref)[0] not in ARTIFACT_REGISTRY:
+                    # multi-tenant mode: a name the project does not ship is each tenant's own upload,
+                    # which a start (it has no tenant) cannot see; the run resolves it
+                    logger.info("artifact.ref.per_tenant", ref=ref, where=where)
+                    continue
                 if site in _STRUCTURED_SITES:
                     resolve_structured(ref, site=site, where=where)
                 else:

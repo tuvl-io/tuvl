@@ -210,6 +210,9 @@ def load_all_configs(
     from tuvl.storage.spec import STORE_REGISTRY
 
     ARTIFACT_REGISTRY.clear()
+    from tuvl.core.artifacts.db import forget_tenants
+
+    forget_tenants()
     STORE_REGISTRY.clear()
     AGENT_MODEL_REGISTRY.clear()
     _forget_model_tables(MODEL_REGISTRY.values())

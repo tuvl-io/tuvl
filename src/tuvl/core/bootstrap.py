@@ -286,6 +286,27 @@ def _inject_tenant_columns_into_system_tables() -> None:
     added = [t.name for t in tenant_tables() if inject_tenant_column(t)]
     if added:
         logger.info("bootstrap.tenant_columns.system", pid=os.getpid(), tables=sorted(added))
+    _artifact_versions_per_tenant()
+
+
+#: An uploaded artifact's version is unique within its tenant (``postgres.ensure_tenant_columns`` makes it
+#: so in a database that predates this).
+ARTIFACT_TENANT_CONSTRAINT = "uq_tuvl_artifact_tenant_version"
+
+
+def _artifact_versions_per_tenant() -> None:
+    """With one ``(name, version)`` constraint for everyone, a second tenant could not upload a name the
+    first one had."""
+    from tuvl.core.artifacts.models import SystemArtifact
+
+    table = table_of(SystemArtifact)
+    for constraint in list(table.constraints):
+        if constraint.name == "uq_tuvl_artifact_version":
+            table.constraints.discard(constraint)
+    if not any(c.name == ARTIFACT_TENANT_CONSTRAINT for c in table.constraints):
+        table.append_constraint(
+            sa.UniqueConstraint("tenant_id", "name", "version", name=ARTIFACT_TENANT_CONSTRAINT)
+        )
 
 
 def _warn_if_tenant_safety_net_disabled() -> None:

@@ -933,7 +933,36 @@ async def ensure_tenant_columns() -> list[str]:
                         f'CREATE INDEX IF NOT EXISTS "ix_{name}_tenant_id" ON "{name}" (tenant_id)'
                     )
                 )
+        if "tuvl_system_artifacts" in existing:
+            await _artifact_versions_per_tenant(conn)
     return names
+
+
+async def _artifact_versions_per_tenant(conn: AsyncConnection) -> None:
+    """An uploaded artifact's version is unique within its tenant: replace the constraint a database
+    made before that still has, which let one tenant's ``triage`` v1 refuse another's."""
+    from tuvl.core.bootstrap import ARTIFACT_TENANT_CONSTRAINT
+
+    constraints = {
+        row[0]
+        for row in await conn.execute(
+            text(
+                "SELECT conname FROM pg_constraint "
+                "WHERE conrelid = to_regclass('tuvl_system_artifacts')"
+            )
+        )
+    }
+    if "uq_tuvl_artifact_version" in constraints:
+        await conn.execute(
+            text("ALTER TABLE tuvl_system_artifacts DROP CONSTRAINT uq_tuvl_artifact_version")
+        )
+    if ARTIFACT_TENANT_CONSTRAINT not in constraints:
+        await conn.execute(
+            text(
+                f"ALTER TABLE tuvl_system_artifacts ADD CONSTRAINT {ARTIFACT_TENANT_CONSTRAINT} "
+                "UNIQUE (tenant_id, name, version)"
+            )
+        )
 
 
 async def get_primary_rw_session() -> AsyncGenerator[AsyncSession]:
