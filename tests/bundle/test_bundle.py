@@ -385,6 +385,19 @@ def _member(name: str, kind: bytes = tarfile.REGTYPE, link: str = "") -> tarfile
         (_tar(_member("agents"), _member("agents/x.py")), "path_conflict"),
         (_tar(_member("Agents/x.py"), _member("agents")), "path_conflict"),
     ],
+    # named: the default id is the payload's bytes, longer than Windows allows in PYTEST_CURRENT_TEST
+    ids=[
+        "parent-path",
+        "absolute-path",
+        "dot-segment",
+        "symlink",
+        "hard-link",
+        "fifo",
+        "device",
+        "same-name-other-case",
+        "file-then-directory",
+        "directory-then-file",
+    ],
 )
 def test_malicious_payloads_are_refused_before_anything_is_written(
     inner: bytes, code: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -514,6 +527,7 @@ def test_key_files_default_outside_the_project_and_replace_links(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))  # the home directory on Windows
     monkeypatch.chdir(tmp_path)
     args = ["generate", "key", "--type", "bundle-sign", "--write", "--json"]
     done = CliRunner().invoke(app, args)
