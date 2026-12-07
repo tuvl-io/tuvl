@@ -10,8 +10,14 @@ import pytest
 from sqlmodel import select
 
 from tuvl.core.auth import iam_service
-from tuvl.core.auth.federation_loader import FEDERATION_REGISTRY, provider_problems
-from tuvl.core.auth.models import IAMUser
+from tuvl.core.auth.federation_loader import (
+    FEDERATION_FAILED,
+    FEDERATION_REGISTRY,
+    _register_federation_from_dict,
+    provider_problems,
+)
+from tuvl.core.auth.models import IAMLoginAttempt, IAMRole, IAMUser
+from tuvl.core.config import settings
 from tuvl.core.oidc import connector, service
 from tuvl.core.oidc.clients import CLIENT_REGISTRY
 from tuvl.core.oidc.models import OIDCLink
@@ -287,6 +293,172 @@ async def test_local_sign_in_for_admins_only(hr: World) -> None:
     assert root.status_code == 200
 
 
+def claims_of(token: str) -> dict[str, Any]:
+    return jwt.decode(token, options={"verify_signature": False})
+
+
+async def test_a_session_from_the_hub_lasts_as_long_as_its_answer(hr: World) -> None:
+    await hr.hub_user()
+    token = (await sign_in_to_module(hr))["access_token"]
+    first = claims_of(token)
+    assert first["idp"] == "central"
+    assert (
+        first["exp"] - int(first["iat"]) <= 600
+    )  # the hub's token lifetime, not this module's 24 hours
+
+    renewed = await hr.module.post("/auth/refresh", headers={"Authorization": f"Bearer {token}"})
+    second = claims_of(renewed.json()["access_token"])
+    assert second["idp"] == "central" and second["exp"] - int(second["iat"]) <= 600
+
+
+async def test_admins_mode_does_not_confirm_a_password(hr: World) -> None:
+    FEDERATION_REGISTRY["central"] = federation(local_login="admins")
+    async with await hr.module_session() as db:
+        await iam_service.create_user(db, email="ops@hr.test", password="pw-123456!")
+    wrong = await hr.module.post(
+        "/auth/token", data={"username": "ops@hr.test", "password": "not-the-password"}
+    )
+    right = await hr.module.post(
+        "/auth/token", data={"username": "ops@hr.test", "password": "pw-123456!"}
+    )
+    assert wrong.status_code == right.status_code == 401
+    assert wrong.json() == right.json() == {"detail": "Incorrect email or password."}
+    async with await hr.module_session() as db:
+        attempt = await db.get(IAMLoginAttempt, iam_service._login_key("ops@hr.test"))
+    assert attempt is not None and attempt.failures == 2  # both count
+
+
+async def test_a_break_glass_session_is_refreshed_without_the_hub(hr: World) -> None:
+    FEDERATION_REGISTRY["central"] = federation(local_login="admins")
+    hub_user = await hr.hub_user()
+    await sign_in_to_module(hr)  # the administrator has signed in through the hub before
+    async with await hr.module_session() as db:
+        local = (await db.exec(select(IAMUser))).one()
+        await iam_service.update_user(db, local.id, password="pw-123456!")
+        role, _ = await iam_service.create_role(db, name="admins", scopes=["iam:admin"])
+        await iam_service.assign_role(db, local.id, role.id)
+    async with await hr.hub_session() as db:
+        await iam_service.update_user(db, hub_user.id, is_active=False)  # the hub says no
+
+    login = await hr.module.post(
+        "/auth/token", data={"username": "ada@corp.test", "password": "pw-123456!"}
+    )
+    assert login.status_code == 200 and "idp" not in claims_of(login.json()["access_token"])
+    renewed = await hr.module.post(
+        "/auth/refresh", headers={"Authorization": f"Bearer {login.json()['access_token']}"}
+    )
+    assert renewed.status_code == 200, renewed.text
+
+
+async def test_a_failed_check_after_rotation_keeps_the_new_provider_token(
+    hr: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await hr.hub_user()
+    token = (await sign_in_to_module(hr))["access_token"]
+    real = connector.verify_id_token
+    calls = 0
+
+    async def keys_unreachable_once(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise connector.ProviderError("the keys could not be fetched")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(connector, "verify_id_token", keys_unreachable_once)
+    headers = {"Authorization": f"Bearer {token}"}
+    assert (await hr.module.post("/auth/refresh", headers=headers)).status_code == 503
+    assert (await hr.module.post("/auth/refresh", headers=headers)).status_code == 200
+
+
+async def test_a_central_iam_file_that_does_not_load_keeps_the_application_closed(
+    hr: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await hr.hub_user()
+    token = (await sign_in_to_module(hr))["access_token"]
+    async with await hr.module_session() as db:
+        await iam_service.create_user(db, email="ops@hr.test", password="pw-123456!")
+
+    FEDERATION_REGISTRY.clear()
+    _register_federation_from_dict(
+        federation(client_secret="${CENTRAL_SECRET_THAT_IS_NOT_SET}"), "federation/central.yaml"
+    )
+    assert "central" not in FEDERATION_REGISTRY and "central" in FEDERATION_FAILED
+    assert connector.local_login_mode() == "off"
+
+    password = await hr.module.post(
+        "/auth/token", data={"username": "ops@hr.test", "password": "pw-123456!"}
+    )
+    assert password.status_code == 403
+    renewed = await hr.module.post("/auth/refresh", headers={"Authorization": f"Bearer {token}"})
+    assert renewed.status_code == 503
+
+    monkeypatch.setattr(settings, "tuvl_dev_mode", False)
+    with pytest.raises(RuntimeError, match="central.*CENTRAL_SECRET_THAT_IS_NOT_SET"):
+        connector.check_providers_loaded()
+    monkeypatch.setattr(settings, "tuvl_dev_mode", True)
+    connector.check_providers_loaded()
+
+
+async def test_a_session_whose_provider_was_removed_signs_in_again(hr: World) -> None:
+    await hr.hub_user()
+    token = (await sign_in_to_module(hr))["access_token"]
+    FEDERATION_REGISTRY.clear()
+    renewed = await hr.module.post("/auth/refresh", headers={"Authorization": f"Bearer {token}"})
+    assert renewed.status_code == 401
+
+
+def test_another_provider_that_does_not_load_changes_nothing() -> None:
+    FEDERATION_REGISTRY.clear()
+    FEDERATION_FAILED.clear()
+    doc = federation(provider="custom", client_secret="${NOT_SET_EITHER}")
+    _register_federation_from_dict(doc, "federation/other.yaml")
+    assert not FEDERATION_FAILED and connector.local_login_mode() == "all"
+
+
+async def test_roles_are_published_again_until_the_hub_takes_them(
+    hr: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = connector.publish_roles
+    attempts: list[str] = []
+    waits: list[float] = []
+
+    async def hub_down_twice(db: Any, provider: str) -> dict[str, Any]:
+        attempts.append(provider)
+        if len(attempts) < 3:
+            raise connector.ProviderError("the provider is unreachable: ConnectError")
+        return await real(db, provider)
+
+    async def no_wait(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(connector, "publish_roles", hub_down_twice)
+    monkeypatch.setattr(connector.asyncio, "sleep", no_wait)
+    await connector.publish_at_boot()
+    assert attempts == ["central"] * 3 and waits == [5.0, 10.0]
+
+
+async def test_a_role_name_no_token_can_carry_is_left_out_of_the_catalogue(hr: World) -> None:
+    async with await hr.module_session() as db:
+        db.add(IAMRole(name="orders:*"))  # stored before names were checked
+        await db.commit()
+        names = [r["name"] for r in await connector.role_catalogue(db)]
+        assert "orders:*" not in names and "manager" in names
+        await connector.publish_roles(db, "central")
+
+
+async def test_a_name_changed_at_the_hub_is_taken_over_at_the_next_sign_in(hr: World) -> None:
+    hub_user = await hr.hub_user()
+    await sign_in_to_module(hr)
+    async with await hr.hub_session() as db:
+        await iam_service.update_user(db, hub_user.id, last_name="King")
+    await hr.hub.get("/oidc/logout")
+    await sign_in_to_module(hr)
+    async with await hr.module_session() as db:
+        local = (await db.exec(select(IAMUser))).one()
+    assert (local.first_name, local.last_name) == ("Ada", "King")
+
+
 def test_yaml_off_is_read_as_off() -> None:
     FEDERATION_REGISTRY.clear()
     FEDERATION_REGISTRY["central"] = federation(local_login=False)
@@ -302,7 +474,11 @@ def test_yaml_off_is_read_as_off() -> None:
     [
         ({"issuer": None}, "spec.issuer"),
         ({"issuer": "http://iam.corp"}, "spec.issuer"),
+        ({"issuer": "http://localhost:@iam.elsewhere.example"}, "spec.issuer"),
+        ({"issuer": "https://user:pw@iam.corp.example"}, "spec.issuer"),
         ({"local_login": "some"}, "local_login"),
+        ({"local_login": 0}, "local_login"),
+        ({"local_login": True}, "local_login"),
         ({"sync_roles": "yes"}, "sync_roles"),
     ],
 )

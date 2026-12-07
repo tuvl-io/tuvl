@@ -27,7 +27,7 @@ from tuvl.core.auth import iam_service
 from tuvl.core.auth import router as auth_router
 from tuvl.core.auth.blacklist import token_blacklist
 from tuvl.core.auth.federation import router as federation_router
-from tuvl.core.auth.federation_loader import FEDERATION_REGISTRY
+from tuvl.core.auth.federation_loader import FEDERATION_FAILED, FEDERATION_REGISTRY
 from tuvl.core.auth.models import (
     IAMLoginAttempt,
     IAMOAuthState,
@@ -191,6 +191,7 @@ async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[World]:
     iam_service.reset_login_throttle()
     CLIENT_REGISTRY.clear()
     FEDERATION_REGISTRY.clear()
+    FEDERATION_FAILED.clear()
     register_client_from_dict(client_doc())
 
     hub_db, module_db = await _engine(), await _engine()
@@ -233,5 +234,6 @@ async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[World]:
         await module_db.dispose()
         CLIENT_REGISTRY.clear()
         FEDERATION_REGISTRY.clear()
+        FEDERATION_FAILED.clear()
         oidc_keys.reset()
         connector._cache.clear()

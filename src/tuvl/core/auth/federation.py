@@ -494,8 +494,14 @@ async def oauth_callback(
     if not access_token:
         raise HTTPException(status_code=502, detail="Provider returned no access_token.")
 
+    idp: str | None = None
+    max_ttl: int | None = None
     if _provider_type(provider) == "tuvl":
+        from tuvl.core.oidc.connector import token_seconds
+
         user = await _tuvl_provider_user(provider, urls, token_data, payload, session)
+        # the session is the provider's: it lasts as long as its answer, and a refresh asks again
+        idp, max_ttl = provider, token_seconds(token_data)
     else:
         user = await _federated_user(provider, urls, access_token, session)
     if payload.get("continue"):
@@ -504,7 +510,7 @@ async def oauth_callback(
         redirect = await start_federated_session(user, session, str(payload["continue"]))
         redirect.delete_cookie(STATE_COOKIE, path=_STATE_COOKIE_PATH)
         return redirect
-    tuvl_token = await iam_service.build_token_for_user(session, user)
+    tuvl_token = await iam_service.build_token_for_user(session, user, idp=idp, max_ttl=max_ttl)
     logger.info("auth.federation.login", user_id=str(user.id), provider=provider)
 
     # If a UI redirect URL is configured, send the browser back with the token
@@ -539,6 +545,7 @@ async def _tuvl_provider_user(
         logger.warning("auth.federation.id_token_refused", provider=provider, error=str(exc))
         raise HTTPException(status_code=502, detail="The provider's ID token was refused.") from exc
     user = await _federated_user(provider, urls, None, session, profile=claims)
+    await _follow_directory(session, user, provider, claims)
     if connector.spec_of(provider).get("sync_roles", True):
         await connector.sync_roles(
             session, user, provider, [str(r) for r in claims.get("roles") or []]
@@ -547,6 +554,35 @@ async def _tuvl_provider_user(
         session, user, provider, token_data.get("refresh_token"), subject=str(claims["sub"])
     )
     return user
+
+
+async def _follow_directory(
+    session: AsyncSession, user: IAMUser, provider: str, claims: dict[str, Any]
+) -> None:
+    """The provider is the directory: a name or a verified address changed there is taken over for the
+    account it signs in (not for one that was only matched by its address)."""
+    if user.federated_provider != provider or user.federated_sub != str(claims.get("sub")):
+        return
+    changed = False
+    for field, claim in (("first_name", "given_name"), ("last_name", "family_name")):
+        value = claims.get(claim)
+        if isinstance(value, str) and value and value != getattr(user, field):
+            setattr(user, field, value)
+            changed = True
+    email = claims.get("email")
+    if (
+        isinstance(email, str)
+        and claims.get("email_verified") is True
+        and iam_service.normalize_email(email) != iam_service.normalize_email(user.email)
+    ):
+        if await iam_service.get_user_by_login(session, email) is None:
+            user.email = iam_service.normalize_email(email)
+            user.email_verified = True
+            changed = True
+        else:
+            logger.warning("auth.federation.address_taken", user_id=str(user.id), provider=provider)
+    if changed:
+        await session.commit()
 
 
 @router.get(

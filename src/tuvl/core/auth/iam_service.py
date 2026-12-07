@@ -275,15 +275,22 @@ def _usable(user: IAMUser, kind: str, names: list[str]) -> list[str]:
     return kept
 
 
-async def build_token_for_user(session: AsyncSession, user: IAMUser) -> str:
-    """Assemble roles + scopes then mint an access token for *user*; a disabled role adds neither."""
+async def build_token_for_user(
+    session: AsyncSession, user: IAMUser, *, idp: str | None = None, max_ttl: int | None = None
+) -> str:
+    """Assemble roles + scopes then mint an access token for *user*; a disabled role adds neither.
+
+    *idp* names the central tuvl IAM the session started at and *max_ttl* is how long that provider
+    vouches for it: the token lasts no longer, so its refresh asks the provider again in time."""
     roles = await load_user_roles(session, user, active_only=True)
     role_names = _usable(user, "group", [r.name for r in roles])
     scopes = _usable(
         user, "scope", await load_role_scopes_for_roles(session, [r.id for r in roles])
     )
     ttl = settings.tuvl_token_ttl_seconds or None
-    return mint_token(str(user.id), role_names, scopes, ttl_seconds=ttl)
+    if max_ttl:
+        ttl = min(ttl, max_ttl) if ttl else max_ttl
+    return mint_token(str(user.id), role_names, scopes, ttl_seconds=ttl, idp=idp)
 
 
 async def revoke_token(
@@ -504,14 +511,26 @@ async def _record_failure(session: AsyncSession, key: str, ip: str | None) -> in
     return 0
 
 
+async def _holds_admin(session: AsyncSession, user: IAMUser) -> bool:
+    roles = await load_user_roles(session, user, active_only=True)
+    return ADMIN_SCOPE in await load_role_scopes_for_roles(session, [r.id for r in roles])
+
+
 async def _verified_user(
-    session: AsyncSession, *, login_str: str, password: str, client_ip: str | None = None
+    session: AsyncSession,
+    *,
+    login_str: str,
+    password: str,
+    client_ip: str | None = None,
+    admin_only: bool = False,
 ) -> IAMUser:
     """The active user these credentials belong to, or :class:`AuthenticationError`.
 
     The message never distinguishes "no such user" from "wrong password" (user-enumeration guard), and a
     login that has failed too often waits (:class:`ThrottledError`) whether or not it exists. While it
-    waits even the right password is refused, and no password is checked.
+    waits even the right password is refused, and no password is checked. With *admin_only* a user
+    without ``iam:admin`` fails in the same way and counts the same, so the answer does not confirm
+    their password.
     """
     now = _now()
     key = _login_key(login_str)
@@ -531,7 +550,10 @@ async def _verified_user(
     candidate_hash = user.hashed_password if (user and user.hashed_password) else DUMMY_PW_HASH
     password_ok = await averify_password(password, candidate_hash)
 
-    if user is None or not user.is_active or user.hashed_password is None or not password_ok:
+    refused = user is None or not user.is_active or user.hashed_password is None or not password_ok
+    if not refused and admin_only and user is not None:
+        refused = not await _holds_admin(session, user)
+    if refused or user is None:
         user_id = (
             str(user.id) if user is not None else None
         )  # before counting: a rollback expires `user`
@@ -562,15 +584,25 @@ async def unlock_login(session: AsyncSession, login_str: str) -> bool:
 
 
 async def authenticate_admin(
-    session: AsyncSession, *, login_str: str, password: str, client_ip: str | None = None
+    session: AsyncSession,
+    *,
+    login_str: str,
+    password: str,
+    client_ip: str | None = None,
+    name_the_reason: bool = True,
 ) -> IAMUser:
-    """Verify credentials and require ``iam:admin`` through an active role (used by ``tuvl iam``)."""
+    """Verify credentials and require ``iam:admin`` through an active role.
+
+    ``tuvl iam`` says when the user lacks the scope. Over HTTP (*name_the_reason* false) that would
+    confirm the password, so it is one more failed attempt."""
     user = await _verified_user(
-        session, login_str=login_str, password=password, client_ip=client_ip
+        session,
+        login_str=login_str,
+        password=password,
+        client_ip=client_ip,
+        admin_only=not name_the_reason,
     )
-    roles = await load_user_roles(session, user, active_only=True)
-    scopes = await load_role_scopes_for_roles(session, [r.id for r in roles])
-    if ADMIN_SCOPE not in scopes:
+    if name_the_reason and not await _holds_admin(session, user):
         raise AuthenticationError(f"{user.email} does not hold {ADMIN_SCOPE}.")
     return user
 
@@ -596,8 +628,11 @@ async def refresh(
     user_id: str,
     raw_token: str,
     claims: Mapping[str, Any] | None = None,
+    idp: str | None = None,
+    max_ttl: int | None = None,
 ) -> str:
-    """Revoke *raw_token* and mint a fresh one for the user it belonged to.
+    """Revoke *raw_token* and mint a fresh one for the user it belonged to (*idp*, *max_ttl*: see
+    :func:`build_token_for_user`).
 
     Raises :class:`AuthenticationError` if the user is gone or disabled.
     """
@@ -608,7 +643,7 @@ async def refresh(
     await revoke_token(raw_token, claims, session=session)
     await session.commit()
 
-    new_token = await build_token_for_user(session, user)
+    new_token = await build_token_for_user(session, user, idp=idp, max_ttl=max_ttl)
     logger.info("auth.token.refreshed", email=user.email)
     return new_token
 

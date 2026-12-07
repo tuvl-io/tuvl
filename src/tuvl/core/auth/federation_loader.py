@@ -51,6 +51,7 @@ from __future__ import annotations
 import pathlib
 import re
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -61,6 +62,9 @@ from tuvl.core.logger import logger
 FEDERATION_REGISTRY: dict[str, dict[str, Any]] = {}
 #: name → the file it came from, to name both files when a second one defines the same provider
 FEDERATION_SOURCES: dict[str, str] = {}
+#: name (or file) → why a ``provider: tuvl`` document could not be loaded. Such an application is meant to
+#: sign in through a central IAM: without the provider it must not fall back to password sign-in.
+FEDERATION_FAILED: dict[str, list[str]] = {}
 
 _ENV_PATTERN = re.compile(r"\$\{([^}:]+)(?::([^}]*))?\}")
 
@@ -86,16 +90,22 @@ _SPEC_FIELDS = frozenset(
         "local_login",
     }
 )
-_LOCAL_HTTP = ("http://localhost", "http://127.0.0.1", "http://[::1]")
+_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
 def _is_endpoint(url: Any) -> bool:
     """https, or plain http to this machine (a provider stand-in in development)."""
-    if not isinstance(url, str):
+    if not isinstance(url, str) or any(c.isspace() for c in url):
         return False
-    if url.startswith("https://"):
-        return True
-    return any(url == base or url.startswith((base + ":", base + "/")) for base in _LOCAL_HTTP)
+    try:
+        parts = urlsplit(url)
+        host, _ = parts.hostname, parts.port
+    except ValueError:
+        return False
+    # the part before an "@" is not the host: http://localhost:@elsewhere is elsewhere
+    if not host or parts.username is not None or parts.password is not None:
+        return False
+    return parts.scheme == "https" or (parts.scheme == "http" and host in _LOCAL_HOSTS)
 
 
 def provider_problems(data: Any, *, name: str | None = None, strict: bool = False) -> list[str]:
@@ -120,8 +130,9 @@ def provider_problems(data: Any, *, name: str | None = None, strict: bool = Fals
         for key in ("publish_roles", "sync_roles"):
             if key in spec_map and not isinstance(spec_map[key], bool):
                 problems.append(f"spec.{key} must be true or false")
+        mode = spec_map.get("local_login", "off")
         # YAML reads a bare `off` as false
-        if spec_map.get("local_login", "off") not in ("off", "admins", "all", False):
+        if mode is not False and not (isinstance(mode, str) and mode in ("off", "admins", "all")):
             problems.append("spec.local_login must be off, admins or all")
     elif any(k in spec_map for k in ("issuer", "publish_roles", "sync_roles", "local_login")):
         problems.append("issuer, publish_roles, sync_roles and local_login are for provider: tuvl")
@@ -189,6 +200,15 @@ def _resolve_env(value: Any) -> Any:
     return _ENV_PATTERN.sub(_replace, value)
 
 
+def _note_failed(data: dict[str, Any], filename: str, problems: list[str]) -> None:
+    spec = data.get("spec")
+    if not isinstance(spec, dict) or spec.get("provider") != "tuvl":
+        return
+    metadata = data.get("metadata")
+    name = metadata.get("name") if isinstance(metadata, dict) else None
+    FEDERATION_FAILED[name if isinstance(name, str) and name else filename] = problems
+
+
 def _register_federation_from_dict(data: dict[str, Any], filename: str = "<unknown>") -> None:
     """Register a single ``FederationProvider`` dict into :data:`FEDERATION_REGISTRY`."""
     if not isinstance(data, dict) or data.get("kind") != "FederationProvider":
@@ -204,11 +224,13 @@ def _register_federation_from_dict(data: dict[str, Any], filename: str = "<unkno
         logger.warning(
             "Skipping federation provider, env resolution failed", file=filename, error=exc
         )
+        _note_failed(data, filename, [str(exc)])
         return
 
     problems = provider_problems(resolved)
     if problems:
         logger.error("auth.federation.provider_refused", file=filename, problems=problems)
+        _note_failed(data, filename, problems)
         return
 
     name: str = resolved["metadata"]["name"]
@@ -235,6 +257,7 @@ def load_all_federation_providers(config_dir: pathlib.Path | str | None = None) 
 
     FEDERATION_REGISTRY.clear()
     FEDERATION_SOURCES.clear()
+    FEDERATION_FAILED.clear()
 
     if config_dir is None:
         from tuvl.core.config import settings

@@ -243,7 +243,11 @@ async def login(
     try:
         if mode == "admins":
             user = await iam_service.authenticate_admin(
-                session, login_str=form.username, password=form.password, client_ip=client_ip
+                session,
+                login_str=form.username,
+                password=form.password,
+                client_ip=client_ip,
+                name_the_reason=False,
             )
             token = await iam_service.build_token_for_user(session, user)
             logger.info("auth.login.local_admin", user_id=str(user.id))
@@ -340,37 +344,42 @@ async def get_me(
     )
 
 
-async def _recheck_with_provider(session: AsyncSession, user_id: str) -> None:
-    """A user signed in through a tuvl provider is refreshed only while the provider still vouches for
-    them; their roles follow its answer."""
+async def _recheck_with_provider(session: AsyncSession, user_id: str, provider: str) -> int | None:
+    """A session that started at a tuvl provider (the token's ``idp``) is refreshed only while that
+    provider still vouches for the user; their roles follow its answer. Returns how long the answer is
+    good for. A session that started with a password here carries no ``idp`` and is not asked about."""
     from tuvl.core.oidc import connector
+    from tuvl.core.oidc.models import OIDCLink
 
-    if not connector.tuvl_providers():
-        return
+    unavailable = HTTPException(
+        status_code=503, detail="The sign-in provider is unreachable; try again shortly."
+    )
+    if provider not in connector.tuvl_providers():
+        if provider in connector.failed_providers():
+            raise unavailable
+        raise HTTPException(
+            status_code=401, detail="This session's sign-in provider is gone; sign in again."
+        )
     try:
         uid = uuid.UUID(user_id)
     except ValueError:
-        return
+        return None
     user = await iam_service.get_user_by_id(session, uid)
     if user is None:
-        return
-    for link in await connector.links(session, uid):
-        try:
-            await connector.refresh_with_provider(session, user, link)
-        except connector.RefreshRefusedError as exc:
-            await iam_service.end_sessions(session, [uid])
-            await session.commit()
-            logger.info("auth.refresh.provider_refused", user_id=user_id, provider=link.provider)
-            raise HTTPException(
-                status_code=401, detail="Signed out at the sign-in provider."
-            ) from exc
-        except connector.ProviderError as exc:
-            logger.warning(
-                "auth.refresh.provider_unreachable", provider=link.provider, error=str(exc)
-            )
-            raise HTTPException(
-                status_code=503, detail="The sign-in provider is unreachable; try again shortly."
-            ) from exc
+        return None
+    try:
+        link = await session.get(OIDCLink, (uid, provider))
+        if link is None:
+            raise connector.RefreshRefusedError("no provider session is kept for this user")
+        return await connector.refresh_with_provider(session, user, link)
+    except connector.RefreshRefusedError as exc:
+        await iam_service.end_sessions(session, [uid])
+        await session.commit()
+        logger.info("auth.refresh.provider_refused", user_id=user_id, provider=provider)
+        raise HTTPException(status_code=401, detail="Signed out at the sign-in provider.") from exc
+    except connector.ProviderError as exc:
+        logger.warning("auth.refresh.provider_unreachable", provider=provider, error=str(exc))
+        raise unavailable from exc
 
 
 @router.post(
@@ -389,11 +398,21 @@ async def refresh_token(
     The caller should discard it after calling this endpoint.
     """
     current_user_info: TokenUser = user_from_claims(claims)
-    await _recheck_with_provider(session, current_user_info.user_id)
+    idp = claims.get("idp")
+    max_ttl = None
+    if isinstance(idp, str) and idp:
+        max_ttl = await _recheck_with_provider(session, current_user_info.user_id, idp)
+    else:
+        idp = None
 
     try:
         new_token = await iam_service.refresh(
-            session, user_id=current_user_info.user_id, raw_token=raw_token, claims=claims
+            session,
+            user_id=current_user_info.user_id,
+            raw_token=raw_token,
+            claims=claims,
+            idp=idp,
+            max_ttl=max_ttl,
         )
     except AuthenticationError as exc:
         # NOTE: deliberately no WWW-Authenticate header here — the original

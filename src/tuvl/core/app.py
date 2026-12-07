@@ -174,6 +174,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     logger.info("Loading all configurations")
     load_all_configs(include_dev_documents=not settings.is_production)
+    from tuvl.core.oidc.connector import check_providers_loaded
+
+    check_providers_loaded()
 
     # Integrity-pinned external artifact sources (config.yaml artifact_sources).
     from tuvl.core.artifacts.external import load_external_artifacts
@@ -299,6 +302,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await _aclose_http_clients()
     await _llm.aclose()
     await _webhook_dispatcher.aclose()
+    publishing = getattr(app.state, "oidc_publish", None)
+    if publishing is not None:
+        publishing.cancel()
+        await asyncio.gather(publishing, return_exceptions=True)
     await close_redis()
     await close_db()
     app.state.shut_down = True

@@ -7,6 +7,7 @@ is kept (encrypted) so a refresh here asks the provider again.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import datetime
 import os
@@ -23,6 +24,7 @@ from sqlmodel import col, delete, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from tuvl.core.auth.models import IAMRole, IAMRoleScope, IAMUser, IAMUserRole
+from tuvl.core.auth.schemas import SCOPE_NAME_RE
 from tuvl.core.infra.http_client import get_http_client
 from tuvl.core.logger import logger
 from tuvl.core.oidc.models import OIDCLink, OIDCManagedRole
@@ -30,6 +32,8 @@ from tuvl.core.oidc.models import OIDCLink, OIDCManagedRole
 SCOPE = "openid profile email roles"
 LOCAL_LOGIN_MODES = ("off", "admins", "all")
 _CACHE_SECONDS = 300
+#: How long a session lasts when the provider's answer does not say (its default token lifetime).
+_DEFAULT_TOKEN_SECONDS = 600
 _cache: dict[str, tuple[float, dict[str, Any]]] = {}
 
 
@@ -53,8 +57,32 @@ def tuvl_providers() -> list[str]:
     )
 
 
+def failed_providers() -> dict[str, list[str]]:
+    """``provider: tuvl`` files that could not be loaded, with the reasons."""
+    from tuvl.core.auth.federation_loader import FEDERATION_FAILED
+
+    return dict(FEDERATION_FAILED)
+
+
+def check_providers_loaded() -> None:
+    """Outside development, ``RuntimeError`` when a ``provider: tuvl`` file did not load: the application
+    would otherwise run with password sign-in and without the central IAM it was meant to ask."""
+    from tuvl.core.config import settings
+
+    failed = failed_providers()
+    if failed and not settings.tuvl_dev_mode:
+        reasons = "; ".join(f"{name}: {', '.join(why)}" for name, why in sorted(failed.items()))
+        raise RuntimeError(
+            f"a federation file with provider: tuvl could not be loaded ({reasons}). Fix it, or set "
+            "enabled: false in the file to run without the central IAM"
+        )
+
+
 def local_login_mode() -> str:
-    """``all`` without a tuvl provider; otherwise the most open ``local_login`` of them (default ``off``)."""
+    """``all`` without a tuvl provider; otherwise the most open ``local_login`` of them (default ``off``).
+    ``off`` while a tuvl provider's file does not load."""
+    if failed_providers():
+        return "off"
     modes = [
         "off" if (mode := spec_of(p).get("local_login", "off")) is False else str(mode)
         for p in tuvl_providers()
@@ -201,10 +229,14 @@ async def role_catalogue(db: AsyncSession) -> list[dict[str, Any]]:
     scopes: dict[uuid.UUID, list[str]] = {}
     for row in (await db.exec(select(IAMRoleScope))).all():
         scopes.setdefault(row.role_id, []).append(row.scope_name)
+    # a name stored before names were checked cannot be carried by a token, and the provider refuses it
+    unusable = sorted(r.name for r in roles if r.is_active and not SCOPE_NAME_RE.fullmatch(r.name))
+    if unusable:
+        logger.warning("oidc.roles.not_published", roles=unusable[:20])
     return [
         {"name": r.name, "description": r.description, "scopes": sorted(scopes.get(r.id, []))}
         for r in roles
-        if r.is_active
+        if r.is_active and r.name not in unusable
     ]
 
 
@@ -234,18 +266,29 @@ async def publish_roles(db: AsyncSession, provider: str) -> dict[str, Any]:
 
 
 async def publish_at_boot() -> None:
-    """Publish to every tuvl provider whose file says ``publish_roles: true``; a provider that is down
-    is logged, not fatal (``tuvl iam publish-roles`` sends them again)."""
+    """Publish to every tuvl provider whose file says ``publish_roles: true``, and again (after 5 seconds,
+    then doubling up to 5 minutes) until each has taken the catalogue: a provider that is down when this
+    application starts gets it once it is back, and until then nobody could be given a role here."""
     from tuvl.core.datasources.postgres import get_primary_rw_session
 
-    for provider in tuvl_providers():
-        if not spec_of(provider).get("publish_roles"):
-            continue
-        try:
-            async for db in get_primary_rw_session():
-                await publish_roles(db, provider)
-        except Exception as exc:
-            logger.warning("oidc.roles.publish_failed", provider=provider, error=str(exc)[:300])
+    pending = [p for p in tuvl_providers() if spec_of(p).get("publish_roles")]
+    delay = 5.0
+    while pending:
+        for provider in list(pending):
+            try:
+                async for db in get_primary_rw_session():
+                    await publish_roles(db, provider)
+                pending.remove(provider)
+            except Exception as exc:
+                logger.warning(
+                    "oidc.roles.publish_failed",
+                    provider=provider,
+                    error=str(exc)[:300],
+                    retry_in_seconds=delay,
+                )
+        if pending:
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 300.0)
 
 
 # ── The provider's refresh token, kept encrypted ──────────────────────────────
@@ -298,18 +341,22 @@ async def remember(
     await db.commit()
 
 
-async def links(db: AsyncSession, user_id: uuid.UUID) -> list[OIDCLink]:
-    rows = await db.exec(select(OIDCLink).where(OIDCLink.user_id == user_id))
-    return [r for r in rows.all() if r.provider in tuvl_providers()]
+def token_seconds(body: dict[str, Any]) -> int:
+    """How long the provider's answer is good for (``expires_in``): a session here lasts no longer."""
+    value = body.get("expires_in")
+    if isinstance(value, bool) or not isinstance(value, int | float) or value <= 0:
+        return _DEFAULT_TOKEN_SECONDS
+    return max(60, int(value))
 
 
 class RefreshRefusedError(Exception):
     """The provider no longer vouches for the user (signed out, disabled, session over)."""
 
 
-async def refresh_with_provider(db: AsyncSession, user: IAMUser, link: OIDCLink) -> None:
+async def refresh_with_provider(db: AsyncSession, user: IAMUser, link: OIDCLink) -> int:
     """Ask the provider again before this module refreshes a token: the roles are synced from its answer,
     :class:`RefreshRefusedError` when it says no, :class:`ProviderError` when it cannot be asked.
+    Returns how long the provider's answer is good for, in seconds.
 
     The link row stays locked until the new token is stored: two refreshes of one user at once would
     otherwise both spend the same provider token, and the provider revokes everything at a reused one."""
@@ -320,13 +367,15 @@ async def refresh_with_provider(db: AsyncSession, user: IAMUser, link: OIDCLink)
         .execution_options(populate_existing=True)
     )
     link = locked.one_or_none() or link
+    provider, subject = link.provider, link.subject
     stored = unseal(link.refresh_token, user.id) if link.refresh_token else None
     if stored is None:
         raise RefreshRefusedError("no provider session is kept for this user")
-    spec = spec_of(link.provider)
-    urls = await discover(link.provider)
+    spec = spec_of(provider)
+    urls = await discover(provider)
     try:
-        response = await get_http_client(timeout=15.0).post(
+        # the link row stays locked meanwhile: a short wait bounds how long a slow provider holds it
+        response = await get_http_client(timeout=5.0).post(
             urls["token_url"],
             data={"grant_type": "refresh_token", "refresh_token": stored},
             auth=(str(spec["client_id"]), str(spec["client_secret"])),
@@ -335,14 +384,20 @@ async def refresh_with_provider(db: AsyncSession, user: IAMUser, link: OIDCLink)
     except httpx.HTTPError as exc:
         raise ProviderError(f"the provider is unreachable: {type(exc).__name__}") from exc
     if response.status_code in (400, 401):
-        await remember(db, user, link.provider, None)
+        await remember(db, user, provider, None)
         raise RefreshRefusedError("the provider refused the refresh")
     if response.status_code != 200:
         raise ProviderError(f"the provider answered {response.status_code}")
     body = response.json()
-    claims = await verify_id_token(link.provider, urls, str(body.get("id_token", "")), nonce=None)
-    if not link.subject or claims.get("sub") != link.subject:
+    if not isinstance(body, dict):
+        raise ProviderError("the provider did not answer a JSON object")
+    # kept before anything below can fail: the provider has used up the old one, and presenting that
+    # again would end the user's sessions everywhere
+    await remember(db, user, provider, body.get("refresh_token"))
+    claims = await verify_id_token(provider, urls, str(body.get("id_token", "")), nonce=None)
+    if not subject or claims.get("sub") != subject:
+        await remember(db, user, provider, None)
         raise RefreshRefusedError("the provider answered for another user")
-    await remember(db, user, link.provider, body.get("refresh_token"))
     if spec.get("sync_roles", True):
-        await sync_roles(db, user, link.provider, [str(r) for r in claims.get("roles") or []])
+        await sync_roles(db, user, provider, [str(r) for r in claims.get("roles") or []])
+    return token_seconds(body)
