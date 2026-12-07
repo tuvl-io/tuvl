@@ -206,3 +206,43 @@ async def test_in_production_the_startup_fails_without_touching_the_parent(monke
     with pytest.raises(postgres.PostgresStartupError, match="down"):
         await app_module._database_unreachable(postgres.PostgresStartupError("down"))
     assert killed == []
+
+
+async def test_model_versions_are_recorded_once_by_replicas_and_survive_a_date_default(
+    pg_engine: AsyncEngine,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two replicas on a new database both inserted the same rows and one died on the unique constraint;
+    and YAML reads ``default: 2024-01-01`` as a date, which json.dumps refused."""
+    import datetime as dt
+    import json
+
+    from tuvl.core.models import loader as model_loader
+    from tuvl.core.models.model_version import ModelVersion, sync_model_versions
+
+    table = ModelVersion.__table__  # type: ignore[attr-defined]
+    document = {
+        "kind": "ModelDefinition",
+        "metadata": {"name": "Contract"},
+        "spec": {"fields": [{"name": "starts_on", "type": "date", "default": dt.date(2024, 1, 1)}]},
+    }
+    monkeypatch.setattr(model_loader, "MODEL_VERSION_REGISTRY", {"Contract": {"v1": document}})
+    monkeypatch.setattr(postgres, "_engines_rw", {"main": pg_engine})
+    monkeypatch.setattr(postgres, "_PRIMARY_DS", "main")
+    async with pg_engine.begin() as conn:
+        await conn.run_sync(lambda c: table.drop(c, checkfirst=True))
+        await conn.run_sync(table.create)
+    try:
+        await asyncio.gather(*(sync_model_versions() for _ in range(6)))
+        async with pg_engine.begin() as conn:
+            await conn.execute(sa.update(table).values(enabled=False))  # an administrator's toggle
+        await sync_model_versions()  # the next start keeps it
+        async with pg_engine.connect() as conn:
+            rows = (
+                await conn.execute(sa.select(table.c.name, table.c.enabled, table.c.config_json))
+            ).all()
+        assert [(r.name, r.enabled) for r in rows] == [("Contract", False)]
+        assert json.loads(rows[0].config_json)["spec"]["fields"][0]["default"] == "2024-01-01"
+    finally:
+        async with pg_engine.begin() as conn:
+            await conn.run_sync(lambda c: table.drop(c, checkfirst=True))

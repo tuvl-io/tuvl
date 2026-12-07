@@ -214,6 +214,10 @@ pip install "tuvl==2.2.0"                         # the production engine only
 
 ### Fixed
 
+- **A date as a model field's `default` no longer stops the start.** YAML reads `default: 2024-01-01` as a date,
+  and recording the model's versions at start failed on it with `TypeError`. Replicas that start together on a new
+  database also no longer fail on each other: the model versions and the table that holds the deployment mode are
+  written under the same lock as the rest of the schema.
 - **Model CRUD no longer invents values for fields the caller left out.** In the Create schema a `uuid`, `date` or
   `timestamp` field without a `default` was filled with a random id, today or the current time, before `required`
   was looked at: `POST /models/application` with `{}` answered `201` and stored a foreign key that pointed

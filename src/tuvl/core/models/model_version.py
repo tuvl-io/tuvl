@@ -125,43 +125,41 @@ async def sync_model_versions() -> None:
 
     Safe to call when no primary datasource is configured (no-op).
     """
-    from tuvl.core.datasources.postgres import (
-        _PRIMARY_DS,
-        _engines_rw,
-        _sessions_rw,
-    )
+    from tuvl.core.datasources.postgres import _PRIMARY_DS, _engines_rw
     from tuvl.core.models.loader import MODEL_VERSION_REGISTRY
 
     if not _engines_rw or _PRIMARY_DS not in _engines_rw:
         logger.info("model_versions.sync.skipped", reason="no primary datasource")
         return
 
-    from sqlalchemy import select
+    from tuvl.core.datasources.postgres import _schema_transaction
 
-    async with _sessions_rw[_PRIMARY_DS]() as session:
+    table = ModelVersion.__table__  # type: ignore[attr-defined]
+    # under the schema lock: replicas that start together would each insert the same rows
+    async with _schema_transaction(_engines_rw[_PRIMARY_DS]) as conn:
         existing = {
-            (r.name, r.schema_version): r
-            for r in (await session.execute(select(ModelVersion))).scalars()
+            (row.name, row.schema_version)
+            for row in await conn.execute(sa.select(table.c.name, table.c.schema_version))
         }
         for name, versions in MODEL_VERSION_REGISTRY.items():
             for schema_version, config in versions.items():
-                row = existing.get((name, schema_version))
-                config_json = json.dumps(config)
-
-                if row is None:
-                    session.add(
-                        ModelVersion(
+                # default=str: YAML reads ``default: 2024-01-01`` as a date
+                config_json = json.dumps(config, default=str)
+                if (name, schema_version) in existing:
+                    await conn.execute(
+                        sa.update(table)
+                        .where(table.c.name == name, table.c.schema_version == schema_version)
+                        .values(config_json=config_json)
+                    )
+                else:
+                    await conn.execute(
+                        sa.insert(table).values(
                             name=name,
                             schema_version=schema_version,
                             enabled=bool(config.get("enabled", True)),
                             config_json=config_json,
                         )
                     )
-                else:
-                    row.config_json = config_json
-                    session.add(row)
-
-        await session.commit()
 
     total = sum(len(v) for v in MODEL_VERSION_REGISTRY.values())
     logger.info("model_versions.sync.complete", count=total)

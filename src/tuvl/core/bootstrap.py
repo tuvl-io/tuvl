@@ -166,7 +166,7 @@ async def run_pre_flight() -> None:
     # ── Build a temporary async engine for the pre-flight check ──────────
     # The same address and connect arguments the engine itself will use: a ``url``, a socket directory
     # and ``pooling.ssl`` count here too, or the mode would be read from another server.
-    from tuvl.core.datasources.postgres import _get_dsn, connect_arguments
+    from tuvl.core.datasources.postgres import _get_dsn, _schema_transaction, connect_arguments
 
     spec = ds_config.get("spec", {})
     dsn = _get_dsn(spec["connection"], spec.get("driver", "asyncpg"))
@@ -184,7 +184,8 @@ async def run_pre_flight() -> None:
     )
 
     try:
-        async with _temp_engine.begin() as conn:
+        # under the schema lock: replicas starting together on a new database would each create the table
+        async with _schema_transaction(_temp_engine) as conn:
             # ── Does tuvl_system_registry already exist? ───────────────────────
             table_exists: bool = await conn.run_sync(
                 lambda sync_conn: sa_inspect(sync_conn).has_table(_REGISTRY_TABLE)

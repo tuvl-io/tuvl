@@ -91,3 +91,26 @@ async def test_a_datasource_declared_with_a_url_starts(
     finally:
         async with pg_engine.begin() as conn:
             await conn.execute(sa.text(f"DROP TABLE IF EXISTS {bootstrap._REGISTRY_TABLE}"))
+
+
+async def test_replicas_starting_together_on_a_new_database_all_start(
+    datasource: Any,
+    pg_engine: AsyncEngine,  # noqa: F811
+) -> None:
+    """Each saw no registry table and each tried to create it; the table is now made under the schema lock."""
+    import asyncio
+
+    url = sa.make_url(PG_URL).set(drivername="postgresql").render_as_string(hide_password=False)
+    datasource({"url": url})
+    async with pg_engine.begin() as conn:
+        await conn.execute(sa.text(f"DROP TABLE IF EXISTS {bootstrap._REGISTRY_TABLE}"))
+    try:
+        await asyncio.gather(*(bootstrap.run_pre_flight() for _ in range(6)))
+        async with pg_engine.connect() as conn:
+            rows = (
+                await conn.execute(sa.text(f"SELECT value FROM {bootstrap._REGISTRY_TABLE}"))
+            ).all()
+        assert [tuple(r) for r in rows] == [("single_tenant",)]
+    finally:
+        async with pg_engine.begin() as conn:
+            await conn.execute(sa.text(f"DROP TABLE IF EXISTS {bootstrap._REGISTRY_TABLE}"))
