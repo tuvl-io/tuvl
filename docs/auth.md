@@ -389,7 +389,7 @@ spec:
     expose: [auth, roles]      # the list replaces the default, so keep auth
 ```
 
-or `TUVL_API_EXPOSE=auth,roles`. Callers need the scope **`roles:manage`** (`iam:admin` also passes). Give it to the role your administrators use, in the `RoleSeed`:
+or `TUVL_API_EXPOSE=auth,roles`. Callers need the scope **`roles:manage`** (`iam:admin` also passes). Give it to the role of the people who decide membership, in the `RoleSeed`, and make them members of the roles they look after:
 
 ```yaml
 - name: role-managers
@@ -403,11 +403,11 @@ or `TUVL_API_EXPOSE=auth,roles`. Callers need the scope **`roles:manage`** (`iam
 | `GET /auth/roles/candidates?q=` | Find users to add: id, email, names, `is_active`; paged |
 | `PUT /auth/roles/{id}/members/{user_id}` | Add a user to the role (repeating it is harmless) |
 | `DELETE /auth/roles/{id}/members/{user_id}` | Remove a user from the role |
-| `PATCH /auth/roles/{id}` with `{"is_active": false}` | Disable the role: it keeps its members and scopes but grants nothing, and its members' sessions end. `true` enables it again |
+| `PATCH /auth/roles/{id}` with `{"is_active": false}` | Disable the role: it keeps its members and scopes but grants nothing, and its members' sessions end. `true` enables it again (an administrator: see below) |
 
 **What it does not do.** Creating or deleting roles, changing the scopes a role grants, adding a scope to an endpoint, creating users and federation are development-time work: `RoleSeed`, the endpoint's `scope`, and `tuvl iam`. None of them is reachable over HTTP in production.
 
-**A manager cannot hand out access they do not hold.** Whoever can change membership could otherwise add themselves to a stronger role. So a caller without `iam:admin` may change a role only if every scope the role grants is one they hold themselves, and never a role that carries `iam:admin` or `roles:manage`: those change hands through an administrator or `tuvl iam`. A refused change answers `403` and names the reason. The last-administrator rule above applies here too (`409`). Every change is logged as an `auth.iam.roles` event with the acting user, the role and the user.
+**A manager cannot hand out access they do not hold.** Whoever can change membership could otherwise add themselves to a stronger role. So a caller without `iam:admin` may change a role only if they hold it themselves and every scope it grants is one they hold, and never a role that carries `iam:admin` or `roles:manage`: those change hands through an administrator or `tuvl iam`. Holding the role itself matters because its name is also a group: a `required_group` on a workflow or an approval, and a model's `*_groups`, open to its members whatever scopes it grants. So an administrator (or `tuvl iam roles add-user`) puts a manager in each role they are to look after. Nobody holds a disabled role, so a manager can disable a role they hold, and an administrator enables it again. A refused change answers `403` and names the reason. The last-administrator rule above applies here too (`409`). Every change is logged as an `auth.iam.roles` event with the acting user, the role and the user.
 
 From TypeScript, `@tuvl/client` wraps these routes as `client.roles()`.
 

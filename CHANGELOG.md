@@ -38,6 +38,10 @@ pip install "tuvl==2.2.0"                         # the production engine only
 - Users gain an `email_verified` column, added at startup: `true` for accounts without a federated identity or
   with a password, `false` for accounts a federated sign-in created (set at their next sign-in when the provider
   verifies addresses). Nothing in an application that is not a central IAM reads it.
+- **A `roles:manage` holder manages only the roles they hold themselves.** If your role screen is used by people
+  without `iam:admin`, put them in each role they look after (`tuvl iam roles add-user <role> <email>`, or an
+  administrator through the same screen); otherwise their changes answer `403`. Enabling a disabled role now takes an
+  administrator, because nobody holds a disabled role.
 
 ### Security
 
@@ -55,6 +59,11 @@ pip install "tuvl==2.2.0"                         # the production engine only
   favour of the trigger's `upload` settings; on every other route a multipart body is cut off at the limit and
   answered `413`. The exemption for the dev API covered every path that begins with `/dev` (a trigger at
   `/devices/...` too): it is now `/dev` and `/dev/...` only, and only in dev mode.
+- **A role manager can no longer join a role that works as a group.** `PUT /auth/roles/{id}/members/{user}` let a
+  `roles:manage` holder change any role whose scopes they held, and a role that grants no scope passed for everyone.
+  But a role's name is also the group that a workflow's or an approval's `required_group` and a model's `*_groups`
+  ask for: a manager could add themselves to `cfo` and decide approvals as one. A caller without `iam:admin` now
+  changes a role only if they hold it themselves (and, as before, hold every scope it grants).
 - **Patched development tools in the Insight UI build.** The lockfile resolved `cross-spawn` 7.0.6 and `minimatch`
   11.0.9 under ESLint (one critical, two high and one low advisory: GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh,
   GHSA-w3gc-668g-rf8f, GHSA-3924-r96c-gp9w; command injection on Windows and a cache bypass). They are build tools

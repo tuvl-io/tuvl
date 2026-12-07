@@ -1141,13 +1141,18 @@ async def revoke_role(session: AsyncSession, user_id: uuid.UUID, role_id: uuid.U
 # ── Role membership (the ``roles`` API group) ──────────────────────────────────
 
 
-def check_can_manage_role(caller_scopes: list[str], role_name: str, role_scopes: list[str]) -> None:
+def check_can_manage_role(
+    caller_scopes: list[str], caller_groups: list[str], role_name: str, role_scopes: list[str]
+) -> None:
     """Refuse a membership change that would let the caller hand out more than they hold.
 
-    An administrator (``iam:admin``) may change any role. Anyone else may change a role only if every
-    scope it grants is one they hold themselves, and never a role that carries ``iam:admin`` or
-    ``roles:manage``; those change hands through an administrator or ``tuvl iam``. Without this a
+    An administrator (``iam:admin``) may change any role. Anyone else may change a role only if they hold
+    it themselves and every scope it grants is one they hold, and never a role that carries ``iam:admin``
+    or ``roles:manage``; those change hands through an administrator or ``tuvl iam``. Without this a
     role manager could add themselves to a stronger role.
+
+    Holding its scopes is not enough: a role's name is also the group that ``required_group`` and a
+    model's ``*_groups`` ask for, so a role can open a workflow or an approval without granting a scope.
     """
     held = set(caller_scopes)
     if ADMIN_SCOPE in held:
@@ -1163,6 +1168,10 @@ def check_can_manage_role(caller_scopes: list[str], role_name: str, role_scopes:
         raise ForbiddenError(
             f"Role '{role_name}' grants scopes you do not hold ({', '.join(beyond)}); "
             "you can only manage roles within your own access."
+        )
+    if role_name not in caller_groups:
+        raise ForbiddenError(
+            f"You do not hold role '{role_name}'; you can only change who holds a role you hold yourself."
         )
 
 
