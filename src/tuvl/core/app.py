@@ -390,7 +390,11 @@ def create_app(*, bundle: Any = None) -> FastAPI:
         )
 
     if settings.tuvl_max_body_bytes > 0:
-        app.add_middleware(BodyLimitMiddleware, limit=settings.tuvl_max_body_bytes)
+        app.add_middleware(
+            BodyLimitMiddleware,
+            limit=settings.tuvl_max_body_bytes,
+            uncapped=("/dev",) if settings.tuvl_dev_mode else (),
+        )
 
     install_cors(app)  # last: outermost, so preflights and refusals carry the CORS headers
     _meta_routes(app, system_in_docs)

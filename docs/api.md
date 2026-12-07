@@ -43,9 +43,10 @@ anonymous caller of a public trigger in production sees only `{ "error_type": â€
 values. The text stays in the journal. `TUVL_EXPOSE_ERRORS=true` shows it to everyone, `false` hides it from an anonymous
 caller in dev mode as well; unset, dev mode shows it.
 
-**Body size.** A JSON request body over `TUVL_MAX_BODY_BYTES` (1 MiB; `0` turns the cap off) is `413`, by its
-`Content-Length` before it is read and by the bytes received when it is chunked. A `multipart/form-data` upload is bounded
-by the trigger's `upload` settings instead. A protected trigger answers `401` or `403` before its body is read.
+**Body size.** A request body over `TUVL_MAX_BODY_BYTES` (1 MiB; `0` turns the cap off) is `413`, by its
+`Content-Length` before it is read and by the bytes received when it is chunked. An upload to a trigger that has `upload`
+settings is bounded by those instead; a `multipart/form-data` body sent to any other route is cut off at the same limit.
+A protected trigger answers `401` or `403` before its body is read.
 
 ### SSE events
 

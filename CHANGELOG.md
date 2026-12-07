@@ -48,6 +48,13 @@ pip install "tuvl==2.2.0"                         # the production engine only
   Redis as it is in Postgres, and a token without a `jti` (one the engine did not mint) is known by its signed part
   in either store. Revocations written by an earlier release still hold. Session ends (a disabled or deleted user, a
   role or scope taken away, a password change) were never affected.
+- **The request body limit no longer depends on a header the caller writes.** A body with a `multipart/form-data`
+  content type was exempt from `TUVL_MAX_BODY_BYTES` on every route, so anyone could make a worker read a body of any
+  size by sending it to a JSON route under that content type (FastAPI reads a declared body before it authenticates
+  the caller). Now only a route that takes uploads lifts the limit, after it has authenticated the caller and in
+  favour of the trigger's `upload` settings; on every other route a multipart body is cut off at the limit and
+  answered `413`. The exemption for the dev API covered every path that begins with `/dev` (a trigger at
+  `/devices/...` too): it is now `/dev` and `/dev/...` only, and only in dev mode.
 - **Patched development tools in the Insight UI build.** The lockfile resolved `cross-spawn` 7.0.6 and `minimatch`
   11.0.9 under ESLint (one critical, two high and one low advisory: GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh,
   GHSA-w3gc-668g-rf8f, GHSA-3924-r96c-gp9w; command injection on Windows and a cache bypass). They are build tools
