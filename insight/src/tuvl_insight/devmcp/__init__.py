@@ -212,9 +212,10 @@ def build_server(project: Path, *, allow_write: bool = False) -> FastMCP:
     @server.tool()
     def bundle_preview() -> dict[str, Any]:
         """What `tuvl ship --format bundle` would pack, without writing or signing anything: the files,
-        development files left out, code agents, workflows, models, environment variable names and
-        flags (never values) and outbound hosts. Fails as ship does on a hardcoded credential, a key
-        file or a symlink. Agent code is read, never imported. It does not run the ship gate."""
+        development files and directories left out, code agents, workflows, models, environment
+        variable names and flags (never values) and outbound hosts. Fails as ship does on a hardcoded
+        credential, a key file or a symlink. Agent code is read, never imported. It does not run the
+        ship gate."""
         from tuvl.bundle import BundleError, collector
 
         try:

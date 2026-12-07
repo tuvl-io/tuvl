@@ -286,7 +286,8 @@ def extract(verified: Verified, dest: Path) -> list[str]:
         if not target.resolve().is_relative_to(root):
             raise BundleError("unsafe_path", f"{name!r} escapes the destination")
         target.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(target, flags, 0o644)
         with os.fdopen(fd, "wb") as handle:
             handle.write(verified.files[name])
         written.append(name)

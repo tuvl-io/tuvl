@@ -145,6 +145,20 @@ def test_extract_writes_only_after_verification(project: Path, tmp_path: Path) -
         verifier.extract(result, dest)
 
 
+def test_extract_works_without_o_nofollow(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = verifier.verify(
+        vector.build(project).data, verify_key=VERIFY_KEY, decrypt_key=vector.RECIPIENT_PRIVATE
+    )
+    monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
+    dest = tmp_path / "out"
+    assert sorted(verifier.extract(result, dest)) == sorted(result.files)
+    assert (dest / "agents" / "score_ticket.py").read_bytes() == result.files[
+        "agents/score_ticket.py"
+    ]
+
+
 # ── determinism ──────────────────────────────────────────────────────────────
 
 
@@ -287,6 +301,26 @@ def test_local_helper_modules_imported_by_agents_are_included(project: Path) -> 
     (project / "agents" / "price.py").write_text("from pricing import RATE\n")
     files = collector.collect(project).files
     assert {"pricing/__init__.py", "pricing/rates.py"} <= set(files)
+
+
+def test_a_nested_development_directory_with_runtime_files_is_reported(project: Path) -> None:
+    layout = {
+        "workflows/build/nightly.yaml": "kind: Workflow\n",
+        "agents/tests/test_score.py": "X = 1\n",
+        "pricing/env/rates.py": "RATE = 1\n",
+        "pricing/__init__.py": "",
+        "models/env/notes.txt": "nothing the walk collects\n",
+        "agents/node_modules/pkg/index.py": "X = 1\n",
+        "agents/.cache/x.py": "X = 1\n",
+        "dist/old.yaml": "kind: Workflow\n",
+    }
+    for rel, text in layout.items():
+        (project / rel).parent.mkdir(parents=True, exist_ok=True)
+        (project / rel).write_text(text)
+    (project / "agents" / "price.py").write_text("import pricing\n")
+    found = collector.collect(project)
+    assert found.skipped == ["workflows/build/", "agents/tests/", "pricing/env/"]
+    assert not [f for f in found.files if "/build/" in f or "/tests/" in f or "/env/" in f]
 
 
 # ── AST only: agent code is never executed ───────────────────────────────────

@@ -135,6 +135,14 @@ def test_a_hardcoded_secret_aborts_the_ship(demo: Path, keys: dict[str, Path]) -
     assert json.loads(done.stdout.strip().splitlines()[-1])["error"]["code"] == "secret_found"
 
 
+def test_a_skipped_nested_directory_is_named(demo: Path, keys: dict[str, Path]) -> None:
+    (demo / "workflows" / "build").mkdir()
+    (demo / "workflows" / "build" / "nightly.yaml").write_text("kind: Workflow\n")
+    done = ship(demo, "--sign-key", str(keys["sign"]), "--no-encrypt")
+    assert done.exit_code == 0, done.output
+    assert "left out workflows/build/" in done.output
+
+
 def test_the_other_formats_are_unchanged(demo: Path) -> None:
     done = runner.invoke(app, ["ship", "-d", str(demo), "--format", "nope"])
     assert done.exit_code == 2 and "bundle" in done.output

@@ -179,6 +179,8 @@ jobs:
           "$RUNNER_TEMP/win/Scripts/tuvl.exe" dev --help > /dev/null
       - name: Insight's command jobs run without a POSIX shell
         run: uv run --frozen --extra standard pytest -q tests/insight/api/test_dev_jobs_process.py
+      - name: A bundle is packed, verified and extracted
+        run: uv run --frozen --extra standard pytest -q tests/bundle/test_bundle.py
 
   ui:
     name: UI (typecheck, lint, test)

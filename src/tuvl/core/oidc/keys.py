@@ -98,3 +98,10 @@ def get_rsa_key() -> RSAKey:
 def reset() -> None:
     global _key
     _key = None
+
+
+def swap_rsa_key(key: RSAKey | None) -> RSAKey | None:
+    """Put *key* in place (``None``: read the variable again on next use); returns the old one."""
+    global _key
+    previous, _key = _key, key
+    return previous

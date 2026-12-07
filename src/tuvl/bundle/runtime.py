@@ -125,10 +125,13 @@ def _private_dir(path: Path | None) -> tuple[Path, bool]:
         info = path.stat()
         if not path.is_dir():
             raise BundleError("bad_extract_dir", f"{path} is not a directory")
-        if info.st_uid != os.getuid():
-            raise BundleError("bad_extract_dir", f"{path} is not owned by this user")
-        if stat.S_IMODE(info.st_mode) & 0o077:
-            raise BundleError("bad_extract_dir", f"{path} must be private (mode 0700)")
+        getuid = getattr(os, "getuid", None)
+        # Windows has no owner id or POSIX mode bits to check
+        if getuid is not None:
+            if info.st_uid != getuid():
+                raise BundleError("bad_extract_dir", f"{path} is not owned by this user")
+            if stat.S_IMODE(info.st_mode) & 0o077:
+                raise BundleError("bad_extract_dir", f"{path} must be private (mode 0700)")
         if any(path.iterdir()):
             raise BundleError("bad_extract_dir", f"{path} is not empty")
     else:
@@ -399,6 +402,7 @@ class PreparedBundle:
         from tuvl.core import config
         from tuvl.core import env as runtime_env
         from tuvl.core.auth.keys import swap_key_manager
+        from tuvl.core.oidc.keys import swap_rsa_key
         from tuvl.runtime import code_executor as cx
 
         executor = code_executor or cx.InProcessCodeExecutor(self._registry)
@@ -429,6 +433,7 @@ class PreparedBundle:
         )
         previous = config.replace_settings(explicit)
         previous_keys = swap_key_manager(None)
+        previous_rsa_key = swap_rsa_key(None)
         try:
             cx.set_executor(executor, index=index, bundle_sha256=self.content_sha256)
             from tuvl.core.app import create_app
@@ -439,6 +444,7 @@ class PreparedBundle:
             config.restore_settings(previous)
             runtime_env.uninstall()
             swap_key_manager(previous_keys)
+            swap_rsa_key(previous_rsa_key)
             raise
         self._started = True
         context = RuntimeContext(
@@ -457,6 +463,7 @@ class PreparedBundle:
             _prepared=self,
             _settings=previous,
             _keys=previous_keys,
+            _rsa_key=previous_rsa_key,
         )
         _running = running
         return running
@@ -500,6 +507,7 @@ class RunningBundle:
     _prepared: PreparedBundle = field(repr=False)
     _settings: dict[str, Any] = field(repr=False)
     _keys: Any = field(repr=False)
+    _rsa_key: Any = field(repr=False)
     _closed: bool = field(default=False, repr=False)
 
     async def close(self) -> None:
@@ -516,12 +524,14 @@ class RunningBundle:
             from tuvl.core import config
             from tuvl.core import env as runtime_env
             from tuvl.core.auth.keys import swap_key_manager
+            from tuvl.core.oidc.keys import swap_rsa_key
             from tuvl.runtime import code_executor as cx
 
             cx.set_executor(None)
             config.restore_settings(self._settings)
             runtime_env.uninstall()
             swap_key_manager(self._keys)
+            swap_rsa_key(self._rsa_key)
             self._prepared.cleanup()
             if _running is self:
                 _running = None
