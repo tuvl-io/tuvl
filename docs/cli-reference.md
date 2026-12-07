@@ -309,7 +309,7 @@ Generate a key: the access-token signing key, or a bundle signing or encryption 
 | `--write`, `-w` |  |  | Write TUVL_SIGNING_KEY into the project .env instead of only printing it. |
 | `--force`, `-f` |  |  | Overwrite an existing TUVL_SIGNING_KEY in .env (use with --write). |
 | `--project-dir`, `-d` | DIRECTORY | `.` | Project directory whose .env to update (with --write). |
-| `--type` | TEXT | `signing` | signing (TUVL_SIGNING_KEY for access tokens), bundle-sign (Ed25519 keypair) or bundle-encrypt (X25519 keypair) for `tuvl ship --format bundle`. |
+| `--type` | TEXT | `signing` | signing (TUVL_SIGNING_KEY for access tokens), oidc-rsa (TUVL_OIDC_RSA_KEY for an OpenID provider's RS256 ID tokens), bundle-sign (Ed25519 keypair) or bundle-encrypt (X25519 keypair) for `tuvl ship --format bundle`. |
 | `--out`, `-o` | PATH |  | Bundle keys with --write: path stem for <stem>.key and <stem>.pub (default: ~/.tuvl/keys/<type>). Keep it outside the project. |
 | `--json` |  |  | Bundle keys: machine-readable output. |
 
@@ -1007,9 +1007,58 @@ Delete trace files (prompts, agent output) older than N days. The ledger is kept
 ## `tuvl iam`
 
 
+### `tuvl iam app-roles assign`
+
+Give a user a client application's role.
+
+Arguments: `<email>` `<client>` `<role>`
+
+
+### `tuvl iam app-roles grant`
+
+Make a role here carry a client role: everyone holding it gets that role in the client.
+
+Arguments: `<role>` `<client>` `<app_role>`
+
+
+### `tuvl iam app-roles list`
+
+List the roles client applications published.
+
+| Option | Value | Default | What it does |
+|---|---|---|---|
+| `--client` | TEXT |  | Only this client's roles. |
+
+
+### `tuvl iam app-roles revoke`
+
+Take a client role from a user (a role that carries it still gives it).
+
+Arguments: `<email>` `<client>` `<role>`
+
+
+### `tuvl iam app-roles show`
+
+The client roles a user holds, directly or through their roles.
+
+Arguments: `<email>`
+
+
+### `tuvl iam app-roles ungrant`
+
+Stop a role here carrying a client role.
+
+Arguments: `<role>` `<client>` `<app_role>`
+
+
 ### `tuvl iam check`
 
 Is every scope this project enforces granted by an active role? Exits 1 if not.
+
+
+### `tuvl iam clients list`
+
+List the project's OIDCClient applications and how many roles each published.
 
 
 ### `tuvl iam export`
@@ -1019,6 +1068,15 @@ Write the live roles as a RoleSeed document for the next fresh database.
 | Option | Value | Default | What it does |
 |---|---|---|---|
 | `--out`, `-o` | PATH |  | Write to this file instead of stdout. |
+
+
+### `tuvl iam publish-roles`
+
+Send this module's roles to its central tuvl IAM (federation files with provider: tuvl).
+
+| Option | Value | Default | What it does |
+|---|---|---|---|
+| `--provider` | TEXT |  | Only this federation provider. |
 
 
 ### `tuvl iam reset-admin`

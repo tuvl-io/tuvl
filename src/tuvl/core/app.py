@@ -165,6 +165,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from tuvl.core.auth.keys import get_key_manager
 
     get_key_manager()
+    if settings.tuvl_oidc_issuer:
+        from tuvl.core.oidc.keys import get_rsa_key
+
+        get_rsa_key()
 
     logger.info("Loading all configurations")
     load_all_configs(include_dev_documents=not settings.is_production)
@@ -194,6 +198,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     logger.info("Running deployment mode pre-flight check")
     await run_pre_flight()
+    if settings.tuvl_oidc_issuer:
+        import tuvl.core.bootstrap as bootstrap
+
+        if bootstrap.LOCKED_DEPLOYMENT_MODE == "multi_tenant":
+            raise RuntimeError(
+                "TUVL_OIDC_ISSUER is set, but the OpenID provider serves one directory and this "
+                "deployment is multi_tenant: run the central IAM as a single-tenant application"
+            )
 
     # Conditionally append the tenant log processor to the structlog pipeline.
     # Must run after run_pre_flight() has set LOCKED_DEPLOYMENT_MODE.
@@ -224,6 +236,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from tuvl.core.auth.seed import seed_iam_at_boot
 
     await seed_iam_at_boot()
+
+    # A module of a central tuvl IAM sends it the roles it can be given there, without waiting on it.
+    from tuvl.core.oidc.connector import publish_at_boot, tuvl_providers
+
+    if tuvl_providers():
+        app.state.oidc_publish = asyncio.create_task(publish_at_boot())
 
     # DB-source artifact rows merge below file-source precedence.
     from tuvl.core.artifacts.db import merge_db_artifacts
@@ -330,6 +348,12 @@ def create_app(*, bundle: Any = None) -> FastAPI:
         FastAPIInstrumentor.instrument_app(app)
         logger.info("FastAPI OpenTelemetry instrumentation active")
 
+    from tuvl.core.oidc.admin import admin_router as oidc_admin_router
+    from tuvl.core.oidc.router import router as oidc_router
+
+    oidc_routers = (
+        (("auth", oidc_router), ("iam", oidc_admin_router)) if settings.tuvl_oidc_issuer else ()
+    )
     for group, router in (
         ("system", system_router),
         ("auth", auth_router),
@@ -340,6 +364,7 @@ def create_app(*, bundle: Any = None) -> FastAPI:
         ("admin", admin_router),
         ("artifacts", artifacts_router),
         ("runs", runs_router),
+        *oidc_routers,
     ):
         if group in exposed:
             app.include_router(router, include_in_schema=system_in_docs)

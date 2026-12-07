@@ -222,14 +222,30 @@ async def login(
 
     After 5 wrong passwords a login waits 2, 4, 8 ... seconds (up to 15 minutes) before the next
     attempt is judged, and answers **429** with ``Retry-After`` meanwhile, whether or not the login exists.
+
+    A module signed in through a central tuvl IAM (``provider: tuvl``) refuses it with **403** unless its
+    federation file says ``local_login: admins`` (users holding ``iam:admin`` only) or ``all``.
     """
-    try:
-        token = await iam_service.login(
-            session,
-            login_str=form.username,
-            password=form.password,
-            client_ip=request.client.host if request.client else None,
+    from tuvl.core.oidc.connector import local_login_mode
+
+    mode = local_login_mode()
+    if mode == "off":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Sign in through the organisation's sign-in page.",
         )
+    client_ip = request.client.host if request.client else None
+    try:
+        if mode == "admins":
+            user = await iam_service.authenticate_admin(
+                session, login_str=form.username, password=form.password, client_ip=client_ip
+            )
+            token = await iam_service.build_token_for_user(session, user)
+            logger.info("auth.login.local_admin", user_id=str(user.id))
+        else:
+            token = await iam_service.login(
+                session, login_str=form.username, password=form.password, client_ip=client_ip
+            )
     except ThrottledError as exc:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -268,10 +284,17 @@ async def jwks() -> dict[str, list[dict[str, str]]]:
     """Ed25519 public keys (RFC 8037) for gateways and services that verify tokens
     themselves: the current key first, then any retired key that still verifies tokens
     issued before a rotation (match on ``kid``). Verification alone can't see logouts or
-    ended sessions — call ``/auth/me`` (or tuvl) when that matters."""
+    ended sessions — call ``/auth/me`` (or tuvl) when that matters. An OpenID provider
+    (``TUVL_OIDC_ISSUER``) also lists the RSA key of its RS256 ID tokens."""
     from tuvl.core.auth.keys import get_key_manager
+    from tuvl.core.config import settings
 
-    return {"keys": get_key_manager().jwks}
+    keys = list(get_key_manager().jwks)
+    if settings.tuvl_oidc_issuer:
+        from tuvl.core.oidc.keys import get_rsa_key
+
+        keys.append(get_rsa_key().jwk)
+    return {"keys": keys}
 
 
 @router.get(
@@ -312,6 +335,39 @@ async def get_me(
     )
 
 
+async def _recheck_with_provider(session: AsyncSession, user_id: str) -> None:
+    """A user signed in through a tuvl provider is refreshed only while the provider still vouches for
+    them; their roles follow its answer."""
+    from tuvl.core.oidc import connector
+
+    if not connector.tuvl_providers():
+        return
+    try:
+        uid = uuid.UUID(user_id)
+    except ValueError:
+        return
+    user = await iam_service.get_user_by_id(session, uid)
+    if user is None:
+        return
+    for link in await connector.links(session, uid):
+        try:
+            await connector.refresh_with_provider(session, user, link)
+        except connector.RefreshRefusedError as exc:
+            await iam_service.end_sessions(session, [uid])
+            await session.commit()
+            logger.info("auth.refresh.provider_refused", user_id=user_id, provider=link.provider)
+            raise HTTPException(
+                status_code=401, detail="Signed out at the sign-in provider."
+            ) from exc
+        except connector.ProviderError as exc:
+            logger.warning(
+                "auth.refresh.provider_unreachable", provider=link.provider, error=str(exc)
+            )
+            raise HTTPException(
+                status_code=503, detail="The sign-in provider is unreachable; try again shortly."
+            ) from exc
+
+
 @router.post(
     "/refresh",
     response_model=TokenResponse,
@@ -328,6 +384,7 @@ async def refresh_token(
     The caller should discard it after calling this endpoint.
     """
     current_user_info: TokenUser = user_from_claims(claims)
+    await _recheck_with_provider(session, current_user_info.user_id)
 
     try:
         new_token = await iam_service.refresh(

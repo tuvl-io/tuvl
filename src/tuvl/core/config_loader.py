@@ -18,6 +18,7 @@ Supported kinds
 - ``DataSource``           → :mod:`tuvl.core.datasources.loader`
 - ``RedisConfig``          → :mod:`tuvl.core.datasources.loader`
 - ``FederationProvider``   → :mod:`tuvl.core.auth.federation_loader`
+- ``OIDCClient``           → :mod:`tuvl.core.oidc.clients`
 - ``RoleSeed``             → :mod:`tuvl.core.auth.seed` (first-boot roles, applied once)
 - ``EnvConfig``            → :mod:`tuvl.core.envconfig` (the project's environment variables)
 - ``AgentModel``           → :mod:`tuvl.core.models.agent_models`
@@ -86,6 +87,7 @@ PROCESS_ORDER: list[str] = [
     "DataSource",
     "RedisConfig",
     "FederationProvider",
+    "OIDCClient",
     "RoleSeed",
     "EnvConfig",
     "Storage",
@@ -167,6 +169,7 @@ def load_all_configs(
         SECURE_FIELDS,
     )
     from tuvl.core.models.schemas import SCHEMA_REGISTRY
+    from tuvl.core.oidc.clients import CLIENT_REGISTRY
     from tuvl.storage.spec import STORE_REGISTRY
 
     ARTIFACT_REGISTRY.clear()
@@ -185,6 +188,7 @@ def load_all_configs(
     DATASOURCE_REGISTRY.clear()
     _reset_primary_state()
     FEDERATION_REGISTRY.clear()
+    CLIENT_REGISTRY.clear()
     ROLE_SEED_REGISTRY.clear()
     ENV_MANIFEST.clear()
 
@@ -253,6 +257,7 @@ def load_all_configs(
     from tuvl.core.models.collections_loader import _register_collection_from_dict
     from tuvl.core.models.embeddings_loader import _register_embedding_from_dict
     from tuvl.core.models.loader import _register_model_from_dict
+    from tuvl.core.oidc.clients import register_client_from_dict
     from tuvl.storage.spec import register_store_from_dict
 
     _handlers: dict[str, Any] = {
@@ -266,6 +271,7 @@ def load_all_configs(
         "DataSource": _register_datasource_from_dict,
         "RedisConfig": _register_datasource_from_dict,
         "FederationProvider": _register_federation_from_dict,
+        "OIDCClient": register_client_from_dict,
         "RoleSeed": register_role_seed_from_dict,
         "EnvConfig": register_env_config_from_dict,
         "Storage": register_store_from_dict,

@@ -33,6 +33,17 @@ Each YAML in the project's ``federation/`` directory must have:
       # PKCE (S256) on the authorization-code flow. On by default for google and microsoft; GitHub
       # only when set to true. Set false for a custom provider that rejects it.
       # pkce: true
+
+A central tuvl IAM (another tuvl app with ``TUVL_OIDC_ISSUER`` set) is ``provider: tuvl``:
+
+    spec:
+      provider: tuvl
+      issuer: https://iam.corp.example     # endpoints and keys come from its discovery document
+      client_id: hr                        # this module's OIDCClient name at the provider
+      client_secret: ${CENTRAL_CLIENT_SECRET}
+      publish_roles: true                  # send this module's roles to the provider at startup
+      sync_roles: true                     # default: the provider decides who holds them
+      local_login: off                     # default; admins or all re-open /auth/token
 """
 
 from __future__ import annotations
@@ -51,7 +62,7 @@ FEDERATION_REGISTRY: dict[str, dict[str, Any]] = {}
 
 _ENV_PATTERN = re.compile(r"\$\{([^}:]+)(?::([^}]*))?\}")
 
-PROVIDER_TYPES = ("google", "github", "microsoft", "custom")
+PROVIDER_TYPES = ("google", "github", "microsoft", "custom", "tuvl")
 _TOP_FIELDS = frozenset({"kind", "version", "metadata", "enabled", "spec"})
 _SPEC_FIELDS = frozenset(
     {
@@ -67,6 +78,10 @@ _SPEC_FIELDS = frozenset(
         "allowed_users",
         "default_role",
         "pkce",
+        "issuer",
+        "publish_roles",
+        "sync_roles",
+        "local_login",
     }
 )
 _LOCAL_HTTP = ("http://localhost", "http://127.0.0.1", "http://[::1]")
@@ -97,6 +112,17 @@ def provider_problems(data: Any, *, name: str | None = None, strict: bool = Fals
             "spec.allowed_users works for provider: github only (other providers have no login "
             "handle, so it would refuse everyone); use allowed_domains"
         )
+    if spec_map.get("provider") == "tuvl":
+        if not _is_endpoint(spec_map.get("issuer")):
+            problems.append("spec.issuer (the tuvl provider's https:// address) is required")
+        for key in ("publish_roles", "sync_roles"):
+            if key in spec_map and not isinstance(spec_map[key], bool):
+                problems.append(f"spec.{key} must be true or false")
+        # YAML reads a bare `off` as false
+        if spec_map.get("local_login", "off") not in ("off", "admins", "all", False):
+            problems.append("spec.local_login must be off, admins or all")
+    elif any(k in spec_map for k in ("issuer", "publish_roles", "sync_roles", "local_login")):
+        problems.append("issuer, publish_roles, sync_roles and local_login are for provider: tuvl")
     if not strict:
         return problems
     if data.get("kind") != "FederationProvider":
