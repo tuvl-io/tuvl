@@ -188,6 +188,7 @@ async def test_in_development_the_reloader_is_stopped_and_the_process_exits(monk
     killed: list[tuple[int, int]] = []
     exited: list[int] = []
     monkeypatch.setattr(settings, "tuvl_dev_mode", True)
+    monkeypatch.setenv("TUVL_DEV_RELOADER", "1")  # set by `tuvl dev` for its children
     monkeypatch.setattr(app_module.os, "getppid", lambda: 4242)
     monkeypatch.setattr(app_module.os, "kill", lambda pid, sig: killed.append((pid, sig)))
     monkeypatch.setattr(app_module.os, "_exit", lambda code: exited.append(code))

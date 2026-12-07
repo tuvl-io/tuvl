@@ -55,6 +55,16 @@ class ModelVersion(SQLModel, table=True):
         return config
 
 
+async def _table_exists() -> bool:
+    from tuvl.core.datasources.postgres import _PRIMARY_DS, _engines_rw
+
+    async with _engines_rw[_PRIMARY_DS].connect() as conn:
+        found: bool = await conn.run_sync(
+            lambda c: sa.inspect(c).has_table(ModelVersion.__tablename__)
+        )
+    return found
+
+
 async def apply_db_enabled_overrides() -> None:
     """Apply admin-toggled ``enabled`` flags to the in-memory model registries.
 
@@ -75,9 +85,8 @@ async def apply_db_enabled_overrides() -> None:
 
     # on a first start the table is not there yet; any other failure is one, or a version an
     # administrator turned off would be live again without a word
-    async with _engines_rw[_PRIMARY_DS].connect() as conn:
-        if not await conn.run_sync(lambda c: sa.inspect(c).has_table(ModelVersion.__tablename__)):
-            return
+    if not await _table_exists():
+        return
     async with _sessions_rw[_PRIMARY_DS]() as session:
         result = await session.execute(select(ModelVersion))
         rows = list(result.scalars().all())
