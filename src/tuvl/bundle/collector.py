@@ -49,6 +49,7 @@ RUNTIME_CONFIG = ("config.yaml", ".tuvl/system.yaml", ".tuvl/telemetry.yaml")
 # Directories never walked: development material, VCS, caches and build output.
 _PRUNE_DIRS = frozenset(
     {
+        "idea",
         "specs",
         "tests",
         "fixtures",

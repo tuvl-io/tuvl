@@ -69,6 +69,14 @@ pip install "tuvl==2.2.0"                         # the production engine only
   But a role's name is also the group that a workflow's or an approval's `required_group` and a model's `*_groups`
   ask for: a manager could add themselves to `cfo` and decide approvals as one. A caller without `iam:admin` now
   changes a role only if they hold it themselves (and, as before, hold every scope it grants).
+- **A YAML file in an imported idea is no longer a project document.** `tuvl import idea` copies a brief into
+  `idea/<id>/source/` as it came, and the loader read `*.yaml` there like any other folder. A brief holding a
+  `Workflow` with `public: true` or a `RoleSeed` with `iam:admin` became a public route and an administrator role
+  at the next `tuvl dev` or `tuvl serve app -d .`, passed `tuvl lint project --strict`, and was packed into the
+  signed bundle (`tuvl ship --format bundle`); a brief holding an MCP `Artifact` with a `command` had that command
+  started by the next `tuvl verify lock` or `tuvl generate lock`. Nothing under the project's `idea/` folder is
+  loaded, linted, counted for the image's extras or packed now. A brief with YAML that is not tuvl's (another
+  tool's manifest, several documents in one file) no longer makes lint fail on a file that must not be edited.
 - **A telemetry file in a checkout no longer chooses what is sent, or where.** `.tuvl/dev-telemetry.yaml` is a
   committed file, and it named both the collector and, with `token_env`, the environment variable whose value every
   `tuvl` command sent there as a bearer token. A cloned repository or a pull request's branch with

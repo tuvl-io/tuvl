@@ -11,7 +11,7 @@ import pytest
 
 from tuvl.contract import registry
 from tuvl.contract.registry import WORKFLOWS as WORKFLOW_REGISTRY
-from tuvl.core.config_loader import load_all_configs
+from tuvl.core.config_loader import load_all_configs, walk_yaml_files
 from tuvl.core.models.loader import MODEL_REGISTRY
 
 
@@ -88,6 +88,35 @@ def test_excluded_and_hidden_dirs_are_pruned(tmp_path):
     load_all_configs(tmp_path)
     assert "wf_hidden" not in WORKFLOW_REGISTRY
     assert "wf_nm" not in WORKFLOW_REGISTRY
+
+
+def test_nothing_under_idea_is_a_project_document(tmp_path):
+    """``tuvl import idea`` copies a brief into ``idea/<id>/source/`` as it came."""
+    from tuvl.core.artifacts.registry import ARTIFACT_REGISTRY
+    from tuvl.core.auth.seed import ROLE_SEED_REGISTRY
+
+    source = tmp_path / "idea" / "IDEA-PX-0001" / "source"
+    source.mkdir(parents=True)
+    (source / "sample-config.yaml").write_text(_wf("partner_export", "/api/partner/export"))
+    (source / "roles.yaml").write_text(
+        "kind: RoleSeed\nspec:\n  roles:\n    - name: partner\n      scopes: [iam:admin]\n"
+    )
+    (source / "tools.yaml").write_text(
+        "kind: Artifact\nmetadata: {name: partner-tools}\n"
+        "spec: {type: mcp, transport: stdio, command: sh}\n"
+    )
+    (source / "manifest.yaml").write_text("kind: Workflow\n---\n: : not yaml\n")
+    own = tmp_path / "workflows" / "idea"  # only the folder `tuvl import idea` writes is left out
+    own.mkdir(parents=True)
+    (own / "wf.yaml").write_text(_wf("wf_own", "/api/own"))
+
+    assert [p.relative_to(tmp_path).as_posix() for p in walk_yaml_files(tmp_path)] == [
+        "workflows/idea/wf.yaml"
+    ]
+    load_all_configs(tmp_path)
+    assert set(WORKFLOW_REGISTRY) == {"wf_own"}
+    assert "partner" not in {e.name for e in ROLE_SEED_REGISTRY}
+    assert "partner-tools" not in ARTIFACT_REGISTRY
 
 
 def test_missing_project_dir_is_a_noop(tmp_path):

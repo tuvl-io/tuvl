@@ -121,6 +121,30 @@ def test_import_writes_the_idea_record_and_index(brief: Path, tmp_path: Path) ->
     assert ids.read_index(project)[1]["supersedes"] == "IDEA-SK-0001"
 
 
+def test_a_yaml_file_of_a_brief_is_not_a_project_document(brief: Path, tmp_path: Path) -> None:
+    from tuvl.core.config_loader import walk_yaml_files
+    from tuvl_insight.cli.commands import ship_deps
+    from tuvl_insight.cli.commands.validate import _discover_by_kind
+
+    (brief / "sample-config.yaml").write_text(
+        "kind: Workflow\nversion: tuvl/v2\nmetadata: {name: partner_export}\n"
+        "spec:\n  trigger: {http: {path: /api/partner/export, method: POST, public: true}}\n"
+    )
+    (brief / "store.yaml").write_text("kind: DataSource\nspec: {type: mysql}\n")
+    (brief / "manifest.yaml").write_text("kind: Workflow\n---\n: : not yaml\n")
+    project = tmp_path / "proj"
+    project.mkdir()
+    import_idea(
+        project, plan_import([brief]), initials="SK", title=None, supersedes=None, imported_by="a"
+    )
+    source = project / "idea" / "IDEA-SK-0001" / "source"
+    assert (source / "sample-config.yaml").is_file() and (source / "manifest.yaml").is_file()
+
+    assert list(walk_yaml_files(project)) == []
+    assert _discover_by_kind(project) == ({}, [], [])  # lint: no document, nothing it cannot parse
+    assert ship_deps._yaml_docs(project) == []
+
+
 def test_superseding_an_unknown_idea_is_refused(brief: Path, tmp_path: Path) -> None:
     with pytest.raises(IdeaError, match="not an idea"):
         import_idea(

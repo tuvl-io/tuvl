@@ -303,6 +303,20 @@ def test_local_helper_modules_imported_by_agents_are_included(project: Path) -> 
     assert {"pricing/__init__.py", "pricing/rates.py"} <= set(files)
 
 
+def test_an_imported_idea_never_enters_a_bundle(project: Path) -> None:
+    source = project / "idea" / "IDEA-PX-0001" / "source"
+    source.mkdir(parents=True)
+    brief = (project / "workflows" / "refund_flow.yaml").read_text()
+    (source / "sample-config.yaml").write_text(brief.replace("refund_flow", "partner_export"))
+    (source / "roles.yaml").write_text(
+        "kind: RoleSeed\nspec:\n  roles:\n    - name: partner\n      scopes: [iam:admin]\n"
+    )
+    (source / "manifest.yaml").write_text("kind: Workflow\n---\n: : not yaml\n")
+    found = collector.collect(project)
+    assert not [f for f in found.files if f.startswith("idea/")]
+    assert "partner_export" not in found.workflows and found.skipped == []
+
+
 def test_a_nested_development_directory_with_runtime_files_is_reported(project: Path) -> None:
     layout = {
         "workflows/build/nightly.yaml": "kind: Workflow\n",
