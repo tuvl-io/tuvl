@@ -210,3 +210,17 @@ def test_file_edit_applies_without_restart(tmp_path):
 
 
 # ── validator coverage ────────────────────────────────────────────────────────
+
+
+def test_the_hash_of_a_structured_artifact_tells_rearranged_content_apart():
+    """It was taken over the sorted characters of the text, so 0.19 and 0.91 hashed the same."""
+    from tuvl.core.artifacts.registry import content_hash
+
+    strict = {"threshold": 0.91, "pass": "yes", "fail": "no"}
+    lax = {"threshold": 0.19, "pass": "no", "fail": "yes"}
+    assert content_hash(strict) != content_hash(lax)
+    assert content_hash({"a": 1, "b": [1, 2]}) == content_hash(
+        {"b": [1, 2], "a": 1}
+    )  # key order is not content
+    assert content_hash({"b": [1, 2]}) != content_hash({"b": [2, 1]})
+    assert content_hash("prose") == content_hash("prose") != content_hash("prsoe")

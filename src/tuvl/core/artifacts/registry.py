@@ -15,6 +15,7 @@ grant — the same trust model as agent tools.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -69,7 +70,8 @@ ARTIFACT_REGISTRY: dict[str, ArtifactEntry] = {}
 
 
 def content_hash(content: Any) -> str:
-    raw = content if isinstance(content, str) else repr(sorted(str(content)))
+    """The identity of an artifact's content: prose as it is, a structured spec as canonical JSON."""
+    raw = content if isinstance(content, str) else json.dumps(content, sort_keys=True, default=str)
     return hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()
 
 

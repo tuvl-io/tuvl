@@ -42,6 +42,9 @@ pip install "tuvl==2.2.0"                         # the production engine only
   superuser nor `BYPASSRLS`.** A production server now refuses to start when a tenant table has no policy or its
   role bypasses them. After a release that adds a model, the first start creates the table and stops: apply the
   generated SQL again and start again.
+- **Run `tuvl generate lock` once if your project has structured artifacts.** Their content hash is computed
+  differently (see Fixed), so the hashes `tuvl.lock` holds for guardrails, judges, rules, hooks and MCP servers
+  change; prose artifacts keep theirs.
 - **A local store's `root` has to be under `./data/`, in a hidden directory or outside the project.** The default
   (`./data/storage`) is fine. A store with `root: ./blobs` or `root: ./uploads` stops the start with a message
   that says so: move the directory under `./data/` and change `root`. Documents (`*.yaml`) under `data/` are no
@@ -180,6 +183,10 @@ pip install "tuvl==2.2.0"                         # the production engine only
 
 ### Fixed
 
+- **The content hash of a structured artifact (a guardrail, a judge, rules, an MCP server) tells its versions
+  apart.** It was taken over the *sorted characters* of the text, so any rearrangement had the same hash:
+  `threshold: 0.19` and `0.91`, `pass: yes, fail: no` and the reverse. An edited judge kept its cached verdicts,
+  and `tuvl.lock` did not see the change. The hash is now taken over the canonical JSON of the content.
 - **A datasource declared with `connection.url`, or with a socket directory as `host`, starts.** The check that
   locks the deployment mode at start built a connection string of its own from `host`, `port`, `username`,
   `password` and `database`: a `url` stopped the start with `KeyError: 'password'`, a socket directory sent it to
