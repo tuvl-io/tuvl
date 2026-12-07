@@ -102,6 +102,24 @@ def _get_dsn(conn: dict, driver: str, *, host: str | None = None) -> str:
     return url.render_as_string(hide_password=False)
 
 
+def connect_arguments(spec: dict) -> dict[str, Any]:
+    """The driver's connect arguments of a datasource ``spec``: its ``pooling.connect_args``, with the
+    common asyncpg ones also read from ``pooling`` itself."""
+    pool = spec.get("pooling", {})
+    connect_args = dict(pool.get("connect_args", {}))
+    if spec.get("driver", "asyncpg") == "asyncpg":
+        if "command_timeout" in pool and "command_timeout" not in connect_args:
+            connect_args["command_timeout"] = float(pool["command_timeout"])
+        if "server_settings" in pool and "server_settings" not in connect_args:
+            connect_args["server_settings"] = pool["server_settings"]
+        # 0 for PgBouncer in transaction mode: prepared statements do not survive it.
+        if "statement_cache_size" in pool and "statement_cache_size" not in connect_args:
+            connect_args["statement_cache_size"] = int(pool["statement_cache_size"])
+        if "ssl" in pool and "ssl" not in connect_args:
+            connect_args["ssl"] = pool["ssl"]
+    return connect_args
+
+
 def _where(conn: dict) -> str:
     """Host and database of a connection block, for logs: never the password."""
     if conn.get("url"):
@@ -201,19 +219,7 @@ def _build_engines() -> None:
 
         pool_size = int(pool.get("min_size", 5))
         max_overflow = max(0, int(pool.get("max_size", 20)) - pool_size)
-        connect_args = dict(pool.get("connect_args", {}))
-
-        # Convenience for common asyncpg timeouts since it's the default driver
-        if driver == "asyncpg":
-            if "command_timeout" in pool and "command_timeout" not in connect_args:
-                connect_args["command_timeout"] = float(pool["command_timeout"])
-            if "server_settings" in pool and "server_settings" not in connect_args:
-                connect_args["server_settings"] = pool["server_settings"]
-            # 0 for PgBouncer in transaction mode: prepared statements do not survive it.
-            if "statement_cache_size" in pool and "statement_cache_size" not in connect_args:
-                connect_args["statement_cache_size"] = int(pool["statement_cache_size"])
-            if "ssl" in pool and "ssl" not in connect_args:
-                connect_args["ssl"] = pool["ssl"]
+        connect_args = connect_arguments(spec)
 
         logger.info(
             "postgres.engine.building",

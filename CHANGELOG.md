@@ -167,6 +167,11 @@ pip install "tuvl==2.2.0"                         # the production engine only
 
 ### Fixed
 
+- **A datasource declared with `connection.url`, or with a socket directory as `host`, starts.** The check that
+  locks the deployment mode at start built a connection string of its own from `host`, `port`, `username`,
+  `password` and `database`: a `url` stopped the start with `KeyError: 'password'`, a socket directory sent it to
+  the driver's default address, and `pooling.ssl` and the other connect arguments were not passed. It now connects
+  exactly as the engine does.
 - **`POST /api/approvals/{id}` decides the request with that id and no other.** It looked the request up by id and
   then decided the latest request of the same agent. In a workflow that comes back to a human agent (review, revise,
   review again) a second click, a stale tab or a retry on the first request decided the new one, whose data the

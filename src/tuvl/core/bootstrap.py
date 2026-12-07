@@ -40,7 +40,6 @@ creation time.
 from __future__ import annotations
 
 import os
-from urllib.parse import quote_plus
 
 import sqlalchemy as sa
 import yaml
@@ -165,18 +164,23 @@ async def run_pre_flight() -> None:
         return
 
     # ── Build a temporary async engine for the pre-flight check ──────────
+    # The same address and connect arguments the engine itself will use: a ``url``, a socket directory
+    # and ``pooling.ssl`` count here too, or the mode would be read from another server.
+    from tuvl.core.datasources.postgres import _get_dsn, connect_arguments
+
     spec = ds_config.get("spec", {})
-    conn_cfg = spec["connection"]
-    driver = spec.get("driver", "asyncpg")
-    password = quote_plus(str(conn_cfg["password"]))
-    dsn = (
-        f"postgresql+{driver}://{conn_cfg['username']}:{password}"
-        f"@{conn_cfg['host']}:{conn_cfg['port']}/{conn_cfg['database']}"
-    )
+    dsn = _get_dsn(spec["connection"], spec.get("driver", "asyncpg"))
 
     pid = os.getpid()
     _temp_engine = create_async_engine(
-        dsn, echo=False, pool_size=1, max_overflow=0, pool_recycle=1800, pool_timeout=30
+        dsn,
+        echo=False,
+        hide_parameters=True,
+        pool_size=1,
+        max_overflow=0,
+        pool_recycle=1800,
+        pool_timeout=30,
+        connect_args=connect_arguments(spec),
     )
 
     try:
