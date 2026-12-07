@@ -7,9 +7,8 @@ bootstrap (pre-DB, write-once locking semantics) — this module never
 interprets it.
 
 Resolution order for each knob: env var > ``.tuvl/system.yaml`` > default.
-The file is read fail-open (absent or unparseable → defaults) so the engine
-stays boot-safe where ``tuvl init`` was never run; the env override is the
-fail-closed path for ops.
+An absent file means the defaults, so the engine starts where ``tuvl init`` was never run. A file that
+is there and does not parse stops a production server (development warns and uses the defaults).
 """
 
 from __future__ import annotations
@@ -48,6 +47,9 @@ def load_system_config() -> dict[str, Any]:
     try:
         data = yaml.safe_load(path.read_text())
     except Exception as exc:
+        if settings.is_production:
+            # the defaults are not always the narrower choice (model CRUD is on unless the file turns it off)
+            raise RuntimeError(f"{SYSTEM_YAML_RELPATH} cannot be read: {exc}") from exc
         logger.warning("system_config.unreadable", path=str(path), error=str(exc))
         return {}
     if not isinstance(data, dict):

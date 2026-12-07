@@ -58,6 +58,17 @@ def test_malformed_yaml_fails_open(monkeypatch, tmp_path):
     assert expose_model_crud() is True
 
 
+def test_malformed_yaml_stops_a_production_server(monkeypatch, tmp_path):
+    """The default is not the narrower choice here: a file that turned model CRUD off would turn it on."""
+    import pytest
+
+    _use_project_dir(monkeypatch, tmp_path)
+    _write_system_yaml(tmp_path, "spec:\n  api: {expose_model_crud: false\n")
+    monkeypatch.setattr(settings, "tuvl_env", "production")
+    with pytest.raises(RuntimeError, match="system.yaml cannot be read"):
+        expose_model_crud()
+
+
 def test_env_override_beats_yaml_false(monkeypatch, tmp_path):
     _use_project_dir(monkeypatch, tmp_path)
     _write_system_yaml(tmp_path, "spec:\n  api:\n    expose_model_crud: false\n")

@@ -57,6 +57,23 @@ def test_malformed_yaml_file_is_skipped_not_fatal(tmp_path):
     assert "wf_good" in WORKFLOW_REGISTRY
 
 
+def test_a_production_start_stops_on_a_file_that_is_not_valid_yaml(tmp_path):
+    """Skipped, the file took its documents with it: here the only datasource."""
+    from tuvl.core.config_loader import ProjectLoadError
+    from tuvl.core.datasources.loader import DATASOURCE_REGISTRY
+
+    (tmp_path / "datasources").mkdir()
+    (tmp_path / "datasources" / "postgres.yaml").write_text(
+        "kind: DataSource\nmetadata: {name: main}\nspec:\n  connection: {host: db, port: 5432\n"
+    )
+    (tmp_path / "workflows").mkdir()
+    (tmp_path / "workflows" / "good.yaml").write_text(_wf("wf_good", "/api/good"))
+    with pytest.raises(ProjectLoadError, match=r"datasources/postgres\.yaml \(line \d+\)"):
+        load_all_configs(tmp_path, include_dev_documents=False, strict=True)
+    load_all_configs(tmp_path)  # tooling and the dev server go on, and say so in the log
+    assert "wf_good" in WORKFLOW_REGISTRY and DATASOURCE_REGISTRY == {}
+
+
 def test_malformed_doc_inside_multi_doc_kills_only_that_file(tmp_path):
     wf_dir = tmp_path / "workflows"
     wf_dir.mkdir()

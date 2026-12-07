@@ -114,3 +114,45 @@ async def test_replicas_starting_together_on_a_new_database_all_start(
     finally:
         async with pg_engine.begin() as conn:
             await conn.execute(sa.text(f"DROP TABLE IF EXISTS {bootstrap._REGISTRY_TABLE}"))
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ("spec:\n  deployment_mode: multi-tenant\n", "deployment_mode='multi-tenant'"),
+        ("spec:\n  deployment_mode: [multi_tenant\n", "cannot be read"),
+        ("- not a mapping\n", "is not a SystemConfig document"),
+    ],
+)
+async def test_a_mistake_in_system_yaml_stops_the_start(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, text: str, said: str
+) -> None:
+    """It used to be a warning and single_tenant, which the first start then wrote into the database for good."""
+    from tuvl.core.config import settings
+
+    (tmp_path / ".tuvl").mkdir()
+    (tmp_path / ".tuvl" / "system.yaml").write_text(text)
+    monkeypatch.setattr(settings, "tuvl_project_dir", str(tmp_path))
+    with pytest.raises(RuntimeError, match=said):
+        bootstrap._read_system_yaml_mode()
+
+
+@pytest.mark.parametrize(
+    ("text", "mode"),
+    [
+        (None, "single_tenant"),
+        ("", "single_tenant"),
+        ("kind: SystemConfig\nspec:\n  api: {docs: off}\n", "single_tenant"),
+        ("spec:\n  deployment_mode: Multi_Tenant\n", "multi_tenant"),
+    ],
+)
+async def test_system_yaml_as_written_or_absent(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, text: str | None, mode: str
+) -> None:
+    from tuvl.core.config import settings
+
+    if text is not None:
+        (tmp_path / ".tuvl").mkdir()
+        (tmp_path / ".tuvl" / "system.yaml").write_text(text)
+    monkeypatch.setattr(settings, "tuvl_project_dir", str(tmp_path))
+    assert bootstrap._read_system_yaml_mode() == mode

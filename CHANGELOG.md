@@ -214,6 +214,14 @@ pip install "tuvl==2.2.0"                         # the production engine only
 
 ### Fixed
 
+- **A production server no longer starts without a project file it could not read.** A YAML file that does not
+  parse was logged and left out: without the datasource the server came up with no database, no runtime and no
+  IAM; without a model, a role seed or a workflow it came up as something other than what was deployed. In
+  production the start now stops and names the files (development still logs and goes on).
+- **A mistake in `.tuvl/system.yaml` stops the start.** `deployment_mode: multi-tenant` (a hyphen) or a YAML error
+  was a warning and `single_tenant`, and the first start wrote that into the database, where it is final: a
+  deployment meant to isolate tenants never did. A production server also refuses a `system.yaml` that does not
+  parse instead of falling back to the defaults, which would have turned generated model CRUD back on.
 - **A date as a model field's `default` no longer stops the start.** YAML reads `default: 2024-01-01` as a date,
   and recording the model's versions at start failed on it with `TypeError`. Replicas that start together on a new
   database also no longer fail on each other: the model versions and the table that holds the deployment mode are

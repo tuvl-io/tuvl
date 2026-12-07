@@ -173,7 +173,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         get_rsa_key()
 
     logger.info("Loading all configurations")
-    load_all_configs(include_dev_documents=not settings.is_production)
+    load_all_configs(
+        include_dev_documents=not settings.is_production, strict=settings.is_production
+    )
     from tuvl import storage
 
     storage.check_local_roots()

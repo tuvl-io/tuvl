@@ -88,40 +88,32 @@ class SystemRegistry(SQLModel, table=True):
 
 
 def _read_system_yaml_mode() -> str:
-    """Read ``deployment_mode`` from ``.tuvl/system.yaml``.
+    """``spec.deployment_mode`` of ``.tuvl/system.yaml``; ``single_tenant`` when the file, or the key, is
+    absent (``tuvl init`` was not run, as in CI).
 
-    Returns ``"single_tenant"`` when the file is absent, unreadable, or does
-    not contain a ``spec.deployment_mode`` key.  This keeps the engine
-    boot-safe in environments where ``tuvl init`` was not run (e.g. CI).
-    """
+    A file that is there and cannot be read as written raises: the first start writes the mode into the
+    database for good, and a typo (``multi-tenant``) must not make that ``single_tenant``."""
     from tuvl.core.config import settings
 
-    project_dir = settings.project_dir
-    system_yaml = project_dir / _SYSTEM_YAML_RELPATH
-
+    system_yaml = settings.project_dir / _SYSTEM_YAML_RELPATH
     if not system_yaml.exists():
         return "single_tenant"
-
     try:
-        with system_yaml.open() as fh:
-            data = yaml.safe_load(fh)
-        mode = data.get("spec", {}).get("deployment_mode", "single_tenant")
-        mode = str(mode).strip().lower()
-        if mode not in VALID_DEPLOYMENT_MODES:
-            logger.warning(
-                "bootstrap: %s has invalid deployment_mode=%r — defaulting to single_tenant",
-                _SYSTEM_YAML_RELPATH,
-                mode,
-            )
-            return "single_tenant"
-        return mode
-    except Exception as exc:
-        logger.warning(
-            "bootstrap: could not read %s (%s) — defaulting to single_tenant",
-            _SYSTEM_YAML_RELPATH,
-            exc,
-        )
+        data = yaml.safe_load(system_yaml.read_text())
+    except (OSError, yaml.YAMLError) as exc:
+        raise RuntimeError(f"bootstrap: {_SYSTEM_YAML_RELPATH} cannot be read: {exc}") from exc
+    if data is None:
         return "single_tenant"
+    spec = data.get("spec") if isinstance(data, dict) else None
+    if not isinstance(data, dict) or not isinstance(spec, dict | None):
+        raise RuntimeError(f"bootstrap: {_SYSTEM_YAML_RELPATH} is not a SystemConfig document")
+    mode = (spec or {}).get("deployment_mode", "single_tenant")
+    if str(mode).strip().lower() not in VALID_DEPLOYMENT_MODES:
+        raise RuntimeError(
+            f"bootstrap: {_SYSTEM_YAML_RELPATH} has deployment_mode={mode!r}; it must be one of "
+            f"{', '.join(sorted(VALID_DEPLOYMENT_MODES))}"
+        )
+    return str(mode).strip().lower()
 
 
 # ── Pre-flight check ──────────────────────────────────────────────────────────
