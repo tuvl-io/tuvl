@@ -90,6 +90,23 @@ class Settings(BaseSettings):
             logger.warning("Could not parse config.yaml", error=exc)
             return {}
 
+    def project_config_error(self) -> str | None:
+        """Why ``config.yaml`` cannot be used as written, or ``None`` (also when there is none).
+
+        Reading it never raises (the CLI works on a project that is being fixed): a file that does not
+        parse is ignored with a warning, and with it ``artifact_sources``, ``dirs`` and
+        ``vector_datasource``. A production server asks here and refuses to start."""
+        cfg_path = self.project_dir / "config.yaml"
+        if not cfg_path.exists():
+            return None
+        try:
+            data = yaml.safe_load(cfg_path.read_text()) or {}
+        except (OSError, yaml.YAMLError) as exc:
+            return f"config.yaml cannot be read: {exc}"
+        if not isinstance(data, dict) or data.get("kind") != "ProjectConfig":
+            return "config.yaml is not a ProjectConfig document"
+        return None
+
     def dir_for(self, kind: str) -> Path:
         """Return the absolute directory path for a config kind.
 

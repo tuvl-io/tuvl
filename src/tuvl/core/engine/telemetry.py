@@ -107,7 +107,8 @@ def _load_yaml_config() -> dict:
         # Support full-structured (kind/version/metadata/spec) and legacy
         # flat formats.
         return raw.get("spec", raw) if isinstance(raw, dict) else {}
-    except Exception:
+    except Exception as exc:
+        logger.warning("telemetry.config.unreadable", path=str(path), error=str(exc))
         return {}
 
 

@@ -73,13 +73,14 @@ async def apply_db_enabled_overrides() -> None:
 
     from sqlalchemy import select
 
-    try:
-        async with _sessions_rw[_PRIMARY_DS]() as session:
-            result = await session.execute(select(ModelVersion))
-            rows = list(result.scalars().all())
-    except Exception as exc:
-        logger.info("model_versions.overrides.skipped", reason=str(exc.__class__.__name__))
-        return
+    # on a first start the table is not there yet; any other failure is one, or a version an
+    # administrator turned off would be live again without a word
+    async with _engines_rw[_PRIMARY_DS].connect() as conn:
+        if not await conn.run_sync(lambda c: sa.inspect(c).has_table(ModelVersion.__tablename__)):
+            return
+    async with _sessions_rw[_PRIMARY_DS]() as session:
+        result = await session.execute(select(ModelVersion))
+        rows = list(result.scalars().all())
 
     for row in rows:
         cfg = loader.MODEL_VERSION_REGISTRY.get(row.name, {}).get(row.schema_version)
@@ -89,11 +90,22 @@ async def apply_db_enabled_overrides() -> None:
         if bool(row.enabled) == yaml_enabled:
             continue
         if row.enabled:
-            loader._register_model_from_dict(
-                {**cfg, "enabled": True},
-                filename=f"<admin-toggle {row.name}@{row.schema_version}>",
-                replace=True,
-            )
+            try:
+                loader._register_model_from_dict(
+                    {**cfg, "enabled": True},
+                    filename=f"<admin-toggle {row.name}@{row.schema_version}>",
+                    replace=True,
+                )
+            except RuntimeError as exc:
+                # e.g. it shares a table with an enabled version of another shape: the toggle is not
+                # applied, and the server still starts so that an administrator can undo it
+                logger.error(
+                    "model_versions.override.refused",
+                    model=row.name,
+                    schema_version=row.schema_version,
+                    error=str(exc),
+                )
+                continue
             logger.info(
                 "model_versions.override.activated",
                 model=row.name,

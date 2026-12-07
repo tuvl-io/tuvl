@@ -829,8 +829,13 @@ async def init_db() -> None:
     from tuvl.core.config import settings as _cfg
 
     _preferred = _cfg.vector_datasource or _PRIMARY_DS
-    # Fall back to _PRIMARY_DS if the preferred DS was not actually built.
-    _VECTOR_DS = _preferred if _preferred in _engines_rw else _PRIMARY_DS
+    if _cfg.vector_datasource and _preferred not in _engines_rw:
+        # the vectors would quietly go to the primary database instead
+        raise PostgresStartupError(
+            f"spec.vector_datasource names '{_preferred}', which is not a declared Postgres datasource "
+            f"(declared: {', '.join(sorted(_engines_rw)) or 'none'})"
+        )
+    _VECTOR_DS = _preferred
     if _VECTOR_DS in _engines_rw:
         from tuvl.core.models.system import _PGVECTOR_AVAILABLE, SystemVectorStore
 

@@ -128,8 +128,10 @@ async def _database_unreachable(exc: PostgresStartupError) -> None:
         raise exc
     import signal as _signal
 
+    # only the reloader of ``tuvl dev``, which marks its children: another parent (make, a wrapper
+    # script, an IDE's runner) is not ours to stop
     parent = os.getppid()
-    if parent and parent != 1:
+    if os.environ.get("TUVL_DEV_RELOADER") == "1" and parent and parent != 1:
         os.kill(parent, _signal.SIGTERM)
     os._exit(1)
 
@@ -143,6 +145,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         project=settings.project_dir,
         db=f"{settings.postgres_host}:{settings.postgres_port}/{settings.postgres_db}",
     )
+    config_problem = settings.project_config_error()
+    if config_problem and settings.is_production:
+        raise RuntimeError(f"refusing to start — {config_problem}")
     if not settings.env_is_known:
         logger.warning(
             "settings.unknown_env",
@@ -307,6 +312,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await _aclose_http_clients()
     await _llm.aclose()
     await _webhook_dispatcher.aclose()
+    from tuvl import storage as _storage
+
+    await _storage.close_all()
     publishing = getattr(app.state, "oidc_publish", None)
     if publishing is not None:
         publishing.cancel()

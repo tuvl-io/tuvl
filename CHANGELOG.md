@@ -231,6 +231,27 @@ pip install "tuvl==2.2.0"                         # the production engine only
 
 ### Fixed
 
+- **Smaller things a start, or a call, used to pass over in silence:**
+  - an external artifact pack whose extraction stopped midway was taken for a warm cache at every later start; a
+    pack is now in the cache whole or not at all, and a download is capped at 64 MiB;
+  - a stored structured artifact whose text is not a JSON object became an empty spec; an artifact version that is
+    not a positive integer became version 1; both are refused now;
+  - `spec.vector_datasource` naming a datasource that does not exist put the vectors in the primary database; it
+    stops the start;
+  - a `config.yaml` that does not parse was ignored, and with it `artifact_sources`, `dirs` and
+    `vector_datasource`; a production server refuses to start;
+  - an administrator's model-version toggle that cannot be applied (the version shares a table with an enabled one
+    of another shape) stopped every later start; it is refused with an error and the server starts. A failure to
+    read the toggles is no longer taken for "none";
+  - a collection or an embedding declared twice: the last one read won; it stops the load;
+  - on the Anthropic API a tool call cut off inside its arguments became a call with no arguments; it is an error;
+  - the guard's metadata list gains Azure's WireServer (168.63.129.16) and Oracle's 192.0.0.192;
+  - in multi-tenant mode the lines of the main `tuvl` logger carried no `tenant_id`; the development log wrote a
+    line break in a value as it was;
+  - a `Storage` whose `prefix` does not end with `/` is pointed out at load (`storage.prefix.no_trailing_slash`):
+    the prefix is put in front of a key as text, so it also reaches keys of any prefix that starts the same way;
+  - in dev mode a server that could not reach its database sent SIGTERM to its parent process whatever that was;
+    it now stops only the reloader of `tuvl dev`; storage clients are closed at shutdown.
 - **Uploading an artifact works on PostgreSQL.** `POST /api/artifacts` wrote a time with a zone into a column
   without one, which the default driver (asyncpg) refuses: every upload answered `500`.
 - **A production server serves the file artifacts it started with.** A prose artifact was read again whenever its
