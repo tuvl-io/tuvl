@@ -9,9 +9,8 @@ import base64
 import binascii
 import datetime
 import hmac
-import re
 import secrets
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import unquote, urlencode
 
 import jwt
@@ -23,6 +22,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from tuvl.core.auth import iam_service
 from tuvl.core.auth.iam_service import AuthenticationError, ThrottledError
 from tuvl.core.auth.router import IamSession
+from tuvl.core.auth.schemas import SCOPE_NAME_RE
 from tuvl.core.logger import logger
 from tuvl.core.oidc import pages, service
 from tuvl.core.oidc.clients import CLIENT_REGISTRY, OIDCClient
@@ -43,7 +43,6 @@ REQUEST_FIELDS = (
     "code_challenge",
     "code_challenge_method",
 )
-_ROLE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:\-]{0,127}$")
 _NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
 
 
@@ -268,7 +267,8 @@ async def login(request: Request, db: IamSession) -> Response:
     except OAuthError as exc:
         return _error_redirect(redirect_uri, params.get("state"), exc)
     csrf = str(form.get("csrf", ""))
-    if not csrf or not hmac.compare_digest(csrf, request.cookies.get(CSRF_COOKIE, "")):
+    cookie_csrf = request.cookies.get(CSRF_COOKIE, "")
+    if not csrf or not hmac.compare_digest(csrf.encode(), cookie_csrf.encode()):
         return _login_form(params, client, error="The sign-in form expired. Try again.", status=400)
     email = str(form.get("email", "")).strip()
     try:
@@ -475,7 +475,9 @@ async def logout(
 class PublishedRole(BaseModel):
     name: str = Field(max_length=128)
     description: str | None = Field(default=None, max_length=500)
-    scopes: list[str] = Field(default_factory=list, max_length=200)
+    scopes: list[Annotated[str, Field(max_length=256)]] = Field(
+        default_factory=list, max_length=200
+    )
 
 
 class PublishRolesRequest(BaseModel):
@@ -494,11 +496,16 @@ async def publish_roles(request: Request, db: IamSession) -> JSONResponse:
         return JSONResponse(
             {"error": "invalid_request", "error_description": str(exc)[:500]}, status_code=400
         )
-    bad = [r.name for r in body.roles if not _ROLE_NAME.fullmatch(r.name)]
-    if bad:
+    names = [r.name for r in body.roles]
+    # the rule every tuvl application applies to its own role names
+    bad = [n for n in names if not SCOPE_NAME_RE.fullmatch(n)]
+    repeated = sorted({n for n in names if names.count(n) > 1})
+    if bad or repeated:
+        problem = (
+            f"invalid role names: {bad[:10]}" if bad else f"role names sent twice: {repeated[:10]}"
+        )
         return JSONResponse(
-            {"error": "invalid_request", "error_description": f"invalid role names: {bad[:10]}"},
-            status_code=400,
+            {"error": "invalid_request", "error_description": problem}, status_code=400
         )
     result = await service.publish_catalogue(
         db, client.client_id, [r.model_dump() for r in body.roles]

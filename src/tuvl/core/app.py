@@ -167,7 +167,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     get_key_manager()
     if settings.tuvl_oidc_issuer:
         from tuvl.core.oidc.keys import get_rsa_key
+        from tuvl.core.oidc.service import check_issuer
 
+        check_issuer()
         get_rsa_key()
 
     logger.info("Loading all configurations")

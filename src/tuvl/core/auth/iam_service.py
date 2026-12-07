@@ -728,6 +728,15 @@ async def end_sessions(session: AsyncSession, user_ids: list[uuid.UUID]) -> None
         await token_blacklist.end_sessions(str(user_id), ttl, session=session)
 
 
+async def _end_sign_on(session: AsyncSession, user_id: uuid.UUID) -> None:
+    """A new password or a disabled account also ends the user's single sign-on sessions, where this
+    application is an OpenID provider. Before the commit, like :func:`end_sessions`."""
+    if settings.tuvl_oidc_issuer:
+        from tuvl.core.oidc import service as oidc
+
+        await oidc.end_user_sessions(session, user_id)
+
+
 async def _role_members(session: AsyncSession, role_id: uuid.UUID) -> list[uuid.UUID]:
     links = await session.exec(select(IAMUserRole).where(IAMUserRole.role_id == role_id))
     return [link.user_id for link in links.all()]
@@ -792,6 +801,7 @@ async def update_user(
     await _keep_an_admin(session, before)
     if ends_sessions:
         await end_sessions(session, [user_id])
+        await _end_sign_on(session, user_id)
     await session.commit()
     await session.refresh(user)
     roles = await load_user_roles(session, user)
@@ -864,6 +874,7 @@ async def set_password_with_token(session: AsyncSession, raw_token: str, passwor
         raise invalid
     user.hashed_password = await aget_password_hash(password)
     await end_sessions(session, [user.id])
+    await _end_sign_on(session, user.id)
     await session.commit()
     logger.info("auth.password_token.used", user_id=str(user.id))
 
@@ -1205,6 +1216,7 @@ async def reset_admin(
     if waiting is not None:
         await session.delete(waiting)
     await end_sessions(session, [user.id])
+    await _end_sign_on(session, user.id)
     await session.commit()
     await session.refresh(user)
     logger.warning("auth.iam.reset_admin", admin_email=email)

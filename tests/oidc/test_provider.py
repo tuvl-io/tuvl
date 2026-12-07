@@ -272,6 +272,145 @@ async def test_a_disabled_user_loses_the_session(world: World) -> None:
     assert refused.json()["error"] == "invalid_grant"
 
 
+async def test_a_new_password_ends_the_session_and_its_tokens(world: World) -> None:
+    user = await world.hub_user()
+    code, verifier = await world.sign_in()
+    tokens = (await world.exchange(code, verifier)).json()
+    async with await world.hub_session() as db:
+        await iam_service.update_user(db, user.id, password="a-new-password-1!")
+
+    _, challenge = pkce()
+    again = await world.hub.get(
+        "/oidc/authorize",
+        params={
+            "client_id": "hr",
+            "redirect_uri": CALLBACK,
+            "response_type": "code",
+            "scope": "openid",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        },
+    )
+    assert again.status_code == 200 and "Sign in" in again.text  # the old browser session is over
+    refreshed = await world.hub.post(
+        "/oidc/token",
+        data={"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"]},
+        auth=("hr", SECRET),
+    )
+    assert refreshed.status_code == 400 and refreshed.json()["error"] == "invalid_grant"
+    info = await world.hub.get(
+        "/oidc/userinfo", headers={"Authorization": f"Bearer {tokens['access_token']}"}
+    )
+    assert info.status_code == 401
+
+
+async def test_a_disabled_then_enabled_user_signs_in_again(world: World) -> None:
+    user = await world.hub_user()
+    await world.sign_in()
+    async with await world.hub_session() as db:
+        await iam_service.update_user(db, user.id, is_active=False)
+        await iam_service.update_user(db, user.id, is_active=True)
+    _, challenge = pkce()
+    again = await world.hub.get(
+        "/oidc/authorize",
+        params={
+            "client_id": "hr",
+            "redirect_uri": CALLBACK,
+            "response_type": "code",
+            "scope": "openid",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        },
+    )
+    assert again.status_code == 200  # the session from before did not come back
+
+
+async def test_a_csrf_value_that_is_not_ascii_is_refused_not_an_error(world: World) -> None:
+    await world.hub_user()
+    _, challenge = pkce()
+    page = await world.hub.get(
+        "/oidc/authorize",
+        params={
+            "client_id": "hr",
+            "redirect_uri": CALLBACK,
+            "response_type": "code",
+            "scope": "openid",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        },
+    )
+    fields = {**form_fields(page.text), "csrf": "\u00e9", "email": "ada@corp.test", "password": "x"}
+    refused = await world.hub.post("/oidc/login", data=fields)
+    assert refused.status_code == 400 and "expired" in refused.text
+
+
+async def test_expired_sessions_are_removed_at_the_next_sign_in(world: World) -> None:
+    import datetime
+
+    from sqlmodel import select
+
+    from tuvl.core.oidc.models import OIDCSession
+
+    user = await world.hub_user()
+    async with await world.hub_session() as db:
+        _, old = await service.start_session(db, user)
+        old.expires_at = service.now() - datetime.timedelta(minutes=1)
+        db.add(old)
+        await db.commit()
+        await service.start_session(db, user)
+        assert len((await db.exec(select(OIDCSession))).all()) == 1
+
+
+@pytest.mark.parametrize(
+    ("issuer", "dev", "accepted"),
+    [
+        ("https://iam.corp.example", False, True),
+        ("https://iam.corp.example/", False, True),
+        ("http://localhost:8901", False, True),
+        ("http://127.0.0.1:8901", False, True),
+        ("http://iam.corp.example", False, False),
+        ("http://iam.corp.example", True, True),
+        ("iam.corp.example", False, False),
+        ("https://iam.corp.example?x=1", False, False),
+        ("https://user@iam.corp.example", False, False),
+        ("https://", False, False),
+    ],
+)
+def test_the_issuer_is_an_https_address(
+    monkeypatch: pytest.MonkeyPatch, issuer: str, dev: bool, accepted: bool
+) -> None:
+    from tuvl.core.config import settings
+
+    monkeypatch.setattr(settings, "tuvl_oidc_issuer", issuer)
+    monkeypatch.setattr(settings, "tuvl_dev_mode", dev)
+    if accepted:
+        service.check_issuer()
+    else:
+        with pytest.raises(RuntimeError, match="TUVL_OIDC_ISSUER"):
+            service.check_issuer()
+
+
+@pytest.mark.parametrize("name", ["hr/manager", "_internal", "مدير", "finance.ap:approver"])
+async def test_role_names_follow_the_rule_applications_use(world: World, name: str) -> None:
+    assert iam_service.validate_role_name(name) == name
+    resp = await world.hub.post(
+        "/oidc/roles", json={"roles": [{"name": name}]}, auth=("hr", SECRET)
+    )
+    assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.parametrize(
+    ("roles", "fragment"),
+    [
+        ([{"name": "a b"}], "invalid role names"),
+        ([{"name": "viewer"}, {"name": "viewer"}], "sent twice"),
+    ],
+)
+async def test_bad_role_catalogues_are_refused(world: World, roles: list, fragment: str) -> None:
+    resp = await world.hub.post("/oidc/roles", json={"roles": roles}, auth=("hr", SECRET))
+    assert resp.status_code == 400 and fragment in resp.json()["error_description"]
+
+
 async def test_published_roles_reach_the_id_token(world: World) -> None:
     user = await world.hub_user()
     publish = await world.hub.post(

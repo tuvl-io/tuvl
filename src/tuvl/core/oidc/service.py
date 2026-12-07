@@ -10,6 +10,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 import jwt
 from sqlalchemy import delete, update
@@ -60,6 +61,25 @@ def issuer() -> str:
     return settings.tuvl_oidc_issuer.rstrip("/")
 
 
+def check_issuer() -> None:
+    """``RuntimeError`` unless ``TUVL_OIDC_ISSUER`` is an https address: the single sign-on cookie and every
+    token travel over it. Plain http passes to this machine, and anywhere in development."""
+    parts = urlsplit(settings.tuvl_oidc_issuer)
+    try:
+        host, _ = parts.hostname, parts.port
+    except ValueError:
+        host = None
+    local = host in ("localhost", "127.0.0.1", "::1")
+    scheme_ok = parts.scheme == "https" or (
+        parts.scheme == "http" and (local or settings.tuvl_dev_mode)
+    )
+    if not host or not scheme_ok or parts.username or parts.query or parts.fragment:
+        raise RuntimeError(
+            "TUVL_OIDC_ISSUER must be this application's public https:// address, without a query or "
+            f"fragment (http only for localhost): got {settings.tuvl_oidc_issuer!r}"
+        )
+
+
 def public_sid(session_id: str) -> str:
     """The ``sid`` claim: names the session without being its stored hash."""
     return digest("sid:" + session_id)[:32]
@@ -87,6 +107,7 @@ async def start_session(db: AsyncSession, user: IAMUser) -> tuple[str, OIDCSessi
         expires_at=at + datetime.timedelta(hours=settings.tuvl_oidc_session_hours),
     )
     db.add(row)
+    await db.exec(delete(OIDCSession).where(col(OIDCSession.expires_at) < at))
     await db.commit()
     logger.info("oidc.session.started", user_id=str(user.id))
     return cookie, row
@@ -109,7 +130,7 @@ async def find_session(
 
 
 async def _session_by_id(
-    db: AsyncSession, session_id: str, *, touch: bool
+    db: AsyncSession, session_id: str, *, touch: bool, commit: bool = True
 ) -> tuple[OIDCSession, IAMUser] | None:
     row = await db.get(OIDCSession, session_id, populate_existing=True)
     at = now()
@@ -120,7 +141,8 @@ async def _session_by_id(
         return None
     if touch:
         row.last_seen_at = at
-        await db.commit()
+        if commit:
+            await db.commit()
     return row, user
 
 
@@ -135,6 +157,19 @@ async def end_session(db: AsyncSession, session_id: str) -> None:
     await db.exec(delete(OIDCCode).where(col(OIDCCode.session_id) == session_id))
     await db.commit()
     logger.info("oidc.session.ended")
+
+
+async def end_user_sessions(db: AsyncSession, user_id: uuid.UUID) -> None:
+    """End every single sign-on session of *user_id* and what was issued under them (a new password, a
+    disabled account). The caller commits, with the change that caused it."""
+    await db.exec(
+        update(OIDCSession)
+        .where(col(OIDCSession.user_id) == user_id, col(OIDCSession.ended_at).is_(None))
+        .values(ended_at=now())
+    )
+    await db.exec(update(OIDCToken).where(col(OIDCToken.user_id) == user_id).values(revoked=True))
+    await db.exec(delete(OIDCCode).where(col(OIDCCode.user_id) == user_id))
+    logger.info("oidc.session.ended_for_user", user_id=str(user_id))
 
 
 # ── Authorization codes ───────────────────────────────────────────────────────
@@ -180,18 +215,23 @@ async def redeem_code(
     db: AsyncSession, *, client: OIDCClient, code: str, redirect_uri: str, verifier: str
 ) -> OIDCCode:
     """The code's grant, once: it is deleted whether or not the checks pass."""
+    invalid = OAuthError("invalid_grant", "the code is unknown, used or expired")
     row = await db.get(OIDCCode, digest(code), populate_existing=True)
     if row is None:
-        raise OAuthError("invalid_grant", "the code is unknown, used or expired")
-    await db.delete(row)
+        raise invalid
+    grant = OIDCCode(**row.model_dump())
+    # of two requests with the same code only one deletes a row
+    claimed = await db.exec(delete(OIDCCode).where(col(OIDCCode.code_hash) == grant.code_hash))
     await db.commit()
-    if row.expires_at <= now() or row.client_id != client.client_id:
-        raise OAuthError("invalid_grant", "the code is unknown, used or expired")
-    if row.redirect_uri != redirect_uri:
+    if claimed.rowcount != 1:
+        raise invalid
+    if grant.expires_at <= now() or grant.client_id != client.client_id:
+        raise invalid
+    if grant.redirect_uri != redirect_uri:
         raise OAuthError("invalid_grant", "redirect_uri does not match the authorization request")
-    if not verifier or not secrets.compare_digest(_s256(verifier), row.code_challenge):
+    if not verifier or not secrets.compare_digest(_s256(verifier), grant.code_challenge):
         raise OAuthError("invalid_grant", "code_verifier does not match the code challenge")
-    return row
+    return grant
 
 
 # ── Tokens ────────────────────────────────────────────────────────────────────
@@ -303,31 +343,43 @@ async def _revoke_family(db: AsyncSession, family: str) -> None:
 
 
 async def refresh_grant(db: AsyncSession, *, client: OIDCClient, refresh_token: str) -> Grant:
-    """The grant behind a refresh token, which is used up; a used one presented again revokes its family."""
+    """The grant behind a refresh token, which is used up; a used one presented again revokes its family.
+
+    The token is marked used in the transaction that :func:`issue_tokens` commits, so a second request
+    with the same token waits for the new tokens and then revokes them with the rest of the family."""
+    invalid = OAuthError("invalid_grant", "the refresh token is not valid")
     row = await db.get(OIDCToken, digest(refresh_token), populate_existing=True)
     at = now()
     if row is None or row.kind != "refresh" or row.client_id != client.client_id:
-        raise OAuthError("invalid_grant", "the refresh token is not valid")
-    if row.used_at is not None:
-        await _revoke_family(db, row.family)
-        logger.warning("oidc.refresh.reused", client_id=client.client_id, user_id=str(row.user_id))
-        raise OAuthError("invalid_grant", "the refresh token is not valid")
-    if row.revoked or row.expires_at <= at:
-        raise OAuthError("invalid_grant", "the refresh token is not valid")
-    row.used_at = at
-    await db.commit()
-    live = await _session_by_id(db, row.session_id, touch=True)
+        raise invalid
+    family, session_id, scope, user_id = row.family, row.session_id, row.scope, row.user_id
+    unused = row.used_at is None
+    if unused:
+        if row.revoked or row.expires_at <= at:
+            raise invalid
+        # of two requests with the same token only one marks it used; the other is a reuse
+        claimed = await db.exec(
+            update(OIDCToken)
+            .where(col(OIDCToken.token_hash) == row.token_hash, col(OIDCToken.used_at).is_(None))
+            .values(used_at=at)
+        )
+        unused = claimed.rowcount == 1
+    if not unused:
+        await _revoke_family(db, family)
+        logger.warning("oidc.refresh.reused", client_id=client.client_id, user_id=str(user_id))
+        raise invalid
+    live = await _session_by_id(db, session_id, touch=True, commit=False)
     if live is None:
-        await _revoke_family(db, row.family)
+        await _revoke_family(db, family)
         raise OAuthError("invalid_grant", "the sign-in session has ended")
     session, user = live
     return Grant(
         client=client,
         user=user,
         session_id=session.id,
-        scope=row.scope,
+        scope=scope,
         auth_time=session.auth_time,
-        family=row.family,
+        family=family,
     )
 
 
