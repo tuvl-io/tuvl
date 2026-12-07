@@ -262,6 +262,9 @@ _root = logging.getLogger()
 _root.handlers.clear()
 _root.addHandler(_handler)
 _root.setLevel(logging.INFO)
+# httpx logs every request line with its whole URL at INFO: a key in a query string
+# (``?api_key=${KEY}``), a SAS token. The journal and the spans say what was called.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 # ── Public API ────────────────────────────────────────────────────────────────
 

@@ -56,6 +56,10 @@ pip install "tuvl==2.2.0"                         # the production engine only
 
 ### Security
 
+- **Outbound URLs are no longer written to the log.** `httpx` logs each request line with its whole URL at INFO,
+  and the engine's logging passed it on: a key in the query string of an HTTP tool's URL (`?api_key=${KEY}`), or a
+  token in a webhook address, was in the log on every call, although the journal shows such a URL with `${KEY}` as
+  written. `httpx` now logs warnings and errors only.
 - **A SAS token no longer appears in a storage error.** With `sas_token` the token is part of every request URL,
   and the message for a timeout or a connection error carried the whole URL: it reached the journal, the run API
   and the logs. Storage errors now name the object's path only, as the message for an HTTP status already did.
