@@ -59,6 +59,8 @@ from tuvl.core.logger import logger
 
 # Registry: name → resolved YAML dict
 FEDERATION_REGISTRY: dict[str, dict[str, Any]] = {}
+#: name → the file it came from, to name both files when a second one defines the same provider
+FEDERATION_SOURCES: dict[str, str] = {}
 
 _ENV_PATTERN = re.compile(r"\$\{([^}:]+)(?::([^}]*))?\}")
 
@@ -210,7 +212,19 @@ def _register_federation_from_dict(data: dict[str, Any], filename: str = "<unkno
         return
 
     name: str = resolved["metadata"]["name"]
+    first = FEDERATION_SOURCES.get(name)
+    if name in FEDERATION_REGISTRY and first != filename:
+        # last-one-wins made a stale copy (from an old `name.yaml.yaml` save) silently decide the client id
+        logger.error(
+            "auth.federation.duplicate_provider",
+            provider=name,
+            kept=first,
+            ignored=filename,
+            hint="two files define this provider; delete or rename one",
+        )
+        return
     FEDERATION_REGISTRY[name] = resolved
+    FEDERATION_SOURCES[name] = filename
     provider_type = resolved.get("spec", {}).get("provider", name)
     logger.info("Federation provider loaded", name=name, type=provider_type)
 
@@ -220,6 +234,7 @@ def load_all_federation_providers(config_dir: pathlib.Path | str | None = None) 
     :data:`FEDERATION_REGISTRY` from every ``kind: FederationProvider`` YAML."""
 
     FEDERATION_REGISTRY.clear()
+    FEDERATION_SOURCES.clear()
 
     if config_dir is None:
         from tuvl.core.config import settings
@@ -231,7 +246,7 @@ def load_all_federation_providers(config_dir: pathlib.Path | str | None = None) 
         logger.debug("No federation directory found, skipping", path=str(base_path))
         return
 
-    yaml_files = list(base_path.glob("*.yaml"))
+    yaml_files = sorted(base_path.glob("*.yaml"))
     if not yaml_files:
         logger.debug("No YAML files in federation directory, skipping", path=str(base_path))
         return

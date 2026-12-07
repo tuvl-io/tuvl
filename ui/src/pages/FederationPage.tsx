@@ -226,6 +226,11 @@ const DEFAULT_FORM: FormState = {
   allowedDomains: [],
 }
 
+function withPreset(f: FormState): FormState {
+  const preset = PRESETS[f.provider]
+  return preset ? { ...f, scope: f.scope || preset.scope || '', name: f.name || f.provider } : f
+}
+
 function configToForm(cfg: FederationProviderConfig): FormState {
   return {
     name: cfg.metadata.name,
@@ -359,38 +364,34 @@ function ProviderForm({
   const save = useSaveFederationProvider()
   const del = useDeleteFederationProvider()
 
-  const [form, setForm] = useState<FormState>(DEFAULT_FORM)
+  const [form, setForm] = useState<FormState>(() => (existingName ? DEFAULT_FORM : withPreset(DEFAULT_FORM)))
   const [savedForm, setSavedForm] = useState<FormState>(DEFAULT_FORM)
+  const [loaded, setLoaded] = useState<FederationProviderConfig | undefined>(undefined)
   const [error, setError] = useState<string | null>(null)
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saved'>('idle')
   const [yamlAdvanced, setYamlAdvanced] = useState(false)
   const { width: yamlWidth, handleMouseDown: yamlDragStart } = useResizablePanel(320)
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  useEffect(() => {
-    if (existing) {
-      const f = configToForm(existing)
-      setForm(f)
-      setSavedForm(f)
-    }
-  }, [existing])
+  // the stored provider replaces the form once each time it (re)loads
+  if (existing && existing !== loaded) {
+    setLoaded(existing)
+    const f = configToForm(existing)
+    setForm(f)
+    setSavedForm(f)
+  }
 
-  useEffect(() => {
-    if (existingName) return
-    const preset = PRESETS[form.provider]
-    if (!preset) return
-    setForm((f) => ({
-      ...f,
-      scope: f.scope || preset.scope || '',
-      name: f.name || form.provider,
-    }))
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [form.provider])
+  // a new provider takes the chosen type's preset scope, and its name when none is typed yet
+  const changeForm = (update: (f: FormState) => FormState) =>
+    setForm((prev) => {
+      const next = update(prev)
+      return !existingName && next.provider !== prev.provider ? withPreset(next) : next
+    })
 
   useEffect(() => () => { if (savedTimerRef.current) clearTimeout(savedTimerRef.current) }, [])
 
   const set = <K extends keyof FormState>(k: K) => (val: FormState[K]) =>
-    setForm((f) => ({ ...f, [k]: val }))
+    changeForm((f) => ({ ...f, [k]: val }))
 
   const isDirty = JSON.stringify(form) !== JSON.stringify(savedForm)
 
@@ -402,16 +403,17 @@ function ProviderForm({
     if (!form.clientSecret.trim()) { setError('Client secret is required.'); return }
 
     const cfg = formToConfig(form)
-    const filename = `${cfg.metadata.name}.yaml`
+    // the API takes the provider name; it adds the .yaml itself
+    const name = cfg.metadata.name
     try {
-      await save.mutateAsync({ name: filename, body: cfg })
+      await save.mutateAsync({ name, body: cfg })
       setSavedForm(form)
       setSaveStatus('saved')
       if (savedTimerRef.current) clearTimeout(savedTimerRef.current)
       savedTimerRef.current = setTimeout(() => setSaveStatus('idle'), 2500)
-      onSaved(filename)
-    } catch {
-      setError('Failed to save. Is the engine running?')
+      onSaved(name)
+    } catch (e: unknown) {
+      setError(e instanceof Error && e.message ? `Not saved: ${e.message}` : 'Failed to save. Is the engine running?')
     }
   }
 
@@ -589,7 +591,7 @@ function ProviderForm({
           obj={previewObj}
           advanced={yamlAdvanced}
           onAdvancedChange={(v) => { setYamlAdvanced(v); if (!v) setError(null) }}
-          onFormChange={(f) => setForm(f)}
+          onFormChange={(f) => changeForm(() => f)}
           onSave={doSave}
           savePending={save.isPending}
           saveError={yamlAdvanced ? error : null}
@@ -660,8 +662,7 @@ export function FederationPage() {
     setIsNew(true)
   }
 
-  const handleSaved = (filename: string) => {
-    const name = filename.replace(/\.yaml$/, '')
+  const handleSaved = (name: string) => {
     setIsNew(false)
     setSelected(name)
   }
@@ -727,7 +728,7 @@ export function FederationPage() {
           )}
           {showForm && (
             <ProviderForm
-              existingName={selected ? `${selected}.yaml` : undefined}
+              existingName={selected ?? undefined}
               onSaved={handleSaved}
               onDeleted={handleDeleted}
               onCancel={() => { setIsNew(false); if (!selected) setSelected(null) }}

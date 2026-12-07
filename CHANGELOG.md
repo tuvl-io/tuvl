@@ -108,13 +108,25 @@ pip install "tuvl==2.2.0"                         # the production engine only
 ### Changed
 
 - `tuvl-install` points to uv's installation instructions instead of piping a downloaded script into a shell.
-- The Insight UI is built with Node.js 26, pnpm 12 and TypeScript 6, and its dependencies have minor updates (Vite
-  8.4, ESLint 10.16, CodeMirror). The unused `minimatch` override is gone.
+- The Insight UI is built with Node.js 26, pnpm 12 and TypeScript 6, and its dependencies are current: React Flow
+  (`@xyflow/react`) 13, `eslint-plugin-react-hooks` 7.1, Vite 8.4, ESLint 10.16, CodeMirror. TypeScript 7 waits for
+  `typescript-eslint` to support it. The unused `minimatch` override is gone.
 - The `postgres.engine.building` log line has one `where` field (`host:port/database`) instead of `host`, `port`
   and `database`.
 
 ### Fixed
 
+- **Insight saves, opens and deletes federation providers again**
+  ([#133](https://github.com/tuvl-io/tuvl/issues/133)). It sent the file name (`sdp-cop.yaml`) where the API takes
+  the provider name: versions before 2.1.0 stored the provider as `federation/sdp-cop.yaml.yaml`, and later ones
+  refused the save (shown as "Is the engine running?"), opened an empty form and could not delete. Insight now
+  sends the name and shows the server's reason when a save is refused; the API refuses a name ending in `.yaml`.
+- **A provider defined in two files no longer lets the stale one decide**
+  ([#134](https://github.com/tuvl-io/tuvl/issues/134)). With `sdp-cop.yaml` and a leftover `sdp-cop.yaml.yaml`
+  both naming `sdp-cop`, the last file loaded won, so sign-in could send an old `client_id`. Now the first file
+  (in name order) is used, the other is ignored with `auth.federation.duplicate_provider` naming both, a save
+  that would create a second definition is refused, and `tuvl validate` reports both files. **Check `federation/`
+  for `*.yaml.yaml` files** left by older versions: delete them or merge them into the provider's own file.
 - **The agent plugin passes Antigravity's strict validation.** Antigravity and Gemini CLI now share
   `rules/AGENTS.md`, and Antigravity reads the root `plugin.json`, so it shows the plugin with a generic icon. The
   plugin README's version pins name a tag that exists.

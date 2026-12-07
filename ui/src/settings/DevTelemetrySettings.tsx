@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { checkDevTelemetry, devTelemetry, forgetDevToken, registerDeveloper, rotateDevToken, saveDevTelemetry } from '../devApi'
 import type { DevTelemetryState } from '../devApi'
@@ -15,12 +15,15 @@ export function DevTelemetrySettings() {
   const [reg, setReg] = useState({ name: '', email: '', team_code: '' })
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null)
 
-  useEffect(() => {
-    const s = state.data
-    if (s) setForm({ enabled: s.enabled, server: s.server, identity: s.identity, commands: s.commands, token_env: s.token_env })
-    // only when the stored settings change, so typing is not overwritten by the status refresh
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state.data?.enabled, state.data?.server, state.data?.identity, state.data?.commands, state.data?.token_env])
+  // copy the stored settings into the form only when they change, so typing is not overwritten by the status refresh
+  const d = state.data
+  const stored: Form | null = d ? { enabled: d.enabled, server: d.server, identity: d.identity, commands: d.commands, token_env: d.token_env } : null
+  const storedKey = stored ? JSON.stringify(stored) : null
+  const [syncedKey, setSyncedKey] = useState<string | null>(null)
+  if (stored && storedKey !== syncedKey) {
+    setSyncedKey(storedKey)
+    setForm(stored)
+  }
 
   const refresh = () => void qc.invalidateQueries({ queryKey: ['dev', 'dev-telemetry'] })
   const fail = (e: unknown) => setMessage({ ok: false, text: (e as Error).message })

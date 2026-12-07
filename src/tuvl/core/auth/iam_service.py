@@ -1228,6 +1228,21 @@ def safe_federation_path(name: str) -> Path:
     return resolved
 
 
+def _other_file_defining(name: str, path: Path) -> Path | None:
+    """Another federation file whose ``metadata.name`` is *name*."""
+    for other in sorted(path.parent.glob("*.y*ml")):
+        if other == path:
+            continue
+        try:
+            doc = _yaml.safe_load(other.read_text()) or {}
+        except (OSError, _yaml.YAMLError):
+            continue
+        metadata = doc.get("metadata") if isinstance(doc, dict) else None
+        if isinstance(metadata, dict) and metadata.get("name") == name:
+            return other
+    return None
+
+
 async def list_federation_providers() -> list[str]:
     fed_dir = settings.dir_for("federation")
     if not fed_dir.exists():
@@ -1277,9 +1292,19 @@ async def save_federation_provider(name: str, body: dict) -> None:
                 "client_secret is required: '***' stands for a stored secret and there is none."
             )
         spec["client_secret"] = stored
+    if name.endswith((".yaml", ".yml")):
+        raise ValidationError(
+            f"Use the provider name, not a file name: '{name.rsplit('.', 1)[0]}' is stored as "
+            f"federation/{name.rsplit('.', 1)[0]}.yaml."
+        )
     problems = provider_problems(body, name=name, strict=True)
     if problems:
         raise ValidationError("; ".join(problems))
+    clash = await run_in_threadpool(_other_file_defining, name, path)
+    if clash is not None:
+        raise ValidationError(
+            f"federation/{clash.name} also defines provider '{name}'; delete or rename it first."
+        )
 
     def _write() -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
