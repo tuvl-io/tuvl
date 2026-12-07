@@ -389,7 +389,7 @@ async def test_a_central_iam_file_that_does_not_load_keeps_the_application_close
     password = await hr.module.post(
         "/auth/token", data={"username": "ops@hr.test", "password": "pw-123456!"}
     )
-    assert password.status_code == 403
+    assert password.status_code == 403 and "could not be loaded" in password.json()["detail"]
     renewed = await hr.module.post("/auth/refresh", headers={"Authorization": f"Bearer {token}"})
     assert renewed.status_code == 503
 

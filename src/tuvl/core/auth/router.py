@@ -231,14 +231,17 @@ async def login(
     A module signed in through a central tuvl IAM (``provider: tuvl``) refuses it with **403** unless its
     federation file says ``local_login: admins`` (users holding ``iam:admin`` only) or ``all``.
     """
-    from tuvl.core.oidc.connector import local_login_mode
+    from tuvl.core.oidc.connector import failed_providers, local_login_mode
 
     mode = local_login_mode()
     if mode == "off":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Sign in through the organisation's sign-in page.",
-        )
+        detail = "Sign in through the organisation's sign-in page."
+        if failed_providers():
+            detail = (
+                "Password sign-in is off: this application signs in through a central IAM, and its "
+                "federation file could not be loaded (see the server log)."
+            )
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
     client_ip = request.client.host if request.client else None
     try:
         if mode == "admins":
