@@ -13,7 +13,7 @@ release below is the current one.
 ## [2.2.0] — 2026-12-06
 
 **One tuvl application can be the sign-in for all the others.** With `TUVL_OIDC_ISSUER` set it is an OpenID
-provider: applications built with tuvl (and others, such as Grafana) sign their users in through it, publish their
+provider: applications built with tuvl (and other OpenID Connect clients) sign their users in through it, publish their
 roles to it, and receive at every sign-in the roles its administrators gave each user.
 
 **A project can ship as one signed, encrypted file, and a host can run it without the project directory or Insight:**
@@ -35,6 +35,9 @@ pip install "tuvl==2.2.0"                         # the production engine only
 - In a project, run `tuvl update skills` to get the updated skills.
 - New `tuvl_system_oidc_*` tables are created at startup in every application; they stay empty unless the
   application is a central IAM or signs in through one.
+- Users gain an `email_verified` column, added at startup: `true` for accounts without a federated identity or
+  with a password, `false` for accounts a federated sign-in created (set at their next sign-in when the provider
+  verifies addresses). Nothing in an application that is not a central IAM reads it.
 
 ### Security
 
@@ -53,8 +56,14 @@ pip install "tuvl==2.2.0"                         # the production engine only
   RP-initiated logout) with a built-in sign-in page in the tuvl theme and single sign-on across applications.
   Applications are `kind: OIDCClient` documents (exact redirect addresses, secret from the environment). ID tokens
   are signed RS256 (`TUVL_OIDC_RSA_KEY`, `tuvl generate key --type oidc-rsa`) for compatibility with other OpenID
-  clients, or EdDSA per client. Codes are single-use, refresh tokens rotate and a reused one revokes its family,
-  and only hashes of codes, tokens and session cookies are stored.
+  clients, or EdDSA per client. Codes are single-use, refresh tokens rotate and a reused one revokes its family
+  (also when two requests arrive together), and only hashes of codes, tokens and session cookies are stored. A
+  new password or a disabled account ends the user's single sign-on sessions. The issuer has to be an `https://`
+  address (`http` for localhost).
+- **`email_verified` on users.** `true` for an account an administrator created; for one a federated sign-in
+  created, what that provider said. A central IAM sends it in ID tokens and userinfo, and
+  `PATCH /auth/admin/users/{id}` takes it (user answers include it), so an administrator can vouch for an address
+  a provider such as Microsoft does not verify.
 - **Applications publish their roles; the central IAM assigns them.** An application sends its role catalogue at
   startup (`publish_roles: true`) or with `tuvl iam publish-roles`. Administrators assign roles per application
   (`tuvl iam app-roles assign|revoke|show|list`, `tuvl iam clients list`, `/auth/admin/oidc/*`), and a role of the
@@ -63,17 +72,22 @@ pip install "tuvl==2.2.0"                         # the production engine only
 - **`provider: tuvl` federation.** An application signs in through a central tuvl IAM with a federation file
   naming its `issuer`: endpoints and keys come from discovery, the ID token's signature, audience, expiry and nonce
   are checked, the roles it published are given and taken at every sign-in (roles it never published stay local),
-  and `/auth/refresh` refreshes at the central IAM first, so a removed role or a sign-out there reaches the
-  application within one refresh. Password sign-in at `/auth/token` is **off** for such an application
-  (`local_login: admins` keeps it for administrators, `all` for everyone); `GET /auth/oauth/{provider}/logout`
-  continues a sign-out to the central IAM.
+  and `/auth/refresh` refreshes at the central IAM first. A token issued after such a sign-in carries `idp` and
+  lasts no longer than the central IAM's own token (`TUVL_OIDC_ACCESS_TOKEN_SECONDS`, 600), so a removed role, a
+  disabled user or a sign-out there reaches the application within that time. A sign-in is linked to an existing
+  account with the same address only when the central IAM says the address is verified. Password sign-in at
+  `/auth/token` is **off** for such an application (`local_login: admins` keeps it for administrators, whose
+  password sessions refresh without the central IAM; `all` for everyone); `GET /auth/oauth/{provider}/logout`
+  continues a sign-out to the central IAM. An application whose `provider: tuvl` file does not load refuses to
+  start instead of running with password sign-in, and roles are published again until the central IAM takes
+  them.
 - **Signed, encrypted plugin bundles.** `tuvl ship --format bundle` writes `dist/<name>-<version>.tuvlpkg`:
   an uncompressed USTAR tar of a canonical `envelope.json`, its Ed25519 signature and the payload, encrypted
   to a recipient with X25519 + HKDF-SHA256 + AES-256-GCM (`--encrypt-to`; `--no-encrypt` only on purpose). The
   deterministic payload holds only runtime contracts, `code` agents and their local helpers, and the locks,
   plus `bundle-manifest.json` (code agents, environment variables and egress hosts, read statically: agent
   code is parsed, never imported) with a sha256 per file. Development files, `.env`, keys and symlinks never
-  enter it, and a hardcoded credential (a known token format, or a `password`/`api_key`/`token` written into the
+  enter it (a directory such as `workflows/build/` that is left out although it holds runtime files is named), and a hardcoded credential (a known token format, or a `password`/`api_key`/`token` written into the
   configuration) stops the ship. The bundle key variables are never taken from a `.env`. `tuvl verify bundle` checks the signature and payload
   hash before it decrypts, then every file, within size and count limits; `tuvl generate key --type
   bundle-sign|bundle-encrypt` makes the keypairs (`--write`: under `~/.tuvl/keys/` unless `-o` says otherwise). Wire format and a test vector for other readers:
@@ -113,6 +127,10 @@ pip install "tuvl==2.2.0"                         # the production engine only
   `typescript-eslint` to support it. The unused `minimatch` override is gone.
 - The `postgres.engine.building` log line has one `where` field (`host:port/database`) instead of `host`, `port`
   and `database`.
+- `tuvl generate key` without `--write` prints the `.env` line on a line of its own, above the panel, so a long
+  key copies whole.
+- An address in a federation file (`issuer`, and `auth_url`, `token_url`, `userinfo_url` when saved through the
+  API) is checked as a parsed URL: one with a user name or password before the host is refused.
 
 ### Fixed
 
