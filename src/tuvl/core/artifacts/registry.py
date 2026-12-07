@@ -29,8 +29,9 @@ logger = structlog.get_logger(__name__)
 
 ARTIFACT_REF_RE = re.compile(r"^artifact://([A-Za-z0-9][A-Za-z0-9_.-]*)(?:@(\d+))?$")
 
-#: Lower rank wins a name collision (boot warns on shadowing).
-SOURCE_PRECEDENCE: dict[str, int] = {"file": 0, "db": 1, "external": 2}
+#: Lower rank wins a name collision (boot warns on shadowing). An upload comes last: it never replaces
+#: what was checked in or what a pack's hash pins.
+SOURCE_PRECEDENCE: dict[str, int] = {"file": 0, "external": 1, "db": 2}
 
 
 class ArtifactResolutionError(ValueError):
@@ -65,7 +66,7 @@ class ArtifactEntry:
         return max(enabled) if enabled else max(self.versions, default=0)
 
 
-# name → entry (one source per name; collision precedence file → db → external)
+# name → entry (one source per name; collision precedence file → external → db)
 ARTIFACT_REGISTRY: dict[str, ArtifactEntry] = {}
 
 
@@ -90,7 +91,7 @@ def register_artifact(
     """Register one artifact version, enforcing name-collision precedence.
 
     A name owned by a higher-precedence source shadows later sources entirely
-    (warned, never merged) — a checked-in file always beats a remote pack.
+    (warned, never merged): a checked-in file beats a remote pack, and both beat an upload.
     """
     entry = ARTIFACT_REGISTRY.get(name)
     if entry is not None and entry.source != source:

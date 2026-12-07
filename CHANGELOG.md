@@ -52,6 +52,9 @@ pip install "tuvl==2.2.0"                         # the production engine only
 - **Clients of the generated `/models` routes must send required `uuid`, `date` and `timestamp` fields.** They
   were filled when left out (see Fixed); such a request is now `422`. An optional field of those types that is
   left out is stored empty instead of today or a random id.
+- **Uploads through `/api/artifacts`:** a caller with `artifacts:write` and without `iam:admin` can no longer
+  upload a guardrail, a judge, rules, a hook or an MCP server (`403`). An uploaded artifact that has the name of
+  one from an `artifact_sources` pack no longer overrides it: the pack's version is used.
 - **A local store's `root` has to be under `./data/`, in a hidden directory or outside the project.** The default
   (`./data/storage`) is fine. A store with `root: ./blobs` or `root: ./uploads` stops the start with a message
   that says so: move the directory under `./data/` and change `root`. Documents (`*.yaml`) under `data/` are no
@@ -63,6 +66,13 @@ pip install "tuvl==2.2.0"                         # the production engine only
 
 ### Security
 
+- **An artifact upload can no longer change what the server runs.** `POST /api/artifacts` took every type with
+  `artifacts:write`, which the documentation calls prompt-level trust, and an upload outranked an artifact of the
+  same name from an integrity-pinned pack. An `mcp` artifact with `transport: stdio` names a command, so an
+  uploader could replace a pack's MCP server with one that runs a shell, or a guardrail with a weaker one.
+  `artifacts:write` now uploads prose only (a prompt, steering, a skill); a structured artifact takes `iam:admin`;
+  no upload replaces an artifact from the project's files or from a pack (`409`), and a pack outranks a stored
+  upload at start.
 - **A second document for the same model no longer replaces the first.** Two versions of a model that differ in
   shape already stopped the load; two documents with the same name and version did not: the last file read won,
   and with it its list of `secure` fields, so a stale copy that marks fewer fields returned the others to every

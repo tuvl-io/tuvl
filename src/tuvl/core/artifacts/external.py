@@ -13,8 +13,7 @@ Each source is a ``.tar.gz`` of prose ``.md`` (front-matter) and structured
 ``sha256`` before anything enters the registry, then unpacked into the
 hash-keyed disk cache ``.tuvl/artifacts/cache/<sha256>/`` — a warm cache means
 offline restarts, and a tampered re-fetch can never shadow a pinned artifact.
-External artifacts sit LAST in the name-collision precedence: a checked-in
-file always beats a remote pack.
+In the name-collision precedence a checked-in file beats a remote pack, and a pack beats an upload.
 """
 
 from __future__ import annotations

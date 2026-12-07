@@ -2,7 +2,7 @@
 
 Production uploads land here (one row per version, never mutated in place —
 hash-addressed history for free) and merge into the in-memory registry at
-boot, below file-source artifacts in the name-collision precedence. Rows are
+boot, below file and pack artifacts in the name-collision precedence. Rows are
 tenant-scoped in multi-tenant mode (``DynamicTenantModel``).
 """
 

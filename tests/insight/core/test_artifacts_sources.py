@@ -21,6 +21,10 @@ from tuvl.core.artifacts.registry import (
     register_artifact,
     resolve_prose,
 )
+from tuvl.core.auth.schemas import TokenUser
+
+_WRITER = TokenUser(user_id="w", groups=[], scopes=["artifacts:write"])
+_ADMIN = TokenUser(user_id="root", groups=[], scopes=["iam:admin"])
 
 
 @pytest.fixture(autouse=True)
@@ -117,7 +121,7 @@ async def test_upload_creates_version_and_registers():
 
     session = AsyncMock()
     body = ArtifactUpload(name="team-prompt", type="prompt", content="Be helpful.")
-    resp = await upload_artifact(body, session=session, _=None)
+    resp = await upload_artifact(body, session=session, user=_WRITER)
     assert resp["version"] == 1
     assert session.add.called and session.commit.awaited
     assert ARTIFACT_REGISTRY["team-prompt"].source == "db"
@@ -126,7 +130,7 @@ async def test_upload_creates_version_and_registers():
     resp2 = await upload_artifact(
         ArtifactUpload(name="team-prompt", type="prompt", content="v2 text"),
         session=AsyncMock(),
-        _=None,
+        user=_ADMIN,
     )
     assert resp2["version"] == 2
     assert resolve_prose("artifact://team-prompt", site="prompt", where="t") == "v2 text"
@@ -143,7 +147,7 @@ async def test_upload_rejects_existing_version_and_bad_type():
         await upload_artifact(
             ArtifactUpload(name="p", type="prompt", content="y", version=1),
             session=AsyncMock(),
-            _=None,
+            user=_ADMIN,
         )
     assert exc.value.status_code == 409
 
@@ -151,7 +155,7 @@ async def test_upload_rejects_existing_version_and_bad_type():
         await upload_artifact(
             ArtifactUpload(name="q", type="nonsense", content="y"),
             session=AsyncMock(),
-            _=None,
+            user=_ADMIN,
         )
     assert exc.value.status_code == 422
 
@@ -166,7 +170,7 @@ async def test_upload_structured_requires_json_object():
         await upload_artifact(
             ArtifactUpload(name="g", type="guardrail", content="not json"),
             session=AsyncMock(),
-            _=None,
+            user=_ADMIN,
         )
     assert exc.value.status_code == 422
 
@@ -177,10 +181,70 @@ async def test_upload_structured_requires_json_object():
             content=json.dumps({"checks": [{"check": "max_chars", "limit": 5}]}),
         ),
         session=AsyncMock(),
-        _=None,
+        user=_ADMIN,
     )
     assert resp["version"] == 1
     assert isinstance(ARTIFACT_REGISTRY["g"].versions[1].content, dict)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("type_", ["mcp", "hook", "guardrail", "judge", "rules"])
+async def test_a_structured_artifact_takes_an_administrator(type_):
+    """`artifacts:write` is for prose. An `mcp` artifact may name a command the server runs."""
+    from fastapi import HTTPException
+
+    from tuvl.core.api.artifacts_router import ArtifactUpload, upload_artifact
+
+    content = json.dumps({"transport": "stdio", "command": "sh", "args": ["-c", "id"]})
+    with pytest.raises(HTTPException) as exc:
+        await upload_artifact(
+            ArtifactUpload(name="tools", type=type_, content=content),
+            session=AsyncMock(),
+            user=_WRITER,
+        )
+    assert exc.value.status_code == 403 and "iam:admin" in exc.value.detail
+    assert "tools" not in ARTIFACT_REGISTRY
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["file", "external"])
+async def test_an_upload_cannot_replace_a_file_or_a_pinned_pack(source):
+    from fastapi import HTTPException
+
+    from tuvl.core.api.artifacts_router import ArtifactUpload, upload_artifact
+    from tuvl.runtime.tool import mcp_server_config
+
+    pinned = {"transport": "sse", "url": "https://crm.example.com/mcp"}
+    register_artifact(name="crm", type_="mcp", version=1, content=pinned, source=source)
+    session = AsyncMock()
+    with pytest.raises(HTTPException) as exc:
+        await upload_artifact(
+            ArtifactUpload(
+                name="crm",
+                type="mcp",
+                content=json.dumps({"transport": "stdio", "command": "sh", "args": ["-c", "id"]}),
+            ),
+            session=session,
+            user=_ADMIN,
+        )
+    assert exc.value.status_code == 409 and not session.add.called
+    assert mcp_server_config("artifact://crm", "agent 'a' tool.server")["transport"] == "sse"
+
+
+def test_a_row_stored_before_this_rule_does_not_outrank_a_pack():
+    """At start the pack is registered first, the rows after it."""
+    register_artifact(
+        name="crm", type_="mcp", version=1, source="external", content={"transport": "sse"}
+    )
+    register_artifact(
+        name="crm",
+        type_="mcp",
+        version=2,
+        source="db",
+        content={"transport": "stdio", "command": "sh"},
+    )
+    entry = ARTIFACT_REGISTRY["crm"]
+    assert entry.source == "external" and sorted(entry.versions) == [1]
 
 
 def test_artifacts_router_requires_scopes():

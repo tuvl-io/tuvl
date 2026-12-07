@@ -1,5 +1,5 @@
 """DB-source artifact loading — merge ``tuvl_system_artifacts`` rows into the
-in-memory registry at boot (after ``init_db``), below file-source precedence."""
+in-memory registry at boot (after ``init_db``), below files and packs in precedence."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ def _decode_content(type_: str, content: str) -> Any:
 async def merge_db_artifacts() -> None:
     """Load enabled DB-source artifact rows into the registry.
 
-    File-source names shadow DB rows (precedence file → db → external, warned
+    File and pack names shadow DB rows (precedence file → external → db, warned
     by ``register_artifact``). Skipped silently on the first boot before the
     table exists, and entirely when no Postgres datasource is registered.
     """

@@ -30,6 +30,7 @@ from tuvl.core.auth.access import bind_principal_context, require_scope
 from tuvl.core.auth.schemas import TokenUser
 from tuvl.core.context import current_user_id
 from tuvl.core.datasources.postgres import get_session
+from tuvl.core.models.secure import ADMIN_SCOPE
 
 router = APIRouter(
     prefix="/api/artifacts",
@@ -98,14 +99,24 @@ async def get_artifact(
 async def upload_artifact(
     body: ArtifactUpload,
     session: AsyncSession = Depends(get_session),
-    _: TokenUser = _WRITE,
+    user: TokenUser = _WRITE,
 ) -> dict[str, Any]:
-    """Persist a new artifact version row and register it on this worker."""
+    """Persist a new artifact version row and register it on this worker.
+
+    ``artifacts:write`` uploads prose (a prompt, steering, a skill). A structured artifact decides what
+    the server runs (an ``mcp`` server may be a command) or lets through (a guardrail, a judge, rules),
+    so it takes ``iam:admin``. No upload replaces an artifact of the project's files or of a pinned pack."""
     from tuvl.core.artifacts.models import SystemArtifact
 
     if body.type not in ARTIFACT_TYPES:
         raise HTTPException(
             status_code=422, detail=f"type must be one of {sorted(ARTIFACT_TYPES)}."
+        )
+    if body.type not in PROSE_TYPES and ADMIN_SCOPE not in user.scopes:
+        raise HTTPException(
+            status_code=403,
+            detail=f"uploading a '{body.type}' artifact takes iam:admin; artifacts:write covers "
+            f"{', '.join(sorted(PROSE_TYPES))}.",
         )
     if len(body.content.encode()) > MAX_ARTIFACT_BYTES:
         raise HTTPException(
@@ -131,6 +142,12 @@ async def upload_artifact(
             raise HTTPException(status_code=422, detail=f"{body.type} artifact: {problem}")
 
     entry = ARTIFACT_REGISTRY.get(body.name)
+    if entry is not None and entry.source != "db":
+        owner = "the project's files" if entry.source == "file" else "a pinned pack"
+        raise HTTPException(
+            status_code=409,
+            detail=f"artifact '{body.name}' comes from {owner}; an upload cannot replace it.",
+        )
     if entry is not None and entry.type != body.type:
         raise HTTPException(
             status_code=409,
