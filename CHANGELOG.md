@@ -60,6 +60,9 @@ pip install "tuvl==2.2.0"                         # the production engine only
 
 ### Security
 
+- **An agent input named like a `secure` field is masked in the prompt.** Masking looked inside each input's
+  value and never at the input's own name, so `ssn: str` passed to an `llm` or `loop` agent reached the model as
+  it was, where `customer.ssn` was masked. `policy.allow_secure_to_llm` still lets values through.
 - **Guardrails fail closed.** A check with a name the engine does not know (`regex-deny` for `regex_deny`) was a
   warning and the content passed; `max_chars` without `limit` checked nothing; `json_schema` ignored every keyword
   but `type`, `required`, `properties`, `items` and `enum`. `tuvl lint project` catches a wrong name in a project

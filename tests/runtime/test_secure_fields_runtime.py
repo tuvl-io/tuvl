@@ -113,6 +113,21 @@ async def test_a_value_that_is_not_a_secure_name_is_untouched(
     assert "kept" in prompt and "*****" not in prompt
 
 
+def test_an_input_named_like_a_secure_field_is_masked_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only keys inside a value were masked: an input of its own, `ssn: str`, reached the prompt."""
+    from tuvl.core.models import loader as model_loader
+    from tuvl.runtime.llm import _masked
+
+    monkeypatch.setattr(model_loader, "SECURE_FIELDS", {"ssn"})
+    view = {"ssn": SSN, "customer": {"ssn": SSN, "name": "Ann"}, "note": "kept", "count": 3}
+    assert _masked(view) == {
+        "ssn": "*****",
+        "customer": {"ssn": "*****", "name": "Ann"},
+        "note": "kept",
+        "count": 3,
+    }
+
+
 # ── loop ──────────────────────────────────────────────────────────────────────
 
 

@@ -96,10 +96,16 @@ def fence(value: str, **attrs: str) -> str:
 
 
 def _masked(view: dict[str, Any]) -> dict[str, Any]:
-    """*view* as a model may see it: every ``secure`` field's value replaced by ``*****``."""
+    """*view* as a model may see it: every ``secure`` field's value replaced by ``*****``, whether the
+    field is an input of its own or sits inside one."""
+    from tuvl.core.engine.masking import _REDACTED
+    from tuvl.core.models import loader
     from tuvl.core.models.secure import mask_for_model
 
-    return {key: mask_for_model(value) for key, value in view.items()}
+    names = loader.SECURE_FIELDS
+    return {
+        key: _REDACTED if key in names else mask_for_model(value) for key, value in view.items()
+    }
 
 
 def _input_block(agent: Any, view: dict[str, Any]) -> str:
