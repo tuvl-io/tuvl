@@ -530,10 +530,14 @@ export interface DevTelemetryState {
   configured: boolean
   enabled: boolean
   server: string
+  /** why the file's server is not used (not https, credentials in it) */
+  problem: string
   token_env: string
   token_set: boolean
-  /** env: the environment variable; registered: this developer's own token; none */
+  /** env: the environment's token, for the collector the environment names; registered: this developer's own token; none */
   token_source: 'env' | 'registered' | 'none'
+  /** the environment has a token and does not name this collector */
+  env_token_unused: boolean
   developer: { name?: string; email?: string; team?: string }
   /** who this machine says you are: initials from tuvl init, name and email from git config */
   local: { initials: string; name: string; email: string }
@@ -592,7 +596,7 @@ export const saveDevEnv = (b: { set?: Record<string, string>; unset?: string[] }
 export const declareDevEnv = (b: EnvDeclaration) => request<EnvState>('/dev/env/declare', { method: 'POST', ...body(b) })
 
 export const devTelemetry = () => request<DevTelemetryState>('/dev/dev-telemetry')
-export const saveDevTelemetry = (b: Pick<DevTelemetryState, 'enabled' | 'server' | 'identity' | 'commands' | 'token_env'>) =>
+export const saveDevTelemetry = (b: Pick<DevTelemetryState, 'enabled' | 'server' | 'identity' | 'commands'>) =>
   request<DevTelemetryState>('/dev/dev-telemetry', { method: 'PUT', ...body(b) })
 export const registerDeveloper = (b: { name: string; email: string; team_code: string }) =>
   request<DevTelemetryState>('/dev/dev-telemetry/register', { method: 'POST', ...body(b) })

@@ -576,11 +576,25 @@ async def _loop_engine(agent: Any, view: dict[str, Any], ctx: EngineContext) -> 
             if resumed.kind == "pause":  # a spurious resume
                 return AgentResult("default", suspend="paused")
             return AgentResult("default", suspend="waiting_approval")
+        if resumed is not None and resumed.status != "decided":
+            # An abort cancels the request, and a steer or pause can replace that abort before
+            # a worker reads it. A closed request nobody decided approves nothing.
+            return AgentResult(
+                "aborted",
+                tokens=LoopState(**resumed.payload["loop_state"]).tokens,
+                message=f"this step's {resumed.kind} request was {resumed.status}",
+            )
         if resumed is not None and resumed.kind == "pause":
             state = LoopState(**resumed.payload["loop_state"])
         elif resumed is not None:
             state = LoopState(**resumed.payload["loop_state"])
             decision = resumed.decision or {}
+            if decision.get("decision") not in ("approve", "edit", "reject"):
+                return AgentResult(
+                    "error",
+                    tokens=state.tokens,
+                    message=f"tool approval {resumed.id} was closed without a decision",
+                )
             call = state.queue.pop(0)
             tool = tools[call["function"]["name"]]
             if decision.get("decision") == "reject":

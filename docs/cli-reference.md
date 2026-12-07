@@ -181,7 +181,6 @@ Arguments: `[server]`
 |---|---|---|---|
 | `--off` |  |  | Stop sending (the settings stay) |
 | `--identity` | TEXT |  | What the events say about you: initials (default) or full (name and email) |
-| `--token-env` | TEXT |  | Environment variable that overrides your registered token (default TUVL_DEV_TELEMETRY_TOKEN) |
 | `--commands/--no-commands` |  |  | Also send one event per command run |
 | `--forget` |  |  | Delete your registered token for this collector from this machine |
 | `--rotate-token` |  |  | Get a new token from the collector; the old one stops working |

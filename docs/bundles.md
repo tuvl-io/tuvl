@@ -61,7 +61,7 @@ Only these, and only as regular files (a symlink anywhere stops the ship):
 - `agents/**/*.py` and the project modules agent code imports (followed transitively)
 
 Never: `.env*`, keys and certificates (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `*signing_key*`,
-`id_ed25519*` — one among the collected files stops the ship), `specs/`, `tests/`, `fixtures/`,
+`id_ed25519*` — one among the collected files stops the ship), `idea/`, `specs/`, `tests/`, `fixtures/`,
 `deploy/`, hidden directories (`.agents/`, `.claude/`, `.git/`, `.github/`, `.venv/`, …), caches,
 `dist/`, `build/`, `env/`, `venv/`, `node_modules/`, `AGENTS.md`, `CLAUDE.md`, `README.md`, `RUN.md`,
 `run.sh`, `Dockerfile`, and `Test` / `TaskPlan` documents. These directory names are skipped at any

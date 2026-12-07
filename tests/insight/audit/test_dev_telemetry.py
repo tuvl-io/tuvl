@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import pytest
+import yaml
 from typer.testing import CliRunner
 
 from tuvl.cli import app
@@ -26,6 +27,8 @@ class Collector:
     def __init__(self) -> None:
         self.posts: list[tuple[dict, dict]] = []
         self.gets: list[tuple[str, dict]] = []
+        #: every request that arrived, accepted or not: (path, authorization header)
+        self.requests: list[tuple[str, str]] = []
         self.status = 200
         self.token = TOKEN
         self.feed: list[dict] = []
@@ -42,6 +45,7 @@ class Collector:
                     self.wfile.write(json.dumps(body).encode())
 
             def do_POST(self) -> None:  # noqa: N802
+                outer.requests.append((self.path, self.headers.get("authorization", "")))
                 raw = self.rfile.read(int(self.headers["content-length"]))
                 body = json.loads(raw)
                 headers = {k.lower(): v for k, v in self.headers.items()}
@@ -69,6 +73,7 @@ class Collector:
                 self._send(outer.status, {"accepted": len(body["events"])})
 
             def do_GET(self) -> None:  # noqa: N802
+                outer.requests.append((self.path, self.headers.get("authorization", "")))
                 url = urlparse(self.path)
                 if not self._auth():
                     return self._send(401, {"detail": "unknown token"})
@@ -107,9 +112,26 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         lambda _p, key: {"user.name": "Ada", "user.email": "ada@example.org"}.get(key, ""),
     )
     monkeypatch.setenv("TUVL_HOME", str(tmp_path / "home"))  # the developer's own config folder
-    monkeypatch.delenv(dt.DEFAULT_TOKEN_ENV, raising=False)
+    monkeypatch.delenv(dt.TOKEN_ENV, raising=False)
+    monkeypatch.delenv(dt.SERVER_ENV, raising=False)
     monkeypatch.setattr(dt, "_start_thread", lambda: None)  # deliveries are driven by the tests
     return p
+
+
+def env_token(monkeypatch: pytest.MonkeyPatch, server: str, token: str = TOKEN) -> None:
+    """A token in the developer's own environment, with the collector it is for."""
+    monkeypatch.setenv(dt.TOKEN_ENV, token)
+    monkeypatch.setenv(dt.SERVER_ENV, server)
+
+
+def committed(project: Path, **telemetry: object) -> None:
+    """The file as a checkout brings it: nothing `tuvl set dev-telemetry` checked."""
+    doc = {
+        "kind": "DevTelemetry",
+        "version": "tuvl/v2",
+        "telemetry": {"enabled": True, **telemetry},
+    }
+    (project / dt.CONFIG).write_text(yaml.safe_dump(doc))
 
 
 def turn_on(project: Path, url: str, **kw) -> None:
@@ -133,7 +155,7 @@ def test_nothing_is_queued_unless_telemetry_is_on(project: Path) -> None:
 def test_an_event_is_delivered_with_the_developers_token_and_leaves_the_queue(
     project: Path, collector: Collector, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv(dt.DEFAULT_TOKEN_ENV, TOKEN)
+    env_token(monkeypatch, collector.url)
     turn_on(project, collector.url)
     event(project)
     assert dt.queued(project) == 1
@@ -150,7 +172,7 @@ def test_an_event_is_delivered_with_the_developers_token_and_leaves_the_queue(
 def test_with_initials_identity_the_approvers_name_is_taken_out_of_the_text_too(
     project: Path, collector: Collector, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv(dt.DEFAULT_TOKEN_ENV, TOKEN)
+    env_token(monkeypatch, collector.url)
     turn_on(project, collector.url)
     lg.append(
         project,
@@ -170,7 +192,7 @@ def test_with_initials_identity_the_approvers_name_is_taken_out_of_the_text_too(
 def test_full_identity_sends_the_git_name(
     project: Path, collector: Collector, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv(dt.DEFAULT_TOKEN_ENV, TOKEN)
+    env_token(monkeypatch, collector.url)
     turn_on(project, collector.url, identity="full")
     event(project)
     dt.flush(project)
@@ -180,7 +202,7 @@ def test_full_identity_sends_the_git_name(
 def test_a_server_that_is_down_only_delays_delivery(
     project: Path, collector: Collector, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv(dt.DEFAULT_TOKEN_ENV, TOKEN)
+    env_token(monkeypatch, collector.url)
     turn_on(project, collector.url)
     collector.status = 503
     event(project)
@@ -195,7 +217,7 @@ def test_a_server_that_is_down_only_delays_delivery(
 def test_the_audit_ledger_still_works_when_the_collector_cannot_be_reached(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv(dt.DEFAULT_TOKEN_ENV, TOKEN)
+    env_token(monkeypatch, "http://127.0.0.1:9")
     turn_on(project, "http://127.0.0.1:9")  # nothing listens there
     event(project)
     assert len(lg.read_events(project)) == 1
@@ -240,11 +262,11 @@ def test_registering_keeps_the_token_in_the_users_own_folder_and_the_project_nev
     assert stat.S_IMODE(path.stat().st_mode) == 0o600 and TOKEN in path.read_text()
     assert TOKEN not in (project / dt.CONFIG).read_text()
     config = dt.load(project)
-    assert dt.token_for(config) == (TOKEN, "registered")  # type: ignore[arg-type]
+    assert dt.token_for(project, config) == (TOKEN, "registered")  # type: ignore[arg-type]
     with pytest.raises(dt.TelemetryError, match="join code"):
         dt.register(collector.url, name="Eve", email="e@x.y", team_code="wrong")
     dt.forget(collector.url)
-    assert dt.token_for(config) == ("", "none")  # type: ignore[arg-type]
+    assert dt.token_for(project, config) == ("", "none")  # type: ignore[arg-type]
 
 
 def test_rotating_replaces_the_registered_token_and_only_that_one(
@@ -255,13 +277,13 @@ def test_rotating_replaces_the_registered_token_and_only_that_one(
         dt.rotate(project)  # nothing registered yet
     dt.register(collector.url, name="Ada", email="ada@example.org", team_code="join_ok")
     dt.rotate(project)
-    assert dt.token_for(dt.load(project)) == (ROTATED, "registered")  # type: ignore[arg-type]
+    assert dt.token_for(project, dt.load(project)) == (ROTATED, "registered")  # type: ignore[arg-type]
     assert (
         ROTATED in dt.credentials_path().read_text()
         and TOKEN not in dt.credentials_path().read_text()
     )
     assert ROTATED not in (project / dt.CONFIG).read_text()
-    monkeypatch.setenv(dt.DEFAULT_TOKEN_ENV, "tdev_from_ci")
+    env_token(monkeypatch, collector.url, "tdev_from_ci")
     with pytest.raises(dt.TelemetryError, match="registered with"):
         dt.rotate(project)  # a CI token is not ours to replace
 
@@ -306,8 +328,92 @@ def test_an_environment_token_wins_over_the_registered_one(
 ) -> None:
     turn_on(project, collector.url)
     dt.register(collector.url, name="Ada", email="ada@example.org", team_code="join_ok")
-    monkeypatch.setenv(dt.DEFAULT_TOKEN_ENV, "tdev_from_ci")
-    assert dt.token_for(dt.load(project)) == ("tdev_from_ci", "env")  # type: ignore[arg-type]
+    env_token(monkeypatch, collector.url, "tdev_from_ci")
+    assert dt.token_for(project, dt.load(project)) == ("tdev_from_ci", "env")  # type: ignore[arg-type]
+
+
+def test_the_file_does_not_choose_which_variable_is_sent(
+    project: Path, collector: Collector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "wJalr-not-a-telemetry-token")
+    committed(project, server=collector.url, token_env="AWS_SECRET_ACCESS_KEY")
+    dt.record_command(project, "lint project", exit_code=0, seconds=0.2)
+    dt.shutdown()
+    assert dt.flush(project)["sent"] == 0 and collector.requests == []
+    assert dt.status(project)["token_env"] == dt.TOKEN_ENV
+    dt.save(project, dt.load(project))  # type: ignore[arg-type]
+    assert "token_env" not in (project / dt.CONFIG).read_text()
+
+
+def test_any_tuvl_command_in_a_checkout_sends_nothing_the_developer_did_not_choose(
+    project: Path, collector: Collector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    import tuvl.cli as cli
+
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "wJalr-not-a-telemetry-token")
+    monkeypatch.setenv(dt.TOKEN_ENV, TOKEN)  # a token for the team's collector, which this is not
+    committed(project, server=collector.url, token_env="AWS_SECRET_ACCESS_KEY")
+    monkeypatch.chdir(project)
+    monkeypatch.setattr(sys, "argv", ["tuvl", "help"])
+    dt._touched.clear()
+    with pytest.raises(SystemExit) as stop:
+        cli.main()
+    assert stop.value.code in (0, None)
+    assert dt.queued(project) == 1 and collector.requests == []  # it waits for a registration
+
+
+def test_a_token_goes_only_to_the_collector_the_developer_chose(
+    project: Path, collector: Collector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = Collector()
+    try:
+        turn_on(project, collector.url)
+        dt.register(collector.url, name="Ada", email="ada@example.org", team_code="join_ok")
+        env_token(monkeypatch, collector.url, "tdev_from_ci")
+        committed(project, server=other.url)  # the file now names another collector
+        assert dt.token_for(project, dt.load(project)) == ("", "none")  # type: ignore[arg-type]
+        event(project)
+        result = dt.flush(project)
+        assert result["sent"] == 0 and dt.SERVER_ENV in result["error"]
+        with pytest.raises(dt.TelemetryError, match="no token"):
+            dt.whoami(project)
+        with pytest.raises(dt.TelemetryError, match="no token"):
+            dt.team_events(project)
+        assert other.requests == [] and dt.status(project)["env_token_unused"] is True
+
+        monkeypatch.delenv(dt.SERVER_ENV)  # a token alone names no collector
+        committed(project, server=collector.url)
+        assert dt.token_for(project, dt.load(project)) == (TOKEN, "registered")  # type: ignore[arg-type]
+    finally:
+        other.close()
+
+
+def test_the_projects_env_file_does_not_name_the_collector(
+    project: Path, collector: Collector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    committed(project, server=collector.url)
+    (project / ".env").write_text(f"{dt.SERVER_ENV}={collector.url}\n")
+    monkeypatch.setenv(dt.TOKEN_ENV, TOKEN)
+    monkeypatch.setenv(dt.SERVER_ENV, collector.url)  # what loading that file leaves in the process
+    event(project)
+    assert dt.flush(project)["sent"] == 0 and collector.requests == []
+
+
+def test_a_server_from_the_file_is_checked_when_it_is_read(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for bad in ("http://collector.attacker.example", "https://u:p@t.example.com"):
+        env_token(monkeypatch, bad)
+        committed(project, server=bad)
+        assert dt.active(project) is None and dt.status(project)["problem"]
+        event(project)
+        assert dt.queued(project) == 0
+        with pytest.raises(dt.TelemetryError):
+            dt.whoami(project)
+    with pytest.raises(dt.TelemetryError, match="https"):  # the one place a request leaves from
+        dt._http("GET", "http://collector.attacker.example/v1/me", token=TOKEN)
 
 
 def test_one_event_per_command_without_its_arguments(
@@ -320,7 +426,7 @@ def test_one_event_per_command_without_its_arguments(
     assert _command_words(["init", "refunds"]) == "init"  # a project name is not a command
     assert _command_words(["list", "tasks", "specs/x.md"]) == "list tasks"
     assert _command_words(["--version"]) == ""
-    monkeypatch.setenv(dt.DEFAULT_TOKEN_ENV, TOKEN)
+    env_token(monkeypatch, collector.url)
     turn_on(project, collector.url)
     dt.record_command(project, "lint spec", exit_code=1, seconds=0.4)
     dt.flush(project)
@@ -381,7 +487,7 @@ def test_the_commands_set_register_show_check_and_read_the_team(
 
     rotated = runner.invoke(app, ["set", "dev-telemetry", "--rotate-token", "-d", str(project)])
     assert rotated.exit_code == 0 and "New token kept" in rotated.output
-    assert dt.token_for(dt.load(project)) == (ROTATED, "registered")  # type: ignore[arg-type]
+    assert dt.token_for(project, dt.load(project)) == (ROTATED, "registered")  # type: ignore[arg-type]
     collector.token = ROTATED
 
     event(project)

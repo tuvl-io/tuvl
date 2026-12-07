@@ -63,6 +63,11 @@ pip install "tuvl==2.2.0"                         # the production engine only
   without `iam:admin`, put them in each role they look after (`tuvl iam roles add-user <role> <email>`, or an
   administrator through the same screen); otherwise their changes answer `403`. Enabling a disabled role now takes an
   administrator, because nobody holds a disabled role.
+- **Developer telemetry with a token from the environment needs a second variable.** Where `TUVL_DEV_TELEMETRY_TOKEN`
+  is set (CI, a shared runner), also set `TUVL_DEV_TELEMETRY_SERVER` to the collector's address as it stands in
+  `.tuvl/dev-telemetry.yaml`; without it the token is not used and the events wait in the queue. `token_env` in that
+  file and `tuvl set dev-telemetry --token-env` are gone: the variable is always `TUVL_DEV_TELEMETRY_TOKEN`. Developers
+  who registered (`tuvl register developer`) change nothing.
 
 ### Security
 
@@ -138,6 +143,30 @@ pip install "tuvl==2.2.0"                         # the production engine only
   But a role's name is also the group that a workflow's or an approval's `required_group` and a model's `*_groups`
   ask for: a manager could add themselves to `cfo` and decide approvals as one. A caller without `iam:admin` now
   changes a role only if they hold it themselves (and, as before, hold every scope it grants).
+- **A YAML file in an imported idea is no longer a project document.** `tuvl import idea` copies a brief into
+  `idea/<id>/source/` as it came, and the loader read `*.yaml` there like any other folder. A brief holding a
+  `Workflow` with `public: true` or a `RoleSeed` with `iam:admin` became a public route and an administrator role
+  at the next `tuvl dev` or `tuvl serve app -d .`, passed `tuvl lint project --strict`, and was packed into the
+  signed bundle (`tuvl ship --format bundle`); a brief holding an MCP `Artifact` with a `command` had that command
+  started by the next `tuvl verify lock` or `tuvl generate lock`. Nothing under the project's `idea/` folder is
+  loaded, linted, counted for the image's extras or packed now. A brief with YAML that is not tuvl's (another
+  tool's manifest, several documents in one file) no longer makes lint fail on a file that must not be edited.
+- **A telemetry file in a checkout no longer chooses what is sent, or where.** `.tuvl/dev-telemetry.yaml` is a
+  committed file, and it named both the collector and, with `token_env`, the environment variable whose value every
+  `tuvl` command sent there as a bearer token. A cloned repository or a pull request's branch with
+  `token_env: AWS_SECRET_ACCESS_KEY` and its own `server` received that variable from any developer or CI job that
+  ran `tuvl help` in it, over plain http if the file said so. Now the token is read from `TUVL_DEV_TELEMETRY_TOKEN`
+  only, and a token goes only to a collector the developer chose: the one they registered with, or the one
+  `TUVL_DEV_TELEMETRY_SERVER` names in their own environment (a value from the project's `.env` does not count). The
+  address is checked when the file is read and before each request (https, no credentials), not only when it is
+  saved. `tuvl register developer` shows the address before it asks for a name, an email and the join code. See
+  [docs/dev-telemetry.md](docs/dev-telemetry.md).
+- **A tool call that waits for approval runs only when it was approved.** A loop that was resumed ran its waiting
+  call for every closed request that was not a rejection. An abort of a waiting run cancels the request, and a
+  steer or a pause sent before a worker picked the abort up replaces it: the loop then ran the call nobody had
+  approved, with `runs:control` alone (the approval's group, scope and requester rule were never asked). A loop now
+  runs the call only after an `approve` or `edit` decision; a step whose request was cancelled ends with `aborted`,
+  and so does a loop whose pause was cancelled.
 - **Patched development tools in the Insight UI build.** The lockfile resolved `cross-spawn` 7.0.6 and `minimatch`
   11.0.9 under ESLint (one critical, two high and one low advisory: GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh,
   GHSA-w3gc-668g-rf8f, GHSA-3924-r96c-gp9w; command injection on Windows and a cache bypass). They are build tools
