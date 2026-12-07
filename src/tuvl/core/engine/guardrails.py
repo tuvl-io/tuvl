@@ -59,39 +59,160 @@ def _try_parse_json(content: str) -> Any | None:
         return None
 
 
+#: The JSON-Schema keywords ``json_schema`` enforces. Any other validation keyword is refused when the
+#: artifact is registered: a check that is written and not applied is worse than none.
+SCHEMA_KEYWORDS: frozenset[str] = frozenset(
+    {
+        "type",
+        "enum",
+        "const",
+        "required",
+        "properties",
+        "additionalProperties",
+        "items",
+        "minLength",
+        "maxLength",
+        "pattern",
+        "minimum",
+        "maximum",
+        "minItems",
+        "maxItems",
+    }
+)
+#: Keywords that describe and do not constrain.
+SCHEMA_ANNOTATIONS: frozenset[str] = frozenset(
+    {"title", "description", "default", "examples", "$schema", "$id", "$comment"}
+)
+_SCHEMA_TYPES: dict[str, Any] = {
+    "object": lambda v: isinstance(v, dict),
+    "array": lambda v: isinstance(v, list),
+    "string": lambda v: isinstance(v, str),
+    "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
+    "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
+    "boolean": lambda v: isinstance(v, bool),
+    "null": lambda v: v is None,
+}
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def schema_problems(schema: Any, path: str = "$") -> list[str]:
+    """What in *schema* this check cannot apply: a keyword outside :data:`SCHEMA_KEYWORDS`, or a
+    malformed one."""
+    if not isinstance(schema, dict):
+        return [f"{path}: a schema is a mapping"]
+    problems = [
+        f"{path}: keyword '{key}' is not supported (supported: {', '.join(sorted(SCHEMA_KEYWORDS))})"
+        for key in schema
+        if key not in SCHEMA_KEYWORDS and key not in SCHEMA_ANNOTATIONS
+    ]
+    if "type" in schema and schema["type"] not in _SCHEMA_TYPES:
+        problems.append(f"{path}: type must be one of {', '.join(_SCHEMA_TYPES)}")
+    for key in ("minLength", "maxLength", "minItems", "maxItems"):
+        if key in schema and (not isinstance(schema[key], int) or isinstance(schema[key], bool)):
+            problems.append(f"{path}: {key} must be an integer")
+    for key in ("minimum", "maximum"):
+        if key in schema and not _is_number(schema[key]):
+            problems.append(f"{path}: {key} must be a number")
+    if "pattern" in schema:
+        try:
+            re.compile(str(schema["pattern"]))
+        except re.error as exc:
+            problems.append(f"{path}: pattern does not compile ({exc})")
+    for key, sub in (schema.get("properties") or {}).items():
+        problems += schema_problems(sub, f"{path}.{key}")
+    if "items" in schema:
+        problems += schema_problems(schema["items"], f"{path}[]")
+    extra = schema.get("additionalProperties")
+    if extra is not None and not isinstance(extra, bool):
+        problems += schema_problems(extra, f"{path}.*")
+    return problems
+
+
+def spec_problems(spec: Any) -> list[str]:
+    """Why a guardrail's spec cannot be applied as written, or ``[]``. Checked when the artifact is
+    registered, whatever its source, and again before it runs: a guardrail fails closed."""
+    checks = spec.get("checks") if isinstance(spec, dict) else None
+    if not isinstance(checks, list) or not checks:
+        return ["`checks` must be a non-empty list"]
+    problems: list[str] = []
+    for index, check in enumerate(checks):
+        where = f"checks[{index}]"
+        kind = check.get("check") if isinstance(check, dict) else None
+        if kind not in GUARDRAIL_CHECKS:
+            problems.append(
+                f"{where}: unknown check {kind!r} (one of {', '.join(sorted(GUARDRAIL_CHECKS))})"
+            )
+        elif kind == "max_chars":
+            limit = check.get("limit")
+            if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+                problems.append(f"{where}: max_chars needs a positive `limit`")
+        elif kind == "regex_deny":
+            patterns = check.get("patterns")
+            if not isinstance(patterns, list) or not patterns:
+                problems.append(f"{where}: regex_deny needs a non-empty `patterns` list")
+                continue
+            for pattern in patterns:
+                try:
+                    re.compile(str(pattern))
+                except re.error as exc:
+                    problems.append(f"{where}: pattern {pattern!r} does not compile ({exc})")
+        elif kind == "json_schema":
+            problems += [f"{where}: {p}" for p in schema_problems(check.get("schema"))]
+    return problems
+
+
 def _check_json_schema(schema: dict[str, Any], value: Any, path: str = "$") -> str | None:
-    """Minimal closed-subset JSON-Schema check (type / required / properties /
-    items / enum) — deterministic and dependency-free. Returns the first
-    problem, or None."""
+    """The first way *value* breaks *schema* (the keywords of :data:`SCHEMA_KEYWORDS`), or None."""
     expected = schema.get("type")
-    if expected:
-        py_ok = {
-            "object": lambda v: isinstance(v, dict),
-            "array": lambda v: isinstance(v, list),
-            "string": lambda v: isinstance(v, str),
-            "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
-            "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
-            "boolean": lambda v: isinstance(v, bool),
-            "null": lambda v: v is None,
-        }.get(expected)
-        if py_ok is not None and not py_ok(value):
-            return f"{path}: expected {expected}, got {type(value).__name__}"
+    if expected and not _SCHEMA_TYPES[expected](value):
+        return f"{path}: expected {expected}, got {type(value).__name__}"
     if "enum" in schema and value not in schema["enum"]:
         return f"{path}: value {value!r} not in enum {schema['enum']}"
+    if "const" in schema and value != schema["const"]:
+        return f"{path}: value {value!r} is not {schema['const']!r}"
+    if isinstance(value, str):
+        if "minLength" in schema and len(value) < schema["minLength"]:
+            return f"{path}: shorter than {schema['minLength']} characters"
+        if "maxLength" in schema and len(value) > schema["maxLength"]:
+            return f"{path}: longer than {schema['maxLength']} characters"
+        if "pattern" in schema and not re.search(str(schema["pattern"]), value):
+            return f"{path}: does not match {schema['pattern']!r}"
+    if _is_number(value):
+        if "minimum" in schema and value < schema["minimum"]:
+            return f"{path}: less than {schema['minimum']}"
+        if "maximum" in schema and value > schema["maximum"]:
+            return f"{path}: more than {schema['maximum']}"
     if isinstance(value, dict):
         for req in schema.get("required") or []:
             if req not in value:
                 return f"{path}: missing required key '{req}'"
-        for key, sub in (schema.get("properties") or {}).items():
+        properties = schema.get("properties") or {}
+        for key, sub in properties.items():
             if key in value:
                 problem = _check_json_schema(sub, value[key], f"{path}.{key}")
                 if problem:
                     return problem
-    if isinstance(value, list) and isinstance(schema.get("items"), dict):
-        for i, item in enumerate(value):
-            problem = _check_json_schema(schema["items"], item, f"{path}[{i}]")
-            if problem:
-                return problem
+        extra = schema.get("additionalProperties")
+        for key in value.keys() - properties.keys() if extra is not None else ():
+            if extra is False:
+                return f"{path}: unexpected key '{key}'"
+            if isinstance(extra, dict):
+                problem = _check_json_schema(extra, value[key], f"{path}.{key}")
+                if problem:
+                    return problem
+    if isinstance(value, list):
+        if "minItems" in schema and len(value) < schema["minItems"]:
+            return f"{path}: fewer than {schema['minItems']} items"
+        if "maxItems" in schema and len(value) > schema["maxItems"]:
+            return f"{path}: more than {schema['maxItems']} items"
+        if isinstance(schema.get("items"), dict):
+            for i, item in enumerate(value):
+                problem = _check_json_schema(schema["items"], item, f"{path}[{i}]")
+                if problem:
+                    return problem
     return None
 
 
@@ -111,16 +232,20 @@ async def run_guardrails(
         where = f"agent:{step_id} guardrails.{gate}"
         spec = resolve_structured(ref, site="guardrails", where=where)
         name = ref.removeprefix("artifact://").split("@")[0]
-        for check in spec.get("checks") or []:
-            kind = str(check.get("check") or "")
+        invalid = spec_problems(spec)
+        if invalid:
+            # a check this engine cannot apply must not read as a check that passed
+            raise GuardrailViolationError(name, "invalid", invalid[0])
+        for check in spec["checks"]:
+            kind = str(check["check"])
             if kind == "max_chars":
-                limit = int(check.get("limit") or 0)
-                if limit and len(content) > limit:
+                limit = int(check["limit"])
+                if len(content) > limit:
                     raise GuardrailViolationError(
                         name, "max_chars", f"content is {len(content)} chars (limit {limit})"
                     )
             elif kind == "regex_deny":
-                for pattern in check.get("patterns") or []:
+                for pattern in check["patterns"]:
                     if re.search(str(pattern), content):
                         raise GuardrailViolationError(
                             name, "regex_deny", f"content matches denied pattern {pattern!r}"
@@ -141,7 +266,5 @@ async def run_guardrails(
                     from tuvl.core.models.loader import SECURE_FIELDS
 
                     content = json.dumps(mask_secure_json(parsed, SECURE_FIELDS), default=str)
-            else:
-                logger.warning("guardrail.unknown_check", artifact=name, check=kind, gate=gate)
         logger.debug("guardrail.passed", artifact=name, gate=gate, step_id=step_id)
     return content

@@ -203,9 +203,10 @@ def test_tenant_table_names_includes_system_tables() -> None:
 def test_generate_rls_sql_is_idempotent_and_targets_every_table() -> None:
     sql = generate_rls_sql()
     for table in tenant_table_names():
-        assert f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY" in sql
-        assert f"DROP POLICY IF EXISTS {TUVL_POLICY_NAME} ON {table}" in sql
-        assert f"CREATE POLICY {TUVL_POLICY_NAME} ON {table}" in sql
+        assert f'ALTER TABLE "{table}" ENABLE ROW LEVEL SECURITY' in sql
+        assert f'ALTER TABLE "{table}" FORCE ROW LEVEL SECURITY' in sql
+        assert f'DROP POLICY IF EXISTS {TUVL_POLICY_NAME} ON "{table}"' in sql
+        assert f'CREATE POLICY {TUVL_POLICY_NAME} ON "{table}"' in sql
     assert "current_setting('app.current_tenant_id', true)" in sql
 
 

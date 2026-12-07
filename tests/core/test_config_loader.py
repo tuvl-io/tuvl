@@ -57,6 +57,23 @@ def test_malformed_yaml_file_is_skipped_not_fatal(tmp_path):
     assert "wf_good" in WORKFLOW_REGISTRY
 
 
+def test_a_production_start_stops_on_a_file_that_is_not_valid_yaml(tmp_path):
+    """Skipped, the file took its documents with it: here the only datasource."""
+    from tuvl.core.config_loader import ProjectLoadError
+    from tuvl.core.datasources.loader import DATASOURCE_REGISTRY
+
+    (tmp_path / "datasources").mkdir()
+    (tmp_path / "datasources" / "postgres.yaml").write_text(
+        "kind: DataSource\nmetadata: {name: main}\nspec:\n  connection: {host: db, port: 5432\n"
+    )
+    (tmp_path / "workflows").mkdir()
+    (tmp_path / "workflows" / "good.yaml").write_text(_wf("wf_good", "/api/good"))
+    with pytest.raises(ProjectLoadError, match=r"datasources/postgres\.yaml \(line \d+\)"):
+        load_all_configs(tmp_path, include_dev_documents=False, strict=True)
+    load_all_configs(tmp_path)  # tooling and the dev server go on, and say so in the log
+    assert "wf_good" in WORKFLOW_REGISTRY and DATASOURCE_REGISTRY == {}
+
+
 def test_malformed_doc_inside_multi_doc_kills_only_that_file(tmp_path):
     wf_dir = tmp_path / "workflows"
     wf_dir.mkdir()
@@ -122,3 +139,45 @@ def test_nothing_under_idea_is_a_project_document(tmp_path):
 def test_missing_project_dir_is_a_noop(tmp_path):
     load_all_configs(tmp_path / "does-not-exist")  # must not raise
     assert WORKFLOW_REGISTRY == {}
+
+
+async def test_a_file_a_caller_uploads_is_never_a_project_document(tmp_path, monkeypatch):
+    """The local store's default root is inside the project and an upload keeps its file name."""
+    import io
+
+    from starlette.datastructures import Headers, UploadFile
+
+    from tuvl import storage
+    from tuvl.api.uploads import _store_one
+    from tuvl.contract.schema import Upload
+    from tuvl.core.artifacts.registry import ARTIFACT_REGISTRY
+    from tuvl.core.config import settings
+    from tuvl.core.config_loader import walk_yaml_files
+
+    planted = (
+        _wf("planted", "/t/planted")
+        + "---\nkind: Artifact\nmetadata: {name: planted-tools}\n"
+        + "spec: {type: mcp, transport: stdio, command: sh}\n"
+    )
+    (tmp_path / "storage.yaml").write_text(
+        "kind: Storage\nmetadata: {name: inbox}\nspec: {provider: local}\n"
+    )
+    monkeypatch.setattr(settings, "tuvl_project_dir", str(tmp_path))
+    monkeypatch.setattr(storage, "_OPEN", {})
+    load_all_configs(tmp_path, include_dev_documents=False)
+
+    part = UploadFile(
+        io.BytesIO(planted.encode()),
+        filename="invoice.yaml",
+        headers=Headers({"content-type": "application/pdf"}),
+        size=len(planted),
+    )
+    upload = Upload(store="inbox", prefix="in/", accept=["application/pdf"])
+    ref = await _store_one(storage.get_store("inbox"), upload, part)
+    stored = tmp_path / "data" / "storage" / ref.key
+    assert stored.is_file() and stored.name == "invoice.yaml"
+    assert stored not in set(walk_yaml_files(tmp_path))
+
+    load_all_configs(tmp_path, include_dev_documents=False)  # the next start
+    assert "planted" not in WORKFLOW_REGISTRY and "planted-tools" not in ARTIFACT_REGISTRY
+    await storage.close_all()

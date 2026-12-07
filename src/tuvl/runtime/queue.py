@@ -437,9 +437,11 @@ class Worker:
         if tenant is None:
             await self.executor(run_id, lease)
             return
+        from tuvl.core.artifacts.db import ensure_tenant_artifacts
         from tuvl.tenancy import tenant_scope
 
         with tenant_scope(tenant):
+            await ensure_tenant_artifacts()  # its uploads, which the run's agents may refer to
             await self.executor(run_id, lease)
 
     async def keep_alive(self, lease: Lease) -> None:

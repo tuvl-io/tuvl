@@ -146,3 +146,67 @@ def test_redefining_a_model_replaces_its_stale_table() -> None:
         and first.__table__ is not second.__table__
     )
     assert "x" in SQLModel.metadata.tables["reload_me_t"].columns
+
+
+# ── The CRUD Create schema follows the same rule as the model class ──────────
+
+
+def _create_schema(name: str, fields: list[dict]):  # noqa: ANN202
+    from tuvl.core.models.schemas import generate_schemas
+
+    return generate_schemas(name, fields)["create"]
+
+
+def test_the_create_schema_does_not_invent_required_values() -> None:
+    """A required uuid, date or timestamp without a default used to be filled: a random foreign key,
+    today, a naive local time."""
+    import pytest
+    from pydantic import ValidationError
+
+    create = _create_schema(
+        "Application",
+        [
+            {"name": "id", "type": "uuid", "primary_key": True, "default": "uuid4"},
+            {"name": "candidate_id", "type": "uuid", "required": True},
+            {"name": "due_date", "type": "date", "required": True},
+            {"name": "submitted_at", "type": "timestamptz", "required": True},
+            {"name": "dob", "type": "date"},
+            {"name": "reviewer_id", "type": "uuid"},
+        ],
+    )
+    with pytest.raises(ValidationError) as refused:
+        create()
+    assert sorted(e["loc"][0] for e in refused.value.errors()) == [
+        "candidate_id",
+        "due_date",
+        "submitted_at",
+    ]
+    made = create(
+        candidate_id=_uuid.uuid4(), due_date="2026-12-31", submitted_at="2026-12-07T10:00:00Z"
+    )
+    assert made.dob is None and made.reviewer_id is None  # optional and left out: empty, not today
+
+
+def test_the_create_schema_fills_what_the_model_class_fills() -> None:
+    fields = [
+        {"name": "id", "type": "uuid", "primary_key": True, "input": True},
+        {"name": "ref", "type": "uuid", "default": "uuid4"},
+        {"name": "created_at", "type": "timestamptz"},
+        {"name": "updated_at", "type": "timestamp"},
+        {"name": "seen", "type": "timestamptz", "default": "now"},
+        {"name": "logged", "type": "timestamp", "default": "utcnow"},
+        {"name": "day", "type": "date", "default": "today"},
+        {"name": "status", "type": "string", "default": "now"},
+    ]
+    made = _create_schema("Filled", fields)()
+    row = _model("Filled", fields)()
+    for both in (made, row):
+        assert isinstance(both.id, _uuid.UUID) and isinstance(both.ref, _uuid.UUID)
+        assert both.created_at.tzinfo is not None and both.seen.tzinfo is not None
+        assert both.updated_at.tzinfo is None and both.logged.tzinfo is None
+        assert both.day == _dt.date.today()
+        assert both.status == "now"  # a text default is a value, whatever it says
+    # ``utcnow`` is UTC, also where the column carries no zone
+    now_utc = _dt.datetime.now(_dt.UTC).replace(tzinfo=None)
+    assert abs((row.logged - now_utc).total_seconds()) < 5
+    assert abs((made.logged - now_utc).total_seconds()) < 5

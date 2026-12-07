@@ -38,6 +38,27 @@ pip install "tuvl==2.2.0"                         # the production engine only
 - Users gain an `email_verified` column, added at startup: `true` for accounts without a federated identity or
   with a password, `false` for accounts a federated sign-in created (set at their next sign-in when the provider
   verifies addresses). Nothing in an application that is not a central IAM reads it.
+- **Multi-tenant deployments: apply `tuvl generate rls` before the upgrade, and run as a role that is neither a
+  superuser nor `BYPASSRLS`.** A production server now refuses to start when a tenant table has no policy or its
+  role bypasses them. After a release that adds a model, the first start creates the table and stops: apply the
+  generated SQL again and start again.
+- **Run `tuvl generate lock` once if your project has structured artifacts.** Their content hash is computed
+  differently (see Fixed), so the hashes `tuvl.lock` holds for guardrails, judges, rules, hooks and MCP servers
+  change; prose artifacts keep theirs.
+- **A guardrail that used a JSON-Schema keyword the engine does not apply now stops the load.** Until now such a
+  keyword was ignored. `additionalProperties`, the length, range and item limits, `pattern` and `const` are now
+  applied, so a guardrail that had them becomes stricter; `oneOf`, `anyOf`, `format`, `$ref` and the rest are
+  refused with a message that names the keyword. `tuvl lint project` reports it before you deploy.
+- **Clients of the generated `/models` routes must send required `uuid`, `date` and `timestamp` fields.** They
+  were filled when left out (see Fixed); such a request is now `422`. An optional field of those types that is
+  left out is stored empty instead of today or a random id.
+- **Uploads through `/api/artifacts`:** a caller with `artifacts:write` and without `iam:admin` can no longer
+  upload a guardrail, a judge, rules, a hook or an MCP server (`403`). An uploaded artifact that has the name of
+  one from an `artifact_sources` pack no longer overrides it: the pack's version is used.
+- **A local store's `root` has to be under `./data/`, in a hidden directory or outside the project.** The default
+  (`./data/storage`) is fine. A store with `root: ./blobs` or `root: ./uploads` stops the start with a message
+  that says so: move the directory under `./data/` and change `root`. Documents (`*.yaml`) under `data/` are no
+  longer loaded; keep them in the project's own directories.
 - **A `roles:manage` holder manages only the roles they hold themselves.** If your role screen is used by people
   without `iam:admin`, put them in each role they look after (`tuvl iam roles add-user <role> <email>`, or an
   administrator through the same screen); otherwise their changes answer `403`. Enabling a disabled role now takes an
@@ -50,6 +71,59 @@ pip install "tuvl==2.2.0"                         # the production engine only
 
 ### Security
 
+- **Multi-tenant mode: an uploaded artifact belongs to its tenant.** The artifact registry was one per process
+  with no tenant: a prompt, a guardrail or an MCP server uploaded by one tenant became the latest version of that
+  name for every tenant's workflows on that worker, and `GET /api/artifacts` listed it to everyone. With the
+  row-level-security policies applied, the rows were read at start with no tenant bound, which is no row at all:
+  every upload was gone after a restart. An upload is now kept, listed and resolved for its own tenant only, read
+  by tenant when a process first serves that tenant, and unique per `(tenant, name, version)`; what the project
+  ships stays shared.
+- **An artifact upload can no longer change what the server runs.** `POST /api/artifacts` took every type with
+  `artifacts:write`, which the documentation calls prompt-level trust, and an upload outranked an artifact of the
+  same name from an integrity-pinned pack. An `mcp` artifact with `transport: stdio` names a command, so an
+  uploader could replace a pack's MCP server with one that runs a shell, or a guardrail with a weaker one.
+  `artifacts:write` now uploads prose only (a prompt, steering, a skill); a structured artifact takes `iam:admin`;
+  no upload replaces an artifact from the project's files or from a pack (`409`), and a pack outranks a stored
+  upload at start.
+- **A second document for the same model no longer replaces the first.** Two versions of a model that differ in
+  shape already stopped the load; two documents with the same name and version did not: the last file read won,
+  and with it its list of `secure` fields, so a stale copy that marks fewer fields returned the others to every
+  reader. A second document for a model and version, and a second model on the same table, now stop the load with
+  a message that names both.
+- **An agent input named like a `secure` field is masked in the prompt.** Masking looked inside each input's
+  value and never at the input's own name, so `ssn: str` passed to an `llm` or `loop` agent reached the model as
+  it was, where `customer.ssn` was masked. `policy.allow_secure_to_llm` still lets values through.
+- **Guardrails fail closed.** A check with a name the engine does not know (`regex-deny` for `regex_deny`) was a
+  warning and the content passed; `max_chars` without `limit` checked nothing; `json_schema` ignored every keyword
+  but `type`, `required`, `properties`, `items` and `enum`. `tuvl lint project` catches a wrong name in a project
+  file, but an uploaded guardrail or one from a pack never passes through lint. A guardrail's shape is now checked
+  when it is registered, whatever its source, and a check that cannot be applied is a `guardrail_violation`.
+  `json_schema` also applies `const`, `additionalProperties`, `minLength`, `maxLength`, `pattern`, `minimum`,
+  `maximum`, `minItems` and `maxItems`; any other validation keyword is refused.
+- **Outbound URLs are no longer written to the log.** `httpx` logs each request line with its whole URL at INFO,
+  and the engine's logging passed it on: a key in the query string of an HTTP tool's URL (`?api_key=${KEY}`), or a
+  token in a webhook address, was in the log on every call, although the journal shows such a URL with `${KEY}` as
+  written. `httpx` now logs warnings and errors only.
+- **A SAS token no longer appears in a storage error.** With `sas_token` the token is part of every request URL,
+  and the message for a timeout or a connection error carried the whole URL: it reached the journal, the run API
+  and the logs. Storage errors now name the object's path only, as the message for an HTTP status already did.
+  Credentials for a store are also no longer fetched from the cloud's identity service through a proxy named in
+  the environment, and metadata that is not ASCII is a storage error instead of an unhandled exception.
+- **Multi-tenant mode: a production server does not start on a database that does not isolate tenants.** Model
+  CRUD has no tenant filter of its own; the row-level-security policies are the isolation. The start only
+  logged a hint, so a table without its policy (a model added in a release, a policy never applied) served every
+  tenant's rows to every tenant. The server now checks every tenant table that exists (security enabled, forced
+  on the owner, the policy present) and its own role, and refuses to start in production; `tuvl verify rls` makes
+  the same, stricter check.
+- **`tuvl generate rls` quotes table names.** A model named `Order` or `User` has a reserved word for a table: the
+  generated `ALTER TABLE order …` was a syntax error, and `psql` went on to the next statement, leaving that table
+  without a policy.
+- **A file a caller uploads is no longer read as a project document.** The engine loads every `*.yaml` under the
+  project, a local store's default root (`./data/storage`) is inside the project, and an upload keeps its file
+  name. A caller of any upload trigger could send YAML as `invoice.yaml`, and at the next start the engine
+  registered what it held: a workflow with a public trigger, an MCP server that is a command, a federation
+  provider. The engine no longer reads documents from the project's `data/` directory, and refuses a local store
+  whose `root` is anywhere else it reads from. Stores on S3, GCS or Azure were not affected.
 - **With Redis as the session store, a logged-out token stays logged out however it is written.** Redis kept a
   revocation (`POST /auth/logout`, the old token of `POST /auth/refresh`) under the hash of the token's text, and
   the same token with `==` added after its signature is read as the same token but hashes differently: a logged-out
@@ -186,6 +260,63 @@ pip install "tuvl==2.2.0"                         # the production engine only
 
 ### Fixed
 
+- **Smaller things a start, or a call, used to pass over in silence:**
+  - an external artifact pack whose extraction stopped midway was taken for a warm cache at every later start; a
+    pack is now in the cache whole or not at all, and a download is capped at 64 MiB;
+  - a stored structured artifact whose text is not a JSON object became an empty spec; an artifact version that is
+    not a positive integer became version 1; both are refused now;
+  - `spec.vector_datasource` naming a datasource that does not exist put the vectors in the primary database; it
+    stops the start;
+  - a `config.yaml` that does not parse was ignored, and with it `artifact_sources`, `dirs` and
+    `vector_datasource`; a production server refuses to start;
+  - an administrator's model-version toggle that cannot be applied (the version shares a table with an enabled one
+    of another shape) stopped every later start; it is refused with an error and the server starts. A failure to
+    read the toggles is no longer taken for "none";
+  - a collection or an embedding declared twice: the last one read won; it stops the load;
+  - on the Anthropic API a tool call cut off inside its arguments became a call with no arguments; it is an error;
+  - the guard's metadata list gains Azure's WireServer (168.63.129.16) and Oracle's 192.0.0.192;
+  - in multi-tenant mode the lines of the main `tuvl` logger carried no `tenant_id`; the development log wrote a
+    line break in a value as it was;
+  - a `Storage` whose `prefix` does not end with `/` is pointed out at load (`storage.prefix.no_trailing_slash`):
+    the prefix is put in front of a key as text, so it also reaches keys of any prefix that starts the same way;
+  - in dev mode a server that could not reach its database sent SIGTERM to its parent process whatever that was;
+    it now stops only the reloader of `tuvl dev`; storage clients are closed at shutdown.
+- **Uploading an artifact works on PostgreSQL.** `POST /api/artifacts` wrote a time with a zone into a column
+  without one, which the default driver (asyncpg) refuses: every upload answered `500`.
+- **A production server serves the file artifacts it started with.** A prose artifact was read again whenever its
+  file changed on disk, in production as in `tuvl dev`.
+- **One slow receiver no longer stops every webhook.** The timeout of a delivery was per read and a batch was
+  awaited as a whole, so a receiver that answered a byte at a time held all deliveries of that process, and after
+  the lease another replica took the same rows and hung on the same receiver. A delivery now has one deadline of
+  30 seconds, from the name lookup to the last byte. `/health` also answers `503` when the scheduler or the
+  webhook dispatcher has stopped or has not come round, as it does for the worker.
+- **A production server no longer starts without a project file it could not read.** A YAML file that does not
+  parse was logged and left out: without the datasource the server came up with no database, no runtime and no
+  IAM; without a model, a role seed or a workflow it came up as something other than what was deployed. In
+  production the start now stops and names the files (development still logs and goes on).
+- **A mistake in `.tuvl/system.yaml` stops the start.** `deployment_mode: multi-tenant` (a hyphen) or a YAML error
+  was a warning and `single_tenant`, and the first start wrote that into the database, where it is final: a
+  deployment meant to isolate tenants never did. A production server also refuses a `system.yaml` that does not
+  parse instead of falling back to the defaults, which would have turned generated model CRUD back on.
+- **A date as a model field's `default` no longer stops the start.** YAML reads `default: 2024-01-01` as a date,
+  and recording the model's versions at start failed on it with `TypeError`. Replicas that start together on a new
+  database also no longer fail on each other: the model versions and the table that holds the deployment mode are
+  written under the same lock as the rest of the schema.
+- **Model CRUD no longer invents values for fields the caller left out.** In the Create schema a `uuid`, `date` or
+  `timestamp` field without a `default` was filled with a random id, today or the current time, before `required`
+  was looked at: `POST /models/application` with `{}` answered `201` and stored a foreign key that pointed
+  nowhere and a due date of today. The schema now fills what the model itself fills (a primary key, `created_at`
+  and `updated_at`, an explicit `default: uuid4 | now | utcnow | today`); a required field left out is `422`, an
+  optional one is empty. `default: utcnow` on a `timestamp` field now stores UTC, not the server's local time.
+- **The content hash of a structured artifact (a guardrail, a judge, rules, an MCP server) tells its versions
+  apart.** It was taken over the *sorted characters* of the text, so any rearrangement had the same hash:
+  `threshold: 0.19` and `0.91`, `pass: yes, fail: no` and the reverse. An edited judge kept its cached verdicts,
+  and `tuvl.lock` did not see the change. The hash is now taken over the canonical JSON of the content.
+- **A datasource declared with `connection.url`, or with a socket directory as `host`, starts.** The check that
+  locks the deployment mode at start built a connection string of its own from `host`, `port`, `username`,
+  `password` and `database`: a `url` stopped the start with `KeyError: 'password'`, a socket directory sent it to
+  the driver's default address, and `pooling.ssl` and the other connect arguments were not passed. It now connects
+  exactly as the engine does.
 - **`POST /api/approvals/{id}` decides the request with that id and no other.** It looked the request up by id and
   then decided the latest request of the same agent. In a workflow that comes back to a human agent (review, revise,
   review again) a second click, a stale tab or a retry on the first request decided the new one, whose data the

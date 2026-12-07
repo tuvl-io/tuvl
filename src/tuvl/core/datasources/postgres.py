@@ -102,6 +102,24 @@ def _get_dsn(conn: dict, driver: str, *, host: str | None = None) -> str:
     return url.render_as_string(hide_password=False)
 
 
+def connect_arguments(spec: dict) -> dict[str, Any]:
+    """The driver's connect arguments of a datasource ``spec``: its ``pooling.connect_args``, with the
+    common asyncpg ones also read from ``pooling`` itself."""
+    pool = spec.get("pooling", {})
+    connect_args = dict(pool.get("connect_args", {}))
+    if spec.get("driver", "asyncpg") == "asyncpg":
+        if "command_timeout" in pool and "command_timeout" not in connect_args:
+            connect_args["command_timeout"] = float(pool["command_timeout"])
+        if "server_settings" in pool and "server_settings" not in connect_args:
+            connect_args["server_settings"] = pool["server_settings"]
+        # 0 for PgBouncer in transaction mode: prepared statements do not survive it.
+        if "statement_cache_size" in pool and "statement_cache_size" not in connect_args:
+            connect_args["statement_cache_size"] = int(pool["statement_cache_size"])
+        if "ssl" in pool and "ssl" not in connect_args:
+            connect_args["ssl"] = pool["ssl"]
+    return connect_args
+
+
 def _where(conn: dict) -> str:
     """Host and database of a connection block, for logs: never the password."""
     if conn.get("url"):
@@ -201,19 +219,7 @@ def _build_engines() -> None:
 
         pool_size = int(pool.get("min_size", 5))
         max_overflow = max(0, int(pool.get("max_size", 20)) - pool_size)
-        connect_args = dict(pool.get("connect_args", {}))
-
-        # Convenience for common asyncpg timeouts since it's the default driver
-        if driver == "asyncpg":
-            if "command_timeout" in pool and "command_timeout" not in connect_args:
-                connect_args["command_timeout"] = float(pool["command_timeout"])
-            if "server_settings" in pool and "server_settings" not in connect_args:
-                connect_args["server_settings"] = pool["server_settings"]
-            # 0 for PgBouncer in transaction mode: prepared statements do not survive it.
-            if "statement_cache_size" in pool and "statement_cache_size" not in connect_args:
-                connect_args["statement_cache_size"] = int(pool["statement_cache_size"])
-            if "ssl" in pool and "ssl" not in connect_args:
-                connect_args["ssl"] = pool["ssl"]
+        connect_args = connect_arguments(spec)
 
         logger.info(
             "postgres.engine.building",
@@ -823,8 +829,13 @@ async def init_db() -> None:
     from tuvl.core.config import settings as _cfg
 
     _preferred = _cfg.vector_datasource or _PRIMARY_DS
-    # Fall back to _PRIMARY_DS if the preferred DS was not actually built.
-    _VECTOR_DS = _preferred if _preferred in _engines_rw else _PRIMARY_DS
+    if _cfg.vector_datasource and _preferred not in _engines_rw:
+        # the vectors would quietly go to the primary database instead
+        raise PostgresStartupError(
+            f"spec.vector_datasource names '{_preferred}', which is not a declared Postgres datasource "
+            f"(declared: {', '.join(sorted(_engines_rw)) or 'none'})"
+        )
+    _VECTOR_DS = _preferred
     if _VECTOR_DS in _engines_rw:
         from tuvl.core.models.system import _PGVECTOR_AVAILABLE, SystemVectorStore
 
@@ -927,7 +938,36 @@ async def ensure_tenant_columns() -> list[str]:
                         f'CREATE INDEX IF NOT EXISTS "ix_{name}_tenant_id" ON "{name}" (tenant_id)'
                     )
                 )
+        if "tuvl_system_artifacts" in existing:
+            await _artifact_versions_per_tenant(conn)
     return names
+
+
+async def _artifact_versions_per_tenant(conn: AsyncConnection) -> None:
+    """An uploaded artifact's version is unique within its tenant: replace the constraint a database
+    made before that still has, which let one tenant's ``triage`` v1 refuse another's."""
+    from tuvl.core.bootstrap import ARTIFACT_TENANT_CONSTRAINT
+
+    constraints = {
+        row[0]
+        for row in await conn.execute(
+            text(
+                "SELECT conname FROM pg_constraint "
+                "WHERE conrelid = to_regclass('tuvl_system_artifacts')"
+            )
+        )
+    }
+    if "uq_tuvl_artifact_version" in constraints:
+        await conn.execute(
+            text("ALTER TABLE tuvl_system_artifacts DROP CONSTRAINT uq_tuvl_artifact_version")
+        )
+    if ARTIFACT_TENANT_CONSTRAINT not in constraints:
+        await conn.execute(
+            text(
+                f"ALTER TABLE tuvl_system_artifacts ADD CONSTRAINT {ARTIFACT_TENANT_CONSTRAINT} "
+                "UNIQUE (tenant_id, name, version)"
+            )
+        )
 
 
 async def get_primary_rw_session() -> AsyncGenerator[AsyncSession]:

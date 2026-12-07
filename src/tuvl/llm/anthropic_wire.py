@@ -224,8 +224,11 @@ class StreamBuilder:
             if block.get("type") == "tool_use":
                 try:
                     args = json.loads(block["_json"] or "{}")
-                except ValueError:
-                    args = {}
+                except ValueError as exc:
+                    # a stream cut inside a tool call: not a call with no arguments
+                    raise LLMError(
+                        f"the model's call of '{block.get('name')}' ended before its arguments were complete"
+                    ) from exc
                 content.append(
                     {
                         "type": "tool_use",
