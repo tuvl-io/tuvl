@@ -231,9 +231,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     except PostgresStartupError as exc:
         await _database_unreachable(exc)
 
-    from tuvl.core.datasources.rls import warn_if_role_bypasses_rls
+    from tuvl.core.datasources.rls import check_tenant_isolation_at_boot
 
-    await warn_if_role_bypasses_rls()
+    await check_tenant_isolation_at_boot(production=settings.is_production)
 
     logger.info("Syncing model versions to DB")
     from tuvl.core.models.model_version import sync_model_versions

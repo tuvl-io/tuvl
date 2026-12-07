@@ -38,6 +38,10 @@ pip install "tuvl==2.2.0"                         # the production engine only
 - Users gain an `email_verified` column, added at startup: `true` for accounts without a federated identity or
   with a password, `false` for accounts a federated sign-in created (set at their next sign-in when the provider
   verifies addresses). Nothing in an application that is not a central IAM reads it.
+- **Multi-tenant deployments: apply `tuvl generate rls` before the upgrade, and run as a role that is neither a
+  superuser nor `BYPASSRLS`.** A production server now refuses to start when a tenant table has no policy or its
+  role bypasses them. After a release that adds a model, the first start creates the table and stops: apply the
+  generated SQL again and start again.
 - **A local store's `root` has to be under `./data/`, in a hidden directory or outside the project.** The default
   (`./data/storage`) is fine. A store with `root: ./blobs` or `root: ./uploads` stops the start with a message
   that says so: move the directory under `./data/` and change `root`. Documents (`*.yaml`) under `data/` are no
@@ -49,6 +53,15 @@ pip install "tuvl==2.2.0"                         # the production engine only
 
 ### Security
 
+- **Multi-tenant mode: a production server does not start on a database that does not isolate tenants.** Model
+  CRUD has no tenant filter of its own; the row-level-security policies are the isolation. The start only
+  logged a hint, so a table without its policy (a model added in a release, a policy never applied) served every
+  tenant's rows to every tenant. The server now checks every tenant table that exists (security enabled, forced
+  on the owner, the policy present) and its own role, and refuses to start in production; `tuvl verify rls` makes
+  the same, stricter check.
+- **`tuvl generate rls` quotes table names.** A model named `Order` or `User` has a reserved word for a table: the
+  generated `ALTER TABLE order …` was a syntax error, and `psql` went on to the next statement, leaving that table
+  without a policy.
 - **A file a caller uploads is no longer read as a project document.** The engine loads every `*.yaml` under the
   project, a local store's default root (`./data/storage`) is inside the project, and an upload keeps its file
   name. A caller of any upload trigger could send YAML as `invoice.yaml`, and at the next start the engine

@@ -271,7 +271,6 @@ async def run_pre_flight() -> None:
         _inject_tenant_columns_into_registry()
         _inject_tenant_columns_into_system_tables()
         _warn_if_tenant_safety_net_disabled()
-        _hint_run_rls_check()
 
 
 def _inject_tenant_columns_into_system_tables() -> None:
@@ -294,23 +293,6 @@ def _inject_tenant_columns_into_system_tables() -> None:
     added = [t.name for t in tenant_tables() if inject_tenant_column(t)]
     if added:
         logger.info("bootstrap.tenant_columns.system", pid=os.getpid(), tables=sorted(added))
-
-
-def _hint_run_rls_check() -> None:
-    """Print a one-time bootstrap hint reminding the operator to verify
-    that the RLS policies are installed in the target database.
-
-    Deliberately *not* a runtime query — the bootstrap path is
-    performance-sensitive and policy verification is a deployment-time
-    concern, not a per-process one.  Operators can run
-    ``tuvl verify rls`` in CI or as a post-deploy gate.
-    """
-    logger.info(
-        "bootstrap.rls.verify_hint",
-        deployment_mode="multi_tenant",
-        verify_cmd="tuvl verify rls",
-        bootstrap_cmd="tuvl generate rls",
-    )
 
 
 def _warn_if_tenant_safety_net_disabled() -> None:
