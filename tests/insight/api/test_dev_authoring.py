@@ -723,3 +723,24 @@ async def test_a_spec_is_generated_with_the_agent_only_when_one_is_chosen_and_co
     agreed = await client.post(url, json={})  # consent was recorded the first time
     assert agreed.status_code == 200
     assert "--consent" not in await finished(agreed.json()["job"])
+
+
+async def test_insight_approves_a_spec_without_a_terminal_and_the_ledger_says_so(
+    client: httpx.AsyncClient, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tuvl.contract import presence
+    from tuvl_insight.spec import check
+
+    name = "SPEC-SK-0001-01.md"
+    assert (await client.post(f"/dev/specs/{name}/reopen")).status_code == 200
+    monkeypatch.setattr(presence, "interactive", lambda: False)  # a request has no terminal
+    monkeypatch.setattr(check, "check_project", lambda *a, **k: [])
+    done = await client.post(f"/dev/specs/{name}/approve")
+    assert done.status_code == 200, done.text
+    assert done.json()["output"].startswith("Approved SPEC-SK-0001-01 as Ada <ada@example.com>")
+    state = lifecycle.state_of((project / "specs" / name).read_text())
+    assert state.status == "approved" and state.approved_by == "Ada <ada@example.com>"
+    approved = [e for e in ledger.read_events(project) if e["kind"] == "spec.approved"][-1]
+    assert approved["result"] == "ok" and approved["refs"]["via"] == "insight"
+    again = await client.post(f"/dev/specs/{name}/approve")
+    assert again.status_code == 422

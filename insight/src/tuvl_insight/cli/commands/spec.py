@@ -5,13 +5,16 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 import typer
 from rich.console import Console
 from rich.markup import escape
 
 from tuvl.core.config import use_project
+
+if TYPE_CHECKING:
+    from tuvl_insight.spec.lifecycle import State
 
 console = Console()
 spec_app = typer.Typer(
@@ -766,7 +769,7 @@ def renumber_cmd(
 # ── lifecycle ────────────────────────────────────────────────────────────────
 
 
-def _who(project: Path) -> str:
+def _identity(project: Path) -> str | None:
     from tuvl_insight import gitutil
     from tuvl_insight.coding_agents import read_settings
 
@@ -778,7 +781,14 @@ def _who(project: Path) -> str:
         return f"{name} <{email}>" if email else name
     settings = read_settings(project)
     if settings and settings.initials:
-        return settings.initials
+        return str(settings.initials)
+    return None
+
+
+def _who(project: Path) -> str:
+    who = _identity(project)
+    if who:
+        return who
     console.print(
         "[red]Cannot tell who you are.[/red] Set git user.name, or your initials with "
         "`tuvl import idea --initials XX`."
@@ -829,37 +839,38 @@ def _refs(project: Path, refs: list[Path] | Path | None) -> list[Path] | None:
     return [_resolve(project, str(r)) for r in ([refs] if isinstance(refs, Path) else refs)]
 
 
-@spec_app.command("approve")
-def approve_cmd(
-    spec: Annotated[str, typer.Argument(help="Spec id (SPEC-SK-0004-01), file or name")],
-    project_dir: Annotated[
-        Path, typer.Option("--project-dir", "-d", help="tuvl project directory")
-    ] = Path("."),
-    force: Annotated[
-        bool, typer.Option("--force", help="Approve although `lint spec` reports errors")
-    ] = False,
-) -> None:
-    """Approve a spec: record who, when and a hash of the body. Any later edit makes it a draft again."""
-    from tuvl.contract import presence
+class SpecApprovalError(Exception):
+    """The spec cannot be approved; the message says why."""
+
+    def __init__(self, message: str, findings: list[str] | None = None) -> None:
+        super().__init__(message)
+        self.findings = findings or []
+
+
+def approve_spec(project: Path, file: Path, *, force: bool = False, via: str = "cli") -> State:
+    """Approve *file* under the person's git identity and record ``spec.approved``; returns its state.
+
+    Does not ask whether a person is present: the caller does (the terminal for the CLI, the dev key
+    and the local address for Insight). The project's configuration must already be loaded.
+    """
     from tuvl_insight.spec import lifecycle
     from tuvl_insight.spec.check import check_project
 
-    project = project_dir.resolve()
-    try:
-        presence.refuse_agent("Approving a spec", f"tuvl approve spec {spec} -d {project}")
-    except presence.PersonRequiredError as exc:
-        console.print(f"[red]{escape(str(exc))}[/red]")
-        raise typer.Exit(1) from None
-    file = _resolve(project, spec)
     text = file.read_text()
     try:
         lifecycle.approve(text, by="check")  # refuses already-approved / superseded before any work
     except lifecycle.LifecycleError as exc:
-        _record(project, "spec.approved", file, "approve spec", result="refused", detail=str(exc))
-        console.print(f"[red]{escape(str(exc))}[/red]")
-        raise typer.Exit(1) from None
+        _record(
+            project,
+            "spec.approved",
+            file,
+            "approve spec",
+            result="refused",
+            detail=str(exc),
+            via=via,
+        )
+        raise SpecApprovalError(str(exc)) from None
     if not force:
-        _load(project)
         # S017 is the stale approval this command is about to renew
         errors = [e for r in check_project(project, [file]) for e in r.errors if e.code != "S017"]
         if errors:
@@ -871,14 +882,18 @@ def approve_cmd(
                 result="refused",
                 detail=f"{len(errors)} blocking finding(s)",
                 codes=sorted({e.code for e in errors}),
+                via=via,
             )
-            console.print(
-                f"[red]{len(errors)} blocking finding(s):[/red] run `tuvl lint spec {escape(spec)}`."
+            raise SpecApprovalError(
+                f"{len(errors)} blocking finding(s): run `tuvl lint spec {file.name}`.",
+                [f"{e.code} line {e.line}: {e.message}" for e in errors[:5]],
             )
-            for e in errors[:5]:
-                console.print(f"  {e.code} line {e.line}: {escape(e.message)}")
-            raise typer.Exit(1)
-    who = _who(project)
+    who = _identity(project)
+    if not who:
+        raise SpecApprovalError(
+            "Cannot tell who you are. Set git user.name, or your initials with "
+            "`tuvl import idea --initials XX`."
+        )
     file.write_text(lifecycle.approve(text, by=who))
     lifecycle.refresh_plan_hash(project, file)
     lifecycle.sync_idea_links(project)
@@ -891,9 +906,43 @@ def approve_cmd(
         detail=who,
         approved_hash=state.approved_hash,
         forced=force,
+        via=via,
     )
+    return state
+
+
+@spec_app.command("approve")
+def approve_cmd(
+    spec: Annotated[str, typer.Argument(help="Spec id (SPEC-SK-0004-01), file or name")],
+    project_dir: Annotated[
+        Path, typer.Option("--project-dir", "-d", help="tuvl project directory")
+    ] = Path("."),
+    force: Annotated[
+        bool, typer.Option("--force", help="Approve although `lint spec` reports errors")
+    ] = False,
+) -> None:
+    """Approve a spec: record who, when and a hash of the body. Any later edit makes it a draft again."""
+    from tuvl.contract import presence
+
+    project = project_dir.resolve()
+    try:
+        presence.require_person("Approving a spec", f"tuvl approve spec {spec} -d {project}")
+    except presence.PersonRequiredError as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(1) from None
+    file = _resolve(project, spec)
+    if not force:
+        _load(project)
+    try:
+        state = approve_spec(project, file, force=force, via="cli")
+    except SpecApprovalError as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]")
+        for line in exc.findings:
+            console.print(f"  {escape(line)}")
+        raise typer.Exit(1) from None
     console.print(
-        f"Approved [bold]{escape(state.id or file.stem)}[/bold] as {escape(who)} (body {state.approved_hash})"
+        f"Approved [bold]{escape(state.id or file.stem)}[/bold] as {escape(state.approved_by or '')} "
+        f"(body {state.approved_hash})"
     )
     console.print(f"Next: [bold]tuvl generate tasks {escape(state.id or file.stem)}[/bold]")
 

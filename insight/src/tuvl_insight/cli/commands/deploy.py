@@ -574,11 +574,7 @@ def approve_cmd(
     project = project_dir.resolve()
     retry = f"tuvl approve deploy {code} -d {project}"
     try:
-        presence.refuse_agent("Approving a deploy", retry)
-        if not presence.interactive():
-            raise presence.PersonRequiredError(
-                f"Approving a deploy needs a person at a terminal. Run: {retry}"
-            )
+        presence.require_person("Approving a deploy", retry)
     except presence.PersonRequiredError as exc:
         raise _fail(str(exc)) from None
     record = project / KEEP_DIR / f"{code}.json"

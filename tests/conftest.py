@@ -82,6 +82,7 @@ def _not_inside_an_agent(monkeypatch: pytest.MonkeyPatch) -> None:
 
     for var in presence.AGENT_MARKERS:
         monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(presence, "interactive", lambda: True)
 
 
 # ── In-memory session mock ────────────────────────────────────────────────────

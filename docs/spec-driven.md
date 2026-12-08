@@ -161,7 +161,9 @@ body and of the front matter's `workflow:` (which workflow the examples run agai
 stale (S017) and the spec a draft again; the rest of the front matter is not hashed. An approval recorded
 before 2.2.0 covers the body only: it stays valid for development, S017 warns, and `tuvl ship` refuses the
 spec until it is approved again.
-`tuvl reject spec --reason` and `tuvl reopen spec` send it back. Anyone on the project may approve; the
+The command needs a person at a terminal (no agent marker, a terminal on standard input and output);
+Insight's **Approve** does the same approval in the dev server, and the `spec.approved` ledger entry records
+`via: cli` or `via: insight`. `tuvl reject spec --reason` and `tuvl reopen spec` send it back. Anyone on the project may approve; the
 review of the commit that records it is the control. `tuvl list specs` shows each spec's state.
 
 ```yaml

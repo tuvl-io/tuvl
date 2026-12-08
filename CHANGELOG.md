@@ -89,6 +89,8 @@ pip install "tuvl==2.2.0"                         # the production engine only
 - **`tuvl generate code --review agent --review-blocking <level>`:** a task whose agent review fails (an error, a
   timeout, an answer that is not JSON) now fails instead of being committed. Without `--review-blocking` nothing
   changes.
+- **`tuvl approve spec` needs a terminal.** A script or a CI job that approved specs now gets "needs a person at a
+  terminal"; approve in your own terminal or in Insight.
 
 ### Security
 
@@ -236,6 +238,11 @@ pip install "tuvl==2.2.0"                         # the production engine only
   JSON asked for counted as no finding, and the task was committed and its pull request opened. The code under review
   is in the reviewer's prompt and can cause exactly that. Such a review now fails the attempt, and the reason goes back
   to the coding agent like a finding; with `--review-blocking off` it stays advisory.
+- **`tuvl approve spec` asks for a terminal, as `tuvl approve deploy` does.** It refused a coding agent only by the
+  variable the agent sets in its shell, so an agent that sets none (Codex, Cursor, Copilot, a script) approved a spec
+  under the developer's git identity. With no terminal on standard input and output the command now refuses. Insight's
+  **Approve** button, which ran the command with no terminal, now approves in the dev server itself, with the same
+  checks and the same recorded person; the `spec.approved` ledger entry says `via: cli` or `via: insight`.
 
 ### Added
 

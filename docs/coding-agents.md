@@ -31,8 +31,10 @@ and the deploy goes through. Do not set `CI` in an agent's shell, and check that
 These checks stop an agent acting on its own initiative. They are not a security boundary: an agent runs as your user
 and can forge the signal. Put the stop that must hold on the remote side (a protected environment in CI, approval on
 the deploy target). `tuvl approve spec`
-checks only the shell variables: an agent that sets none of them and that a developer started themselves can approve a
-spec. Keep spec approval in your own terminal, and keep your agent's own prompt for shell commands switched on.
+checks the shell variables and the terminal, like `tuvl approve deploy`: with no terminal it refuses. Insight's
+**Approve** button does not go through that command; it approves in the dev server for whoever holds the dev key, and
+the ledger entry says `via: insight`. Keep spec approval in your own terminal or Insight, and keep your agent's own
+prompt for shell commands switched on.
 
 ## Connecting `tuvl serve mcp`
 

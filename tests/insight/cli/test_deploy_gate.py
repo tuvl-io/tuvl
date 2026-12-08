@@ -98,3 +98,16 @@ def test_approve_spec_refuses_an_agent(tmp_path: Path, monkeypatch: pytest.Monke
     result = CliRunner().invoke(app, ["S1", "-d", str(tmp_path)])
     assert result.exit_code == 1
     assert "own terminal" in result.output
+
+
+def test_approve_spec_refuses_without_a_terminal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tuvl_insight.cli.commands import spec
+
+    monkeypatch.setattr(presence, "interactive", lambda: False)  # no agent marker, no terminal
+    app = typer.Typer()
+    app.command()(spec.approve_cmd)
+    result = CliRunner().invoke(app, ["S1", "-d", str(tmp_path)])
+    assert result.exit_code == 1
+    assert "person at a terminal" in result.output

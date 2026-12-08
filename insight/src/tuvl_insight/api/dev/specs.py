@@ -323,7 +323,26 @@ class SpecReview(BaseModel):
 
 @router.post("/specs/{name}/approve", summary="tuvl approve spec")
 async def approve_spec(name: str) -> dict[str, Any]:
-    return await _spec_command("approve", "spec", _spec_arg(name))
+    """In-process, not through ``_spec_command``: the CLI command asks for a terminal, which a request has not.
+
+    The person here is whoever holds the dev key on this machine; the audit entry says ``via: insight``.
+    """
+    from tuvl_insight.cli.commands.spec import SpecApprovalError
+    from tuvl_insight.cli.commands.spec import approve_spec as approve
+    from tuvl_insight.spec.lifecycle import LifecycleError, resolve_spec
+
+    project = project_dir()
+    try:
+        file = resolve_spec(project, _spec_arg(name))
+        state = await asyncio.to_thread(approve, project, file, via="insight")
+    except SpecApprovalError as exc:
+        raise HTTPException(status_code=422, detail="\n".join([str(exc), *exc.findings])) from None
+    except LifecycleError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return {
+        "ok": True,
+        "output": f"Approved {state.id or file.stem} as {state.approved_by} (body {state.approved_hash})",
+    }
 
 
 @router.post("/specs/{name}/reject", summary="tuvl reject spec")
