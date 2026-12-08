@@ -62,7 +62,7 @@ async def issue_refund(inp: IssueRefundIn, ctx: Ctx) -> IssueRefundOut:
 | Signature | `async def f(inp: <Id>In, ctx: Ctx) -> <Id>Out` or `tuple[<Id>Out, str]`. `tuvl generate code` writes the decorator, signature and docstring; you write the body. |
 | Signals | Returning `Out` emits `default`; `(Out, "signal")` emits that signal (it must be routed); an exception emits `error` (`code_exception`). |
 | `ctx.db` | Unit of work restricted to `spec.models`; read-only when `effect: read` (a write raises). Writes commit with the step's checkpoint. |
-| `ctx` | `ctx.log` (structlog, bound to the run and agent), `ctx.run_id`, `ctx.principal`, `ctx.idempotency_key`, `ctx.http` (shared HTTP client), `ctx.artifact(ref)`, `ctx.params` (`code.with`: `${VAR}` / `${VAR:default}` read the environment, then `{{ }}` templates are rendered), `ctx.agent_id` |
+| `ctx` | `ctx.log` (structlog, bound to the run and agent), `ctx.run_id`, `ctx.principal`, `ctx.idempotency_key`, `ctx.http` (shared HTTP client), `ctx.artifact(ref)`, `ctx.storage(name)` (a `kind: Storage` store), `await ctx.read_file(ref)` (the bytes of a `file` input), `ctx.params` (`code.with`: `${VAR}` / `${VAR:default}` read the environment, then `{{ }}` templates are rendered), `ctx.agent_id` |
 | `effect` | Declared, because it can't be derived from Python. It drives policy (`require_human_before`) and MCP annotations. |
 
 **Configuration and secrets.** A code agent never reads `os.environ` (rule C004). Pass what it needs through `code.with`: `with: { api_key: "${CRM_KEY}", base: "${CRM_URL:https://crm.example.com}" }` reaches the function as `ctx.params`. The references are expanded in the document's own text, before the templates are rendered, so a value that arrives through `{{ }}` is data and is never read as a variable. A variable with no default that is not set fails the agent.
@@ -74,13 +74,17 @@ output; ingest writes the new document id to its optional single output. The `tu
 reserved.
 
 **Memory built-ins.** `tuvl.memory_remember` and `tuvl.memory_recall` let an agent remember across runs, in an
-ordinary `kind: Collection`:
+ordinary `CollectionConfig`:
 
 ```yaml
-- { id: recall,   engine: code, effect: read, inputs: { question: str }, outputs: { memories: "list[json]" },
-    code: { run: tuvl.memory_recall,   with: { collection: support_memory, query: "{{ question }}", window: 5, top_k: 3 } } }
-- { id: remember, engine: code, inputs: { turn: str }, outputs: { stored: bool },
-    code: { run: tuvl.memory_remember, with: { collection: support_memory, text: "{{ turn }}" } } }
+- { id: recall, description: Recall what this user said before, engine: code, effect: read,
+    inputs: { question: str }, outputs: { memories: "list[json]" },
+    code: { run: tuvl.memory_recall, with: { collection: support_memory, query: "{{ question }}", window: 5, top_k: 3 } },
+    routes: { default: answer, error: END.failed } }
+- { id: remember, description: Remember this turn, engine: code, effect: write,
+    inputs: { turn: str }, outputs: { stored: bool },
+    code: { run: tuvl.memory_remember, with: { collection: support_memory, text: "{{ turn }}" } },
+    routes: { default: END, error: END.failed } }
 ```
 
 - **Whose memory.** The owner is `code.with.key` when given, otherwise the signed-in principal; with neither, the step fails
@@ -271,7 +275,7 @@ llm:
   model: gpt-4o-mini
   prompt: "Answer the customer: {{ question }}"
   memory:
-    collection: support_memory     # a kind: Collection that holds the memories
+    collection: support_memory     # a CollectionConfig that holds the memories
     key: principal                 # whose memory: principal (default) | tenant | "{{ some_input }}"
     window: 5                      # the owner's latest memories handed to the agent
     recall_top_k: 3                # plus older ones related to the prompt
@@ -397,7 +401,7 @@ the results. The step is one agent of the parent; each item is a **child run** o
   description: Look the customer up in three places at once
   engine: parallel
   inputs:  { customer_id: uuid, name: str }
-  outputs: { profile: json, hit: bool, notes: "list[json]" }   # exactly the branches' outputs together
+  outputs: { profile: Customer, hit: bool, notes: "list[json]" }   # exactly the branches' outputs together
   parallel:
     on_error: fail                           # fail (default) | collect
     concurrency: 3                           # branches in flight (default: all)
@@ -405,7 +409,7 @@ the results. The step is one agent of the parent; each item is a **child run** o
       - id: crm
         engine: tool
         inputs:  { customer_id: uuid }
-        outputs: { profile: json }
+        outputs: { profile: Customer }                 # a db read outputs its model
         tool: { use: db, model: Customer, op: read, where: { id: "{{ customer_id }}" } }
       - id: sanctions
         engine: tool
@@ -439,7 +443,8 @@ one route, one place in the journal.
 - **`on_error: fail`** stops the branches still running at the first failure and emits `error`
   (`parallel_branch_failed`, naming the branch). **`collect`** lets every branch finish; a failed branch's outputs are
   `null` (declare them optional), and the step emits `partial` when the workflow routes it, `default` otherwise.
-- **Timeout.** `budget.timeout` is for the whole step; when it passes, every branch is cancelled and the step emits `timeout`.
+- **Timeout.** `budget.timeout` is for the whole step; when it passes, every branch is cancelled and the step emits
+  `error` (`error_type: timeout`); a `parallel` step has no `timeout` signal to route (V004).
 - **Journal.** `parallel_started`, one `parallel_branch` per branch in the order they finish (ok, ms, tokens, reason),
   `parallel_finished`. A branch's own events (`tool_call`, `llm_turn`, ...) carry `branch` in the payload.
 - **Cost.** The worst-case tokens of a step are the sum of its branches' `max_tokens`; its determinism class is its

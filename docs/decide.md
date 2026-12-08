@@ -23,7 +23,7 @@
     auto_refund:    issue_refund
     manager_review: approval
     reject:         END.rejected
-    low_confidence: approval               # required when a model is set
+    low_confidence: approval               # required when a model decides (shadow: false); refused in shadow mode
     error:          END.failed             # no_rule_matched, decision_model_unavailable
 ```
 
@@ -42,8 +42,8 @@ Rules are TEL conditions over the agent's inputs, type-checked by `tuvl lint pro
 must equal the set of normal route keys, and every `then` must be one of its values (V012). A rule
 `{ when: "true", then: x }` at the end is the usual default.
 
-Every invocation journals a `decision` event: `{ decision, source, confidence?, model_ref?, shadow?,
-latency_ms }`. `source` is `rule#<n>` (rule n matched), `model` (the model decided, or answered below
+Every invocation journals a `decision` event: `{ decision, source, value?, confidence?, model_ref?,
+probabilities?, error?, shadow?, latency_ms }`. `source` is `rule#<n>` (rule n matched), `model` (the model decided, or answered below
 `min_confidence` or failed: then `decision` is null) or `rules` (no rule matched and no model decides,
 with none or in shadow mode: `decision` is null). With `shadow: true` the source is still the rule's; the model's proposal (`value`,
 `confidence`, `model_ref`, or `error`) is under the `shadow` key. Tests assert on it with
@@ -117,7 +117,8 @@ spec:
 ### All providers
 
 - Other providers can be registered through the `tuvl.decision_providers` entry point.
-- A decide agent with an LLM-backed model must declare `budget.max_tokens` and `budget.timeout`.
+- A decide agent with a model must declare `budget.timeout`, and `budget.max_tokens` too when the model is an
+  `llm`-type AgentModel (V011).
 - `/health` reports each configured decision model's readiness.
 
 ## Rules as artifacts
