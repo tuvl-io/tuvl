@@ -3,8 +3,12 @@ ones, guard rules."""
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import json
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -110,6 +114,11 @@ def _guard():
     ("command", "decision"),
     [
         ("tuvl --version", "allow"),
+        ("tuvl check system", None),
+        ("tuvl lint project --strict --json", None),
+        ("tuvl verify lock", None),
+        ("tuvl verify spec -d ../other", None),
+        ("tuvl list tasks --json", None),
         ("tuvl upgrade self --check --json", "allow"),
         ("python3 -m pip index versions tuvl", "allow"),
         ("tuvl --version; rm -rf ~/x", None),
@@ -134,3 +143,35 @@ def _guard():
 def test_guard(command: str, decision: str | None) -> None:
     verdict = _guard().decide(command)
     assert (verdict[0] if verdict else None) == decision
+
+
+GUARD = PLUGIN / "claude" / "hooks" / "guard.py"
+
+
+def _run_guard(python: str, stdin: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603 - a known interpreter and the plugin's own hook
+        [python, str(GUARD)], input=stdin, capture_output=True, text=True, timeout=30, check=False
+    )
+
+
+def test_the_guard_reads_as_python_3_9() -> None:
+    tree = ast.parse(GUARD.read_text(), feature_version=(3, 9))
+    futures = [n for n in tree.body if isinstance(n, ast.ImportFrom) and n.module == "__future__"]
+    assert any(a.name == "annotations" for n in futures for a in n.names)
+
+
+@pytest.mark.parametrize("python", ["python3.9", "/usr/bin/python3", sys.executable])
+def test_the_guard_answers_on_each_python_found(python: str) -> None:
+    found = shutil.which(python)
+    if not found:
+        pytest.skip(f"no {python} here")
+    event = json.dumps({"tool_name": "Bash", "tool_input": {"command": "git push origin main"}})
+    done = _run_guard(found, event)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout)["hookSpecificOutput"]["permissionDecision"] == "ask"
+
+
+def test_a_guard_that_cannot_decide_blocks() -> None:
+    done = _run_guard(sys.executable, "not json")
+    assert done.returncode == 2
+    assert "tuvl guard could not check" in done.stderr
