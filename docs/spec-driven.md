@@ -107,7 +107,7 @@ tokens, deterministic. It reports every finding with its line; blocking findings
 | S014 | ! | A free-text acceptance bullet — listed, not checked |
 | S015 | ✗ | A `decide` rule doesn't compile or type-check against the step's inputs, reads a non-input, or yields a value outside the output enum |
 | S016 | ✗ | A loop tool isn't a `T` step of the flow (or a `## Flow:`/project workflow), an approval condition doesn't compile, or an off-spine step is never used |
-| S017 | ✗ | The spec is `approved` but its body changed since: approve it again (`tuvl approve spec`) or reopen it |
+| S017 | ✗ | The spec is `approved` but its body or `workflow:` changed since: approve it again (`tuvl approve spec`) or reopen it; a warning for an approval recorded before 2.2.0 (approve it again before `tuvl ship`) |
 | S018 | ✗ | `ideas:` names an idea that is not in `idea/` |
 | S019 | ! | The spec `id` is malformed, differs from the file name, or its idea is missing from `ideas:` |
 | S020 | ! | An idea the spec comes from was superseded by a newer one |
@@ -156,8 +156,11 @@ The coding agent (skill `tuvl-plan`) adds only what cannot be derived, such as a
 policy or credentials. tuvl checks the list as part of `tuvl lint spec` and derives each task's status.
 
 A spec is a **draft** until someone runs `tuvl approve spec`, which records who, when and a hash of the
-body in the front matter (`status`, `approved_by`, `approved_at`, `approved_hash`). Editing the body
-afterwards makes the approval stale (S017) and the spec a draft again; the front matter is not hashed.
+body and of the front matter's `workflow:` (which workflow the examples run against) in the front matter
+(`status`, `approved_by`, `approved_at`, `approved_hash`). Editing either afterwards makes the approval
+stale (S017) and the spec a draft again; the rest of the front matter is not hashed. An approval recorded
+before 2.2.0 covers the body only: it stays valid for development, S017 warns, and `tuvl ship` refuses the
+spec until it is approved again.
 `tuvl reject spec --reason` and `tuvl reopen spec` send it back. Anyone on the project may approve; the
 review of the commit that records it is the control. `tuvl list specs` shows each spec's state.
 
@@ -187,7 +190,9 @@ spec:
 
 One task per new model, per step, per example, and a `manual` task per external integration
 (`tool http`/`mcp`); dependencies follow the flow. No estimates. After a spec change the agent adds
-tasks for new steps and marks removed ones `obsolete: true` (never deletes them).
+tasks for new steps and marks removed ones `obsolete: true` (never deletes them). The flag is a record:
+tuvl treats a task as obsolete only when the spec no longer has what it points at (its model, step or
+example, or for other tasks its section), so marking a task `obsolete` does not close it.
 
 | Rule | | Finding |
 |---|---|---|
@@ -211,6 +216,14 @@ tasks for new steps and marks removed ones `obsolete: true` (never deletes them)
 
 Only `type: manual` tasks take a manual status. Models and artifacts skip `tested`. A task tuvl can't
 measure is `untracked`.
+
+**The ship gate.** `tuvl ship` refuses a spec under approval that is a draft, stale, or approved before
+2.2.0. A spec is under approval while it has a `status:`; one that was approved once (its front matter still
+holds the approval, or the local audit ledger has its `spec.approved`) stays under approval with the line
+removed, as a draft. For a spec under approval the gate also turns these warnings into errors: no task list,
+or a model, step, example or integration without a task (P003); an agent in the workflow the spec does not
+name (R002); and, unless `--allow-incomplete`, a missing workflow, agent or model (R001, R002, R006). While any spec is
+under approval, a workflow that no spec's `## Flow:` lists is an error too.
 
 ```bash
 tuvl list tasks --json     # derived statuses (runs the tests offline; --no-tests caps at implemented)

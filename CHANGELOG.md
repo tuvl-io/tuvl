@@ -68,6 +68,12 @@ pip install "tuvl==2.2.0"                         # the production engine only
   `.tuvl/dev-telemetry.yaml`; without it the token is not used and the events wait in the queue. `token_env` in that
   file and `tuvl set dev-telemetry --token-env` are gone: the variable is always `TUVL_DEV_TELEMETRY_TOKEN`. Developers
   who registered (`tuvl register developer`) change nothing.
+- **Approve your specs again before the next `tuvl ship`.** An approval now covers the front matter's
+  `workflow:` as well as the body. A spec approved with 2.1.1 stays approved for `tuvl generate tasks` and the task
+  list (`tuvl lint spec` warns, S017), but `tuvl ship` refuses it until `tuvl approve spec` records the new hash.
+  The ship gate is stricter for approved specs as well: a missing task list, a step or example without a task, an
+  agent or a workflow that no spec lists, and a missing workflow or model (unless `--allow-incomplete`) now stop it,
+  and `obsolete: true` in a task list no longer closes a task whose step is still in the spec.
 
 ### Security
 
@@ -420,6 +426,15 @@ pip install "tuvl==2.2.0"                         # the production engine only
     person could be decided later and run its writes); an abort now reaches every run under the run, and a child
     started after it ends before its first agent;
   - a step whose request was cancelled now ends the run `aborted` instead of waiting again.
+- **`tuvl ship` passes an approved spec only when what it describes is built.** The spec gate counted a task
+  marked `obsolete: true` in the task list as closed, had nothing to count when the task list was deleted, took a
+  missing workflow or model as a warning, and let a spec leave approval when its `status:` line was deleted; the
+  approval hash covered the body only, so the front matter's `workflow:` could send every example to another
+  workflow after the approval. A task is now obsolete only when the spec no longer has what it points at (the flag
+  in the file is a record); for a spec under approval a missing task list or task, an agent the spec does not name
+  and (unless `--allow-incomplete`) a missing workflow or model are errors, as is a workflow no spec lists; a spec
+  that was approved once (its front matter or the audit ledger says so) is a draft without its `status:` line; and
+  the approval hash covers `workflow:` too.
 
 ---
 

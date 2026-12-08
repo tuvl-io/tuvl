@@ -21,6 +21,9 @@ from tuvl_insight.spec.check import Finding, Severity, off_graph, routes_of
 from tuvl_insight.spec.grammar import DataModel, Flow, Step, Structure, parse_structure
 from tuvl_insight.spec.parse import Spec, slug
 
+#: How R002 says the workflow has an agent the spec does not list (the ship gate refuses it outright).
+EXTRA_AGENT = "which the spec doesn't name"
+
 #: Spec column type → the ModelDefinition types that satisfy it.
 COLUMN_EQUIVALENTS: dict[str, set[str]] = {
     "string": {"string", "varchar"},
@@ -234,7 +237,7 @@ def verify_spec(
             out.add(
                 "R002",
                 flow.line,
-                f"flow {flow.name}: the workflow has agent `{agent_id}`, which the spec doesn't name",
+                f"flow {flow.name}: the workflow has agent `{agent_id}`, {EXTRA_AGENT}",
                 "warning",
             )
     out.examples = _example_status(spec, structure, tests, results)

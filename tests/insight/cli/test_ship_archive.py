@@ -177,7 +177,9 @@ def test_a_spec_that_is_not_approved_stops_the_ship(demo: Path) -> None:
     spec.write_text(lifecycle.approve(spec.read_text(), by="Ada"))
     spec.write_text(spec.read_text().replace("# Intent", "# Intent\nA late edit.", 1))
     stale = ship(demo)
-    assert stale.exit_code == 1 and "its body changed since" in " ".join(stale.output.split())
+    assert stale.exit_code == 1 and "its body or `workflow:` changed since" in " ".join(
+        stale.output.split()
+    )
 
 
 def test_an_unmanaged_spec_only_warns(demo: Path) -> None:

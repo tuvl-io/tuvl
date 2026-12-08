@@ -294,6 +294,29 @@ def _contradictions(task: Task, verify: VerifyResult | None) -> list[str]:
     return [f.message for f in verify.errors if f.line in lines]
 
 
+def wanted_keys(spec: Spec, structure: Structure) -> set[tuple[Any, ...]]:
+    """The (type, target) of every task the spec derives today."""
+    from tuvl_insight.spec import derive as derivation
+
+    return {d.key for d in derivation.derive(spec, structure)}
+
+
+def left_the_spec(task: Task, spec: Spec | None, wanted: set[tuple[Any, ...]] | None) -> bool:
+    """Whether *task* is obsolete: what it points at is gone from the spec. The file's `obsolete:` is not read."""
+    if spec is None:
+        return False
+    if wanted is not None and (task.type, tuple(sorted(task.target.items()))) in wanted:
+        return False
+    target = set(task.target)
+    if wanted is not None and (
+        (task.type == "model" and target == {"model"})
+        or (task.type == "agent" and target == {"workflow", "agent"})
+        or (task.type == "test" and target == {"workflow", "example"})
+    ):
+        return True
+    return task.spec_ref is not None and spec.section(task.spec_ref.anchor) is None
+
+
 def derive(
     plan: TaskPlanDocument,
     state: ProjectState,
@@ -304,17 +327,19 @@ def derive(
 ) -> list[TaskState]:
     states: dict[str, TaskState] = {}
     spec_blocked = len(check.errors) if check is not None else 0
+    structure = check.structure if check is not None and not check.errors else None
+    wanted = wanted_keys(spec, structure) if spec is not None and structure is not None else None
     for task in plan.spec.tasks:
         item = TaskState(
             task.id,
             task.title,
             task.type,
             "todo",
-            obsolete=task.obsolete,
+            obsolete=left_the_spec(task, spec, wanted),
             target=dict(task.target),
             depends_on=list(dict.fromkeys(task.depends_on)),
         )
-        if task.obsolete:
+        if item.obsolete:
             item.reasons = ["its step or example left the spec"]
         elif task.type == "manual":
             item.status = "todo" if task.status == "derived" else task.status
@@ -362,7 +387,7 @@ def derive(
                     item.reasons += [f"warning: {w}" for w in warnings[:2]]
                 else:
                     item.status = "done"
-        if spec is not None and task.spec_ref is not None:
+        if spec is not None and task.spec_ref is not None and not item.obsolete:
             section = spec.section(task.spec_ref.anchor)
             if section is None:
                 item.stale, item.reasons = (
@@ -376,7 +401,7 @@ def derive(
                 )
         states[task.id] = item
     for task in plan.spec.tasks:
-        if task.obsolete:
+        if states[task.id].obsolete:
             continue
         if spec_blocked:
             states[task.id].blocked = True
@@ -774,6 +799,7 @@ def plan_findings(project: Path, spec: Spec, structure: Structure) -> list[Findi
         return out
     flows = structure.flows
     examples = {ex.name for ex in spec.examples}
+    wanted = wanted_keys(spec, structure)
     targeted: dict[str, set[tuple[str, ...]]] = defaultdict(set)
     for task in plan.spec.tasks:
         line, target = lines.get(task.id, 1), task.target
@@ -783,7 +809,7 @@ def plan_findings(project: Path, spec: Spec, structure: Structure) -> list[Findi
                 line,
                 f"{task.id}: no target — point it at a model, workflow + agent or example (or make it manual)",
             )
-        if task.obsolete:
+        if task.obsolete and left_the_spec(task, spec, wanted):
             continue
         if task.spec_ref is not None:
             section = spec.section(task.spec_ref.anchor)

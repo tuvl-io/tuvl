@@ -10,6 +10,7 @@ import hashlib
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from tuvl_insight import gitutil
 from tuvl_insight.spec import lifecycle
@@ -24,6 +25,23 @@ class GateResult:
     notes: list[str] = field(default_factory=list)
 
 
+if TYPE_CHECKING:
+    from tuvl_insight.spec.check import Finding
+
+
+def _blocks(finding: Finding, *, approved: bool, allow_incomplete: bool) -> bool:
+    """Warnings while a spec is a draft that an approved spec may not have."""
+    from tuvl_insight.spec.verify import EXTRA_AGENT
+
+    if finding.severity == "error":
+        return True
+    if not approved or finding.severity != "warning":
+        return False
+    if finding.code == "P003" or (finding.code == "R002" and EXTRA_AGENT in finding.message):
+        return True
+    return not allow_incomplete and finding.code in ("R001", "R002", "R006")
+
+
 def spec_gate(project: Path, *, allow_incomplete: bool) -> GateResult:
     """Specs approved and unchanged, nothing unbuilt, the spec checks and verify clean."""
     out = GateResult()
@@ -31,24 +49,38 @@ def spec_gate(project: Path, *, allow_incomplete: bool) -> GateResult:
     if not specs:
         out.notes.append("no specs: the spec gate does not apply")
         return out
-    managed = 0
+    managed: set[str] = set()
     for path in specs:
-        state = lifecycle.state_of(path.read_text())
-        front, _ = lifecycle.split_front(path.read_text())
+        text = path.read_text()
+        state = lifecycle.state_of(text)
+        front, _ = lifecycle.split_front(text)
         name = state.id or path.name
         if "status" not in front:
-            out.warnings.append(
-                f"{name} is not under approval (no `status:`): `tuvl approve spec` it"
-            )
-            continue
-        managed += 1
-        if state.stale:
+            if not lifecycle.ever_approved(project, path, text):
+                out.warnings.append(
+                    f"{name} is not under approval (no `status:`): `tuvl approve spec` it"
+                )
+                continue
             out.errors.append(
-                f"{name} was approved, but its body changed since: `tuvl approve spec` it again"
+                f"{name} was approved before and has no `status:` now: it is a draft until "
+                "`tuvl approve spec` approves it again"
+            )
+        elif state.stale:
+            out.errors.append(
+                f"{name} was approved, but its body or `workflow:` changed since: "
+                "`tuvl approve spec` it again"
+            )
+        elif state.legacy:
+            out.errors.append(
+                f"{name} was approved before tuvl 2.2.0, under a hash that does not cover "
+                "`workflow:`: `tuvl approve spec` it again"
             )
         elif state.status != "approved":
             out.errors.append(f"{name} is {state.status}: it must be approved before it ships")
+        managed.add(str(path.relative_to(project)))
+    from tuvl.contract.registry import WORKFLOWS
     from tuvl.core.config import use_project
+    from tuvl.core.config_loader import load_all_configs
     from tuvl_insight.spec.check import check_project
     from tuvl_insight.spec.tasks import (
         TaskPlanError,
@@ -60,11 +92,28 @@ def spec_gate(project: Path, *, allow_incomplete: bool) -> GateResult:
     from tuvl_insight.spec.verify import verify_project
 
     use_project(str(project))
+    load_all_configs(project)
+    listed: set[str] = set()
     for result in check_project(project):
-        out.errors += [f"{result.path}: {f.code} line {f.line}: {f.message}" for f in result.errors]
-    for verified in asyncio.run(verify_project(project, run_tests=False)):
+        approved = result.path in managed
         out.errors += [
-            f"{verified.path}: {f.code} line {f.line}: {f.message}" for f in verified.errors
+            f"{result.path}: {f.code} line {f.line}: {f.message}"
+            for f in result.findings
+            if _blocks(f, approved=approved, allow_incomplete=allow_incomplete)
+        ]
+        if result.structure is not None:
+            listed |= set(result.structure.flows)
+    for verified in asyncio.run(verify_project(project, run_tests=False)):
+        approved = verified.path in managed
+        out.errors += [
+            f"{verified.path}: {f.code} line {f.line}: {f.message}"
+            for f in verified.findings
+            if _blocks(f, approved=approved, allow_incomplete=allow_incomplete)
+        ]
+    if managed:
+        out.errors += [
+            f"workflow {name} is in no spec's `## Flow:`: add it to a spec, or remove it"
+            for name in sorted(set(WORKFLOWS) - listed)
         ]
     try:
         has_plans = bool(selected_plans(project, None))
@@ -85,7 +134,7 @@ def spec_gate(project: Path, *, allow_incomplete: bool) -> GateResult:
                     f"{plan.metadata.spec}: {left} task(s) not done ({', '.join(names[:6])}"
                     f"{'…' if len(names) > 6 else ''}); `tuvl list tasks`, or --allow-incomplete"
                 )
-    out.notes.append(f"{managed} spec(s) under approval")
+    out.notes.append(f"{len(managed)} spec(s) under approval")
     return out
 
 
