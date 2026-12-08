@@ -14,7 +14,7 @@ const auth = new TuvlAuth({ baseUrl: BASE });
 | `auth.getOAuthLoginUrl("google" \| "github" \| "microsoft")` | send the browser there; the provider returns to `TUVL_OAUTH_UI_REDIRECT_URL#token=…` |
 | `readOAuthToken({ clear: true })` | on that landing page: the token from the URL fragment, then removed from the address bar and history; `undefined` when the page was not reached by a sign-in |
 | `auth.setPassword(linkToken, password)` | the page a set-password link opens (`#/set-password?token=…`); `400` for a used, expired or wrong link, `422` for a password that breaks the rules |
-| `auth.getMe(token)` | `{ user_id, groups, scopes }` and, from tuvl 2.2.0, `email`, `first_name`, `last_name`, `federated_provider`, `created_at`; fails for a revoked token or ended session |
+| `auth.getMe(token)` | `{ user_id, groups, scopes }` and, from tuvl 2.2.0, `email`, `first_name`, `last_name`, `federated_provider`, `created_at` (typed from `@tuvl/client` 2.2.0-beta.1); fails for a revoked token or ended session |
 | `auth.refresh(token)` | a new `{ access_token }` |
 | `auth.logout(token)` | ends the session |
 | `auth.bootstrap(...)` | never part of a product UI: a production server does not mount it (the first admin comes from `TUVL_BOOTSTRAP_ADMIN_*`) |

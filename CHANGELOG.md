@@ -14,8 +14,12 @@ release below is the current one.
 
 **A beta of 2.2.0, to try on real projects before the release.** `tuvl` and `tuvl-insight` release together as
 `2.2.0b1`. Install it by pinning both packages (a plain `pip install tuvl` keeps 2.1.1). To bring a project from 2.0.x or
-2.1.x, read the lists below for every version you pass, or let the `tuvl-upgrade` skill guide your coding agent
-(`tuvl update skills` adds it to a project).
+2.1.x, run `tuvl upgrade project --to 2.2.0b1 --check` with the new tuvl: it reports which points of the lists below
+apply, with the file and line, and applies the automatic ones. The `tuvl-upgrade` skill guides a coding agent through the
+rest (`tuvl update skills` adds it to a project).
+
+**`@tuvl/client` 2.2.0-beta.1** goes with this beta (`npm install @tuvl/client@beta`): `getMe()` types the profile that
+`GET /auth/me` now returns. Its 2.1.1 keeps working against a 2.2 server.
 
 **One tuvl application can be the sign-in for all the others.** With `TUVL_OIDC_ISSUER` set it is an OpenID
 provider: applications built with tuvl (and other OpenID Connect clients) sign their users in through it, publish their
