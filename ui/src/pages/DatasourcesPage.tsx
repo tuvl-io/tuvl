@@ -7,6 +7,9 @@ import { useFilesIndex, useDatasource, useSaveFile } from '../queries'
 import { useQueryClient } from '@tanstack/react-query'
 import { keys } from '../queries'
 import type { DatasourceConfig } from '../types'
+import {
+  DEFAULT_DATASOURCE_FORM, type DatasourceForm, buildYaml, dsToForm, yamlToDatasourceForm,
+} from './forms/datasource'
 import { useUIStore } from '../store'
 
 /** Shape of a hand-edited Datasource YAML doc. */
@@ -18,80 +21,8 @@ interface DatasourceYamlDoc {
 
 const DS_KIND = 'datasources' as const
 
-interface FormState {
-  dsName: string
-  description: string
-  enabled: boolean
-  host: string
-  port: string
-  database: string
-  username: string
-  password: string
-}
-
-const DEFAULT_FORM: FormState = {
-  dsName: '',
-  description: '',
-  enabled: true,
-  host: 'localhost',
-  port: '5432',
-  database: '',
-  username: 'postgres',
-  password: '',
-}
-
-function dsToForm(ds: DatasourceConfig): FormState {
-  const conn = ds.spec.connection
-  return {
-    dsName: ds.metadata.name,
-    description: ds.metadata.description ?? '',
-    enabled: ds.enabled !== false,
-    host: String(conn.host ?? 'localhost'),
-    port: String(conn.port ?? '5432'),
-    database: String(conn.database ?? ''),
-    username: String(conn.username ?? ''),
-    password: '', // never pre-fill password
-  }
-}
-
-function buildYaml(form: FormState): object {
-  return {
-    kind: 'DataSource',
-    version: 'v1',
-    enabled: form.enabled,
-    metadata: {
-      name: form.dsName.trim() || 'datasource',
-      ...(form.description.trim() && { description: form.description.trim() }),
-    },
-    spec: {
-      type: 'postgresql',
-      driver: 'asyncpg',
-      connection: {
-        host: form.host.trim(),
-        port: parseInt(form.port, 10) || 5432,
-        database: form.database.trim(),
-        username: form.username.trim(),
-        password: form.password,
-      },
-      pooling: { min_size: 5, max_size: 20 },
-    },
-  }
-}
-
-function yamlToDatasourceForm(doc: unknown): FormState {
-  const parsed = doc as DatasourceYamlDoc
-  const conn: Record<string, unknown> = parsed?.spec?.connection ?? {}
-  return {
-    dsName: String(parsed?.metadata?.name ?? ''),
-    description: String(parsed?.metadata?.description ?? ''),
-    enabled: parsed?.enabled !== false,
-    host: String(conn.host ?? ''),
-    port: String(conn.port ?? '5432'),
-    database: String(conn.database ?? ''),
-    username: String(conn.username ?? ''),
-    password: String(conn.password ?? ''),
-  }
-}
+type FormState = DatasourceForm
+const DEFAULT_FORM = DEFAULT_DATASOURCE_FORM
 
 function validateDatasourceYaml(doc: unknown): string | null {
   const conn: Record<string, unknown> = (doc as DatasourceYamlDoc)?.spec?.connection ?? {}
@@ -242,6 +173,7 @@ function DatasourceForm({
   hideActions,
   isEdit,
   existingDatasources,
+  editing,
 }: {
   form: FormState
   onFormChange: (form: FormState) => void
@@ -250,6 +182,8 @@ function DatasourceForm({
   hideActions?: boolean
   isEdit: boolean
   existingDatasources: string[]
+  /** The file being edited; a new datasource is named after itself. */
+  editing?: string
 }) {
   const [error, setError] = useState<string | null>(null)
   const save = useSaveFile()
@@ -258,7 +192,7 @@ function DatasourceForm({
   const set = (field: keyof FormState) => (val: string) =>
     onFormChange({ ...form, [field]: val })
 
-  const fileName = `${form.dsName.trim().toLowerCase().replace(/\s+/g, '_')}.yaml`
+  const fileName = editing ?? `${form.dsName.trim().toLowerCase().replace(/\s+/g, '_')}.yaml`
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
@@ -480,7 +414,9 @@ export function DatasourcesPage() {
   const handleAdvancedSave = async () => {
     setSaveError(null)
     if (!formState.dsName.trim()) { setSaveError('Datasource name is required.'); return }
-    const fileName = `${formState.dsName.trim().toLowerCase().replace(/\s+/g, '_')}.yaml`
+    const fileName = mode === 'edit' && selected
+      ? selected
+      : `${formState.dsName.trim().toLowerCase().replace(/\s+/g, '_')}.yaml`
     if (mode === 'create' && datasources.includes(fileName)) {
       setSaveError(`A datasource named "${fileName}" already exists.`)
       return
@@ -495,22 +431,24 @@ export function DatasourcesPage() {
     }
   }
 
-  const maskPassword = (pw: string) =>
-    ENV_VAR_RE.test(pw) ? pw : pw ? '••••••••' : ''
+  const masked = (doc: object): object => {
+    const conn = (doc as { spec?: { connection?: Record<string, unknown> } }).spec?.connection
+    const pw = String(conn?.password ?? '')
+    if (!conn || !pw || ENV_VAR_RE.test(pw)) return doc
+    const copy = structuredClone(doc) as { spec: { connection: Record<string, unknown> } }
+    copy.spec.connection.password = '••••••••'
+    return copy
+  }
 
   const showForm = mode === 'edit' || mode === 'create'
-
-  const previewObj = showForm
-    ? buildYaml({ ...formState, password: maskPassword(formState.password) })
-    : ds
-      ? buildYaml({ ...dsToForm(ds), password: maskPassword(String(ds.spec.connection.password ?? '')) })
-      : null
 
   const rawSeedObj = showForm
     ? buildYaml(formState)
     : ds
       ? buildYaml(dsToForm(ds))
       : null
+
+  const previewObj = rawSeedObj && masked(rawSeedObj)
 
   return (
     <div className="flex flex-col h-full">
@@ -598,6 +536,7 @@ export function DatasourcesPage() {
                   hideActions={advanced}
                   isEdit={mode === 'edit'}
                   existingDatasources={datasources}
+                  editing={mode === 'edit' && selected ? selected : undefined}
                 />
               </div>
             )}
