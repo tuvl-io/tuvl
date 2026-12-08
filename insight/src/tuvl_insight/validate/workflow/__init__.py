@@ -56,6 +56,12 @@ class _Validator(_Topology, _Engines, _Expressions, _Policy, _DataFlow, _Profili
             self.check_expressions(agent)
             self.check_artifacts(agent)
             self.check_types_resolve(agent)
+        for parent, j, branch in self.branches():
+            with self.in_branch(parent, j, branch):
+                self.check_budget(branch)
+                self.check_artifacts(branch)
+                self.check_types_resolve(branch)
+                self.check_branch_compensate(branch)
         self.check_workflow_artifacts()
         self.analyse_flow()
         self.check_flow()

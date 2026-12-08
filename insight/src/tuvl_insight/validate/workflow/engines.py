@@ -410,7 +410,8 @@ class _Engines(_Base):
                         f"'{name}' is produced by both '{produced[name][0]}' and '{branch.id}'",
                     )
                 produced[name] = (branch.id, t)
-            self.check_engine(branch)
+            with self.in_branch(agent, i, branch):
+                self.check_engine(branch)
         declared = field_types(agent.outputs)
         for name in sorted(set(produced) - set(declared)):
             self.out.error(

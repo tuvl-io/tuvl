@@ -95,6 +95,9 @@ pip install "tuvl==2.2.0"                         # the production engine only
   deploy` refuses and a waiting `tuvl deploy` is not released; look at what changed, and if the ledger is what you
   expect, remove the file the message names under `ledger-heads/` so the next command adopts the ledger again.
   Approvals recorded by 2.1.1 do not count; approve again.
+- **A `parallel` step's branches are linted.** A workflow that passed `tuvl lint project` can now fail it on a
+  branch: give an `llm` branch `budget.max_tokens` and `budget.timeout`, and keep `secure` fields out of its inputs
+  (or set `policy.allow_secure_to_llm`).
 
 ### Security
 
@@ -258,6 +261,12 @@ pip install "tuvl==2.2.0"                         # the production engine only
   verify. A ledger from before this release has no head: the next append adopts the head it has then (trust on
   first use). The chain has no key, and the ledger's text now says so: it detects accidental edits and edits made
   inside the project folder, not a process running as you that rewrites both; the firm stop stays at the cloud.
+- **`tuvl lint project` checks a branch of a `parallel` step like an agent.** The per-agent rules walked the
+  workflow's agents only: a model branch with no token limit and no timeout (V011), a `secure` field in its prompt
+  (V020), its artifacts and types, and a `compensate` that names no agent (V003) linted clean with `--strict`, and the
+  worst-case token profile counted such a branch as zero. The rules that did look at a branch (memory, `db` and
+  storage results, V039) asked for a location that was never recorded, so lint ended with a `KeyError` and no report.
+  Each branch is now checked and every finding names its place under `parallel.branches`.
 
 ### Added
 
