@@ -1092,7 +1092,17 @@ class JudgeExpectation(_Strict):
 
 class DecisionExpectation(_Strict):
     route: Signal | None = None
-    source: str | None = Field(default=None, pattern=r"^(rule#\d+|model|shadow)$")
+    source: str | None = Field(default=None, pattern=r"^(rule#\d+|model|rules)$")
+
+    @field_validator("source", mode="before")
+    @classmethod
+    def _not_shadow(cls, value: Any) -> Any:
+        if value == "shadow":
+            raise ValueError(
+                "a decision's source is never 'shadow': in shadow mode the rules decide, so expect "
+                "'rule#<n>' (or 'rules' when none matched); the model's proposal is journaled under 'shadow'"
+            )
+        return value
 
 
 class TestExpect(_Strict):

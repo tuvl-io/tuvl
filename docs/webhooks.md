@@ -75,10 +75,15 @@ enough.
 ## Delivery
 
 At-least-once. A row is written with the journal event and sent by a background loop on each worker, so
-nothing is lost between the event and the send. A non-2xx answer or a timeout (10 s) is retried with
-backoff (10 s, 30 s, 2 min, 10 min, 30 min, 1 h, 3 h, 6 h), then marked dead. `410 Gone` marks it dead at
-once. A receiver may see the same notification twice and should de-duplicate on its `id`. Order within a
+nothing is lost between the event and the send. A send may take 30 s in all, from the name lookup to the last
+byte, and waits at most 10 s for each read (5 s to connect). A non-2xx answer or a timeout is retried after 10 s,
+30 s, 2 min, 10 min, 30 min, 1 h and 3 h: eight attempts over about 4 h 45 min, then the notification is marked
+dead. `410 Gone` marks it dead at once. A receiver may see the same notification twice and should de-duplicate on its `id`. Order within a
 run is by the journal position, not guaranteed on the wire.
+
+A failing pass of the loop is logged and retried. When the loop stops, or has not come round for
+`TUVL_WORKER_STALL_SECONDS` (300), `GET /health` answers `503` (`"webhooks": "stopped"` or `"stalled"`), so the
+process is restarted ([runtime](runtime.md#health-and-readiness)).
 
 `GET /api/runs/{id}/webhooks` lists a run's notifications with status, attempts and the last error (scope
 `runs:read`, owner or admin). `POST /api/runs/{id}/webhooks/{delivery_id}/redeliver` sends one again
@@ -100,7 +105,7 @@ export const POST = webhookHandler({
 });
 ```
 
-Answer quickly: the sender waits ten seconds. Do the work after acknowledging, or put it on a queue.
+Answer quickly: the sender waits ten seconds for each read and 30 seconds in all. Do the work after acknowledging, or put it on a queue.
 A phone should never hold the secret. Receive on your backend, verify, and push only the run id to the
 device; the app then pulls the run with the user's own token.
 

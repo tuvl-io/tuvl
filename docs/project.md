@@ -63,7 +63,8 @@ tuvl show project [--json]            # the record; description rendered as Mark
 tuvl set project author "Jane Doe"
 tuvl set project description @about.md          # read from a file
 cat README.md | tuvl set project description -  # or stdin
-tuvl upgrade project [--name N] [--new-id]
+tuvl upgrade project [--name N] [--new-id]   # create project.yaml
+tuvl upgrade project --to VERSION [--check] [--json] [--yes] [--agent]
 tuvl register project [--nest URL] [--remote NAME] [--no-verify] [--keep-tag] [-y]
 ```
 
@@ -73,6 +74,53 @@ registration, or id differs from the registered one) and the listing's label.
 Listing is **optional and developer-only**: `register project` exists only where `tuvl-insight` is
 installed, never in a production install. There is no account and no sign-in; see
 [Listing and labels](#listing-and-labels).
+
+## Upgrading a project
+
+`tuvl upgrade project --to VERSION` brings a project to a newer tuvl. The CLI and the project's engine
+are separate installs: the command reads the engine the project pins (`uv.lock` first, then `.venv`,
+then the lowest version `pyproject.toml` allows) and says so when it cannot tell. Run it with the tuvl
+you are moving to, so it knows that version's upgrade items. A project on 2.1.0, checked against the
+beta:
+
+```bash
+uvx --from "tuvl[standard]==2.2.0b1" tuvl upgrade project --to 2.2.0b1 --check
+```
+
+It checks one item per change between the two versions (the "Read before upgrading" lists of the
+changelog) and reports each as applies, does not apply or cannot tell, with the file and line, in
+three groups:
+
+- **Automatic**: the `tuvl` / `tuvl-insight` pins in `pyproject.toml` (released together; the removed
+  extras become `standard`; a pre-release target adds `tuvl-insight` beside `tuvl[standard]`), `uv lock`
+  and `uv sync`, `.tuvl/project.yaml`, `tuvl update skills` and `tuvl generate lock --no-mcp`
+  (`tuvl.lock` records the tuvl version).
+- **File edits**, for you or your coding agent: tuvl pins in CI, Dockerfiles and requirements files, a
+  `deploy/Dockerfile` kept from an older `tuvl ship` (regenerate it with `tuvl ship --no-image --force`),
+  documents under `deploy/` or `data/`, `deploy/Dockerfile.dockerignore`, symbolic links in shipped
+  folders, guardrail keywords the engine refuses, http tool URLs built from values, Tests that expect
+  `source: shadow`, scripts that approve specs.
+- **For a person**, printed and never done: `ALTER TABLE` for `bigint` and `numeric` columns, local
+  store roots outside `./data/`, specs to approve again, row-level security in multi-tenant mode,
+  `roles:manage` holders, `token_env` in `.tuvl/dev-telemetry.yaml`.
+
+Without `--check` it shows the plan, asks (or `--yes`), and applies the automatic group only; it
+refuses a git working tree with uncommitted changes unless `--allow-dirty`, so the upgrade is one diff
+to review (a branch such as `upgrade/tuvl-2.2.0b1` is a good place). The automatic steps that need the
+new engine, and the verification after them (`tuvl lint project`, `tuvl lint spec`,
+`tuvl verify lock --no-mcp`, `tuvl run tests`, all offline), run as `uv run tuvl …` in the project's
+own environment after `uv sync`; without `uv` and a `uv.lock` the command prints them instead. It never
+runs `tuvl ship`, touches a database, deploys or approves.
+
+`--agent` hands the remaining file edits to your coding agent (`tuvl use agent`), as `tuvl generate code`
+does, with the same consent (`--consent`); the prompt names the `tuvl-upgrade` skill and each finding,
+and leaves the steps for a person alone. Nothing is committed. `--json` writes one document (findings,
+plan, applied, verification) to stdout. Exit codes: 0 nothing left, 1 manual steps remain (or a fix or
+a check failed), 2 an error or a refusal.
+
+The `tuvl-upgrade` skill (`.agents/skills/tuvl-upgrade/SKILL.md` after `tuvl update skills`) is the same upgrade
+written for a coding agent and a person: it starts from this command's report and adds what each step means and how
+to check it by hand.
 
 ## Insight
 
@@ -90,11 +138,11 @@ why verification cannot run when it cannot (no repository URL, an `http` URL, no
 {
   "id": "01a141a1-9446-74f6-81e4-bc37135cfcf1",
   "name": "screening", "author": "Jane Doe", "organization": "Acme", "organization_url": "https://acme.example", "type": "dev", "version": "0.1.0",
-  "description": "…", "license": "Apache-2.0", "repo": "https://…", "tuvl_version": "2.0.0"
+  "description": "…", "license": "Apache-2.0", "repo": "https://…", "tuvl_version": "2.2.0"
 }
 ```
 
-plus `organization` and, when set, `contact_email`. The Nest lists the name, version, organization (with its link), type, licence, description and, once verified, the repository link; the author and email stay private. The Nest keys the entry by the
+plus `contact_email` when the email is set. The Nest lists the name, version, organization (with its link), type, licence, description and, once verified, the repository link; the author and email stay private. The Nest keys the entry by the
 bare UUID; the check characters never leave your machine. The Nest is `https://nest.tuvl.io`, or `TUVL_NEST_URL` / `--nest` for a self-hosted one.
 
 ### Listing and labels

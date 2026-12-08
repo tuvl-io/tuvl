@@ -11,6 +11,9 @@ Normative semantics (§10.2):
 * ``shadow: true`` → rules decide; the model runs every time and is only
   journaled — its failures are logged, not errors.
 
+Rules see the real values; the model sees ``secure`` fields as ``*****``
+unless ``policy.allow_secure_to_llm``, as in ``llm`` and ``loop``.
+
 The model call is retried per ``budget.retry`` and bounded by
 ``budget.timeout`` here (the runner does not wrap ``decide`` in its own
 timeout), so a slow provider becomes ``decision_model_unavailable``.
@@ -30,6 +33,7 @@ from tuvl.contract.schema import duration_seconds
 from tuvl.contract.tel import TELError, compile_expr
 from tuvl.runtime import decision as providers
 from tuvl.runtime.engines import AgentResult, EngineContext, EngineError, register_engine
+from tuvl.runtime.llm import _masked
 
 logger = structlog.get_logger(__name__)
 
@@ -102,7 +106,8 @@ async def decide_engine(agent: Any, view: dict[str, Any], ctx: EngineContext) ->
 
     if params.model is not None and (params.shadow or matched is None):
         try:
-            answer = await _ask_model(agent, view, choices)
+            seen = view if ctx.workflow.spec.policy.allow_secure_to_llm else _masked(view)
+            answer = await _ask_model(agent, seen, choices)
         except providers.ProviderUnavailableError as exc:
             if params.shadow:
                 logger.warning("decide.shadow_model_failed", agent=agent.id, error=str(exc))

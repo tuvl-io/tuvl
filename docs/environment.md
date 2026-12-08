@@ -33,9 +33,10 @@ resolution is the engine's own: the real environment, then `.env`, then the decl
 Knobs that `.tuvl/system.yaml` already holds (`spec.api.*`) stay there; the manifest describes a variable, it
 does not replace a setting.
 
-The engine's own variables (about forty, among them `TUVL_ENV`, `TUVL_SIGNING_KEY`, `POSTGRES_*`,
-`TUVL_CORS_ORIGINS` and the first-boot `TUVL_BOOTSTRAP_ADMIN_*`) are built in, with a description and
-whether they are secret, so you declare only your own.
+The engine's own variables (about fifty, among them `TUVL_ENV`, `TUVL_SIGNING_KEY`, `POSTGRES_*`,
+`TUVL_CORS_ORIGINS`, the first-boot `TUVL_BOOTSTRAP_ADMIN_*` and the OpenID provider's `TUVL_OIDC_*`, of which
+`TUVL_OIDC_RSA_KEY` is secret) are built in, with a description and whether they are secret, so you declare only
+your own.
 
 ## What the project is checked against
 
@@ -69,8 +70,29 @@ found in the YAML, each marked set, missing or undeclared.
 
 An existing `values.yaml` is kept unless you pass `--force`, as before.
 
+A [plugin bundle](bundles.md) carries the variables as names and flags in its manifest
+(`declared_env_vars`), never values: a host reads from it what it has to provide.
+
+### Bundle keys
+
+Each is read when the matching option is not given. The value is the base64 key, the path of a file holding it, or `env:NAME` (the key is read from the variable `NAME`).
+
+| Variable | Option | Read by |
+|---|---|---|
+| `TUVL_BUNDLE_SIGN_KEY` | `--sign-key` | `tuvl ship --format bundle` |
+| `TUVL_BUNDLE_ENCRYPT_TO` | `--encrypt-to` | `tuvl ship --format bundle` |
+| `TUVL_BUNDLE_VERIFY_KEY` | `--verify-key` | `tuvl serve app --bundle` |
+| `TUVL_BUNDLE_DECRYPT_KEY` | `--decrypt-key` | `tuvl serve app --bundle`, `tuvl verify bundle` |
+
+These variables are never taken from a `.env` file. `tuvl serve app --bundle` reads the two it uses from the
+process environment, not from `--env-file`.
+
 ## Production
 
 A production server refuses to start while a variable declared `required` is unset, and names every one
 that is missing. Models are checked the same way (a missing provider key stops the start); the
 manifest extends that to any variable you decide the project cannot run without.
+
+A bundle is served with the process environment plus `--env-file`; no `.env` in the current directory is used,
+and a bundle carries none. It needs every required variable and `TUVL_SIGNING_KEY`.
+An embedding host that calls `BundleRuntime` passes the environment itself, and no `.env` is loaded.

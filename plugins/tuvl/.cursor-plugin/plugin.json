@@ -1,6 +1,6 @@
 {
   "name": "tuvl",
-  "version": "2.1.1",
+  "version": "2.2.0b1",
   "description": "The tuvl agent: install tuvl, then spec, build, test, ship and deploy tuvl projects, with approval gates.",
   "author": { "name": "tuvl", "url": "https://tuvl.org" },
   "homepage": "https://tuvl.org",

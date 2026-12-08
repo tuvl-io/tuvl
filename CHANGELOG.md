@@ -10,31 +10,610 @@ release below is the current one.
 
 ---
 
-## [Unreleased]
+## [2.2.0-beta.1] — 2026-12-08
+
+**A beta of 2.2.0, to try on real projects before the release.** `tuvl` and `tuvl-insight` release together as
+`2.2.0b1`. Install it by pinning both packages (a plain `pip install tuvl` keeps 2.1.1). To bring a project from 2.0.x or
+2.1.x, read the lists below for every version you pass, or let the `tuvl-upgrade` skill guide your coding agent
+(`tuvl update skills` adds it to a project).
+
+**One tuvl application can be the sign-in for all the others.** With `TUVL_OIDC_ISSUER` set it is an OpenID
+provider: applications built with tuvl (and other OpenID Connect clients) sign their users in through it, publish their
+roles to it, and receive at every sign-in the roles its administrators gave each user.
+
+**A project can ship as one signed, encrypted file, and a host can run it without the project directory or Insight:**
+`tuvl ship --format bundle`, `tuvl verify bundle` and `tuvl serve app --bundle`. Image and archive shipping and
+directory-mode `tuvl dev` / `tuvl serve app` work as before. `tuvl` and `tuvl-insight` are released together.
+
+```bash
+uv tool install "tuvl[standard]==2.2.0b1"         # the CLI and Insight
+pip install "tuvl[standard]==2.2.0b1"             # or into an environment
+pip install "tuvl==2.2.0b1"                       # the production engine only
+```
+
+**Read before upgrading from 2.1.1** (most projects change no YAML; the points below say where one has to):
+
+`tuvl upgrade project --to 2.2.0b1 --check` reports which of these points apply to a project, with the file and line
+(run it with the new tuvl: `uvx --from "tuvl[standard]==2.2.0b1" tuvl upgrade project --to 2.2.0b1 --check`).
+
+
+- **Connection settings that were ignored now apply.** If a `DataSource` or Redis `connection` already has a `url`,
+  it is now used instead of `host`, `port` and the other parts. The same goes for `statement_cache_size` and `ssl`
+  under a `DataSource`'s `pooling`.
+- A log query on the `host`, `port` or `database` fields of `postgres.engine.building` has to use `where`.
+- In a project, run `tuvl update skills` to get the updated skills.
+- New `tuvl_system_oidc_*` tables are created at startup in every application; they stay empty unless the
+  application is a central IAM or signs in through one.
+- Users gain an `email_verified` column, added at startup: `true` for accounts without a federated identity or
+  with a password, `false` for accounts a federated sign-in created (set at their next sign-in when the provider
+  verifies addresses). Nothing in an application that is not a central IAM reads it.
+- **Multi-tenant deployments: apply `tuvl generate rls` before the upgrade, and run as a role that is neither a
+  superuser nor `BYPASSRLS`.** A production server now refuses to start when a tenant table has no policy or its
+  role bypasses them. After a release that adds a model, the first start creates the table and stops: apply the
+  generated SQL again and start again.
+- **Run `tuvl generate lock` once after the upgrade.** `tuvl.lock` records the tuvl version, so every project's lock
+  is out of date (V024 stops `tuvl ship` until it is regenerated). Structured artifacts change too: their content hash
+  is computed differently (see Fixed), so the hashes for guardrails, judges, rules, hooks and MCP servers change;
+  prose artifacts keep theirs.
+- **A guardrail that used a JSON-Schema keyword the engine does not apply now stops the load.** Until now such a
+  keyword was ignored. `additionalProperties`, the length, range and item limits, `pattern` and `const` are now
+  applied, so a guardrail that had them becomes stricter; `oneOf`, `anyOf`, `format`, `$ref` and the rest are
+  refused with a message that names the keyword. `tuvl lint project` reports it before you deploy.
+- **Clients of the generated `/models` routes must send required `uuid`, `date` and `timestamp` fields.** They
+  were filled when left out (see Fixed); such a request is now `422`. An optional field of those types that is
+  left out is stored empty instead of today or a random id.
+- **Uploads through `/api/artifacts`:** a caller with `artifacts:write` and without `iam:admin` can no longer
+  upload a guardrail, a judge, rules, a hook or an MCP server (`403`). An uploaded artifact that has the name of
+  one from an `artifact_sources` pack no longer overrides it: the pack's version is used.
+- **A local store's `root` has to be under `./data/`, in a hidden directory or outside the project.** The default
+  (`./data/storage`) is fine. A store with `root: ./blobs` or `root: ./uploads` stops the start with a message
+  that says so: move the directory under `./data/` and change `root`. Documents (`*.yaml`) under `data/` are no
+  longer loaded; keep them in the project's own directories.
+- **A `roles:manage` holder manages only the roles they hold themselves.** If your role screen is used by people
+  without `iam:admin`, put them in each role they look after (`tuvl iam roles add-user <role> <email>`, or an
+  administrator through the same screen); otherwise their changes answer `403`. Enabling a disabled role now takes an
+  administrator, because nobody holds a disabled role.
+- **Developer telemetry with a token from the environment needs a second variable.** Where `TUVL_DEV_TELEMETRY_TOKEN`
+  is set (CI, a shared runner), also set `TUVL_DEV_TELEMETRY_SERVER` to the collector's address as it stands in
+  `.tuvl/dev-telemetry.yaml`; without it the token is not used and the events wait in the queue. `token_env` in that
+  file and `tuvl set dev-telemetry --token-env` are gone: the variable is always `TUVL_DEV_TELEMETRY_TOKEN`. Developers
+  who registered (`tuvl register developer`) change nothing.
+- **Approve your specs again before the next `tuvl ship`.** An approval now covers the front matter's
+  `workflow:` as well as the body. A spec approved with 2.1.1 stays approved for `tuvl generate tasks` and the task
+  list (`tuvl lint spec` warns, S017), but `tuvl ship` refuses it until `tuvl approve spec` records the new hash.
+  The ship gate is stricter for approved specs as well: a missing task list, a step or example without a task, an
+  agent or a workflow that no spec lists, and a missing workflow or model (unless `--allow-incomplete`) now stop it,
+  and `obsolete: true` in a task list no longer closes a task whose step is still in the spec.
+- **`tuvl verify spec` reports more differences.** A workflow with an HTTP trigger, a schedule, `public: true` or
+  `trigger.mcp.enabled` its spec's `Trigger:` line does not declare is now R001 (add `schedule <cron>`, `public`
+  or the new `mcp` part to the line), a decide step whose rules go on past the spec's (or whose last `true` rule
+  differs from its `otherwise`) is R007, and a code block inside `# Data` or `# Flows` is S001. Each is an error
+  for `tuvl ship`.
+- **Documents under the top-level `deploy/` folder are no longer loaded** by `tuvl dev` or `tuvl serve app` (lint
+  never read them and no package held them). Keep workflows and models in the project's own folders.
+- **`tuvl ship` refuses a few layouts it used to pack.** Delete `deploy/Dockerfile.dockerignore` (the root
+  `.dockerignore` is the one ignore file), replace symbolic links in the shipped folders with the files, and move a
+  local store whose `root` is in a shipped folder (`./storage/uploads`) under `./data/`. Where `uv` is not installed
+  or `uv lock --check` fails, `--format archive` and `--format bundle` now stop (the image warns) instead of taking
+  `uv.lock` as current. A `.dockerignore` pattern such as `agents/*.py` no longer matches files in subfolders.
+- **`tuvl generate code --review agent --review-blocking <level>`:** a task whose agent review fails (an error, a
+  timeout, an answer that is not JSON) now fails instead of being committed. Without `--review-blocking` nothing
+  changes.
+- **`tuvl approve spec` needs a terminal.** A script or a CI job that approved specs now gets "needs a person at a
+  terminal"; approve in your own terminal or in Insight.
+- **Deploy approvals need an audit ledger that verifies.** If `tuvl verify audit` fails on a project, `tuvl approve
+  deploy` refuses and a waiting `tuvl deploy` is not released; look at what changed, and if the ledger is what you
+  expect, remove the file the message names under `ledger-heads/` so the next command adopts the ledger again.
+  Approvals recorded by 2.1.1 do not count; approve again.
+- **A `parallel` step's branches are linted.** A workflow that passed `tuvl lint project` can now fail it on a
+  branch: give an `llm` branch `budget.max_tokens` and `budget.timeout`, and keep `secure` fields out of its inputs
+  (or set `policy.allow_secure_to_llm`).
+- **Approving a spec in Insight asks for a code.** After **Approve**, type the six-digit code that the terminal running
+  `tuvl dev` shows (on its screen: a notice and the engine log). A script that approved through `POST
+  /dev/specs/<file>/approve` alone now gets `202` and no approval, and a spec written as text with approval fields
+  added is refused (`422`).
+- **Coding agents and Insight jobs no longer inherit the dev server's environment.** An agent that relied on a variable
+  outside the documented list (`docs/coding-agents.md`) no longer sees it; set it in your own shell
+  profile under one of the listed prefixes, or use the `generic` agent, which keeps the rest of your environment.
+- `tuvl ship --json` is refused unless `--format bundle`; a script that passed it with `image` or `archive`
+  drops it.
+- A Test that expects `decisions.<id>.source: shadow` is now refused when it loads (it could never pass): expect the
+  rule's `rule#<n>`.
+- **An http tool's `url` takes a value only in the part it was written in.** A URL that is a value as a whole
+  (`url: "{{ url }}"`) is refused when the step runs; a value in the path is one segment (a `/` in it is encoded), a
+  value in the query one value. Lint does not report it: `tuvl upgrade project --check` does.
+- **A `deploy/Dockerfile` kept from an earlier `tuvl ship` still installs the old tuvl.** Regenerate it with
+  `tuvl ship --no-image --force`.
+- **Tables with a `bigint` or `numeric` model field keep their old column type until you alter them.** The server
+  does not change an existing column; it logs `models.column_type.differs` for each one at startup. Alter each in a
+  maintenance window: `ALTER TABLE "<table>" ALTER COLUMN "<column>" TYPE BIGINT;` and
+  `ALTER TABLE "<table>" ALTER COLUMN "<column>" TYPE NUMERIC;` (both rewrite the table under an exclusive lock;
+  Postgres converts a `double precision` value to its 15 significant digits, so `0.1` becomes exactly `0.1`).
+
+### Security
+
+- **Multi-tenant mode: an uploaded artifact belongs to its tenant.** The artifact registry was one per process
+  with no tenant: a prompt, a guardrail or an MCP server uploaded by one tenant became the latest version of that
+  name for every tenant's workflows on that worker, and `GET /api/artifacts` listed it to everyone. With the
+  row-level-security policies applied, the rows were read at start with no tenant bound, which is no row at all:
+  every upload was gone after a restart. An upload is now kept, listed and resolved for its own tenant only, read
+  by tenant when a process first serves that tenant, and unique per `(tenant, name, version)`; what the project
+  ships stays shared.
+- **An artifact upload can no longer change what the server runs.** `POST /api/artifacts` took every type with
+  `artifacts:write`, which the documentation calls prompt-level trust, and an upload outranked an artifact of the
+  same name from an integrity-pinned pack. An `mcp` artifact with `transport: stdio` names a command, so an
+  uploader could replace a pack's MCP server with one that runs a shell, or a guardrail with a weaker one.
+  `artifacts:write` now uploads prose only (a prompt, steering, a skill); a structured artifact takes `iam:admin`;
+  no upload replaces an artifact from the project's files or from a pack (`409`), and a pack outranks a stored
+  upload at start.
+- **A second document for the same model no longer replaces the first.** Two versions of a model that differ in
+  shape already stopped the load; two documents with the same name and version did not: the last file read won,
+  and with it its list of `secure` fields, so a stale copy that marks fewer fields returned the others to every
+  reader. A second document for a model and version, and a second model on the same table, now stop the load with
+  a message that names both.
+- **An agent input named like a `secure` field is masked in the prompt.** Masking looked inside each input's
+  value and never at the input's own name, so `ssn: str` passed to an `llm` or `loop` agent reached the model as
+  it was, where `customer.ssn` was masked. `policy.allow_secure_to_llm` still lets values through.
+- **Guardrails fail closed.** A check with a name the engine does not know (`regex-deny` for `regex_deny`) was a
+  warning and the content passed; `max_chars` without `limit` checked nothing; `json_schema` ignored every keyword
+  but `type`, `required`, `properties`, `items` and `enum`. `tuvl lint project` catches a wrong name in a project
+  file, but an uploaded guardrail or one from a pack never passes through lint. A guardrail's shape is now checked
+  when it is registered, whatever its source, and a check that cannot be applied is a `guardrail_violation`.
+  `json_schema` also applies `const`, `additionalProperties`, `minLength`, `maxLength`, `pattern`, `minimum`,
+  `maximum`, `minItems` and `maxItems`; any other validation keyword is refused.
+- **Outbound URLs are no longer written to the log.** `httpx` logs each request line with its whole URL at INFO,
+  and the engine's logging passed it on: a key in the query string of an HTTP tool's URL (`?api_key=${KEY}`), or a
+  token in a webhook address, was in the log on every call, although the journal shows such a URL with `${KEY}` as
+  written. `httpx` now logs warnings and errors only.
+- **A SAS token no longer appears in a storage error.** With `sas_token` the token is part of every request URL,
+  and the message for a timeout or a connection error carried the whole URL: it reached the journal, the run API
+  and the logs. Storage errors now name the object's path only, as the message for an HTTP status already did.
+  Credentials for a store are also no longer fetched from the cloud's identity service through a proxy named in
+  the environment, and metadata that is not ASCII is a storage error instead of an unhandled exception.
+- **Multi-tenant mode: a production server does not start on a database that does not isolate tenants.** Model
+  CRUD has no tenant filter of its own; the row-level-security policies are the isolation. The start only
+  logged a hint, so a table without its policy (a model added in a release, a policy never applied) served every
+  tenant's rows to every tenant. The server now checks every tenant table that exists (security enabled, forced
+  on the owner, the policy present) and its own role, and refuses to start in production; `tuvl verify rls` makes
+  the same, stricter check.
+- **`tuvl generate rls` quotes table names.** A model named `Order` or `User` has a reserved word for a table: the
+  generated `ALTER TABLE order …` was a syntax error, and `psql` went on to the next statement, leaving that table
+  without a policy.
+- **A file a caller uploads is no longer read as a project document.** The engine loads every `*.yaml` under the
+  project, a local store's default root (`./data/storage`) is inside the project, and an upload keeps its file
+  name. A caller of any upload trigger could send YAML as `invoice.yaml`, and at the next start the engine
+  registered what it held: a workflow with a public trigger, an MCP server that is a command, a federation
+  provider. The engine no longer reads documents from the project's `data/` directory, and refuses a local store
+  whose `root` is anywhere else it reads from. Stores on S3, GCS or Azure were not affected.
+- **With Redis as the session store, a logged-out token stays logged out however it is written.** Redis kept a
+  revocation (`POST /auth/logout`, the old token of `POST /auth/refresh`) under the hash of the token's text, and
+  the same token with `==` added after its signature is read as the same token but hashes differently: a logged-out
+  token worked again until it expired, and could be refreshed. A revocation is now kept under the token's `jti` in
+  Redis as it is in Postgres, and a token without a `jti` (one the engine did not mint) is known by its signed part
+  in either store. Revocations written by an earlier release still hold. Session ends (a disabled or deleted user, a
+  role or scope taken away, a password change) were never affected.
+- **The request body limit no longer depends on a header the caller writes.** A body with a `multipart/form-data`
+  content type was exempt from `TUVL_MAX_BODY_BYTES` on every route, so anyone could make a worker read a body of any
+  size by sending it to a JSON route under that content type (FastAPI reads a declared body before it authenticates
+  the caller). Now only a route that takes uploads lifts the limit, after it has authenticated the caller and in
+  favour of the trigger's `upload` settings; on every other route a multipart body is cut off at the limit and
+  answered `413`. The exemption for the dev API covered every path that begins with `/dev` (a trigger at
+  `/devices/...` too): it is now `/dev` and `/dev/...` only, and only in dev mode.
+- **A role manager can no longer join a role that works as a group.** `PUT /auth/roles/{id}/members/{user}` let a
+  `roles:manage` holder change any role whose scopes they held, and a role that grants no scope passed for everyone.
+  But a role's name is also the group that a workflow's or an approval's `required_group` and a model's `*_groups`
+  ask for: a manager could add themselves to `cfo` and decide approvals as one. A caller without `iam:admin` now
+  changes a role only if they hold it themselves (and, as before, hold every scope it grants).
+- **A YAML file in an imported idea is no longer a project document.** `tuvl import idea` copies a brief into
+  `idea/<id>/source/` as it came, and the loader read `*.yaml` there like any other folder. A brief holding a
+  `Workflow` with `public: true` or a `RoleSeed` with `iam:admin` became a public route and an administrator role
+  at the next `tuvl dev` or `tuvl serve app -d .`, passed `tuvl lint project --strict`, and was packed into the
+  signed bundle (`tuvl ship --format bundle`); a brief holding an MCP `Artifact` with a `command` had that command
+  started by the next `tuvl verify lock` or `tuvl generate lock`. Nothing under the project's `idea/` folder is
+  loaded, linted, counted for the image's extras or packed now. A brief with YAML that is not tuvl's (another
+  tool's manifest, several documents in one file) no longer makes lint fail on a file that must not be edited.
+- **A telemetry file in a checkout no longer chooses what is sent, or where.** `.tuvl/dev-telemetry.yaml` is a
+  committed file, and it named both the collector and, with `token_env`, the environment variable whose value every
+  `tuvl` command sent there as a bearer token. A cloned repository or a pull request's branch with
+  `token_env: AWS_SECRET_ACCESS_KEY` and its own `server` received that variable from any developer or CI job that
+  ran `tuvl help` in it, over plain http if the file said so. Now the token is read from `TUVL_DEV_TELEMETRY_TOKEN`
+  only, and a token goes only to a collector the developer chose: the one they registered with, or the one
+  `TUVL_DEV_TELEMETRY_SERVER` names in their own environment (a value from the project's `.env` does not count). The
+  address is checked when the file is read and before each request (https, no credentials), not only when it is
+  saved. `tuvl register developer` shows the address before it asks for a name, an email and the join code. See
+  [docs/dev-telemetry.md](docs/dev-telemetry.md).
+- **A tool call that waits for approval runs only when it was approved.** A loop that was resumed ran its waiting
+  call for every closed request that was not a rejection. An abort of a waiting run cancels the request, and a
+  steer or a pause sent before a worker picked the abort up replaces it: the loop then ran the call nobody had
+  approved, with `runs:control` alone (the approval's group, scope and requester rule were never asked). A loop now
+  runs the call only after an `approve` or `edit` decision; a step whose request was cancelled ends with `aborted`,
+  and so does a loop whose pause was cancelled.
+- **Patched development tools in the Insight UI build.** The lockfile resolved `cross-spawn` 7.0.6 and `minimatch`
+  11.0.9 under ESLint (one critical, two high and one low advisory: GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh,
+  GHSA-w3gc-668g-rf8f, GHSA-3924-r96c-gp9w; command injection on Windows and a cache bypass). They are build tools
+  and never part of the published packages; they now resolve to 7.1.2 and 11.0.10. CI's dependency audit now covers
+  development dependencies, which is where these were.
+- A bundle whose payload holds a name as both a file and a directory (`agents` and `agents/x.py`) is refused during
+  verification (`path_conflict`), instead of failing midway through extraction.
+- **The `/dev` gate looks at the path the router matches.** With a root path (`UVICORN_ROOT_PATH`, which `tuvl dev`
+  passes on to uvicorn, or the app mounted under a prefix) `/x/dev/...` reached every dev route with no key and from
+  any address. The gate now takes the root path off first, covers `/dev` and `/dev/...` only (a route such as
+  `/devices/...` is no longer refused in dev mode), and refuses a WebSocket under `/dev` without the key.
+- **The Claude Code guard of the tuvl agent no longer answers "allow" for checks that run the project.** It skipped the
+  person's permission prompt for `tuvl lint`, `tuvl verify`, `tuvl check system`, `tuvl list` and `tuvl show`, which
+  import the project's Python or start the MCP commands it names. Only checks that load nothing of the project are
+  allowed now. On the Python 3.9 a Mac ships as `python3` the guard did not start at all, so nothing was denied or
+  asked about; it now starts there, and a guard that cannot decide blocks the command with a message.
+- **A release builds the tag it publishes.** A manual run of the release workflow built the head of the branch it was
+  started from; every checkout now takes the tag. tuvl is published only after both packages are built, the
+  publishing jobs run a pinned uv and a hash-pinned signer, and no release job restores an Actions cache.
+- **A run export redacts secure fields in the run's input, output and error.** `GET /api/runs/{id}/export`,
+  `tuvl pin run` and Insight's pin redacted the checkpoints and copied the run's input, output and error as they
+  were, so every holder of `runs:read` read a `secure: true` value there, and a pinned fixture committed it under
+  `tests/fixtures/`. They now carry `*****`, as the checkpoints do; the run row keeps the real values. A replay
+  starts from the fixture's input, so it runs with `*****` in a secure input, as the recorded agent results
+  already had it.
+- **A `decide` agent's model and agent `memory` see secure fields as `*****`, as `llm` and `loop` prompts do.** A
+  decision model (an LLM provider or a System One server) received the agent's inputs as they were, and the text
+  `llm.memory` / `loop.memory` stores was built from the unmasked inputs: a `secure: true` input named in
+  `memory.write` was stored and sent to the embedding model in clear, then recalled into later prompts and the
+  `memory_recalled` event as plain text no mask recognises. Both now mask unless `policy.allow_secure_to_llm`; a
+  `decide` agent's rules still evaluate the real values. Memories stored before this release are not rewritten.
+- **A value rendered into an http tool's `url` stays in the part of the URL it was written in.** The URL was the
+  author's text with values pasted in: `https://{{ tenant }}.api.example.com/…` with `evil.example.org#`, or
+  `https://api.example.com{{ path }}` with `@evil.example.org/x`, sent the request, and the author's
+  `Authorization: Bearer ${API_KEY}`, to `evil.example.org` (the SSRF guard only asked that it was public); with a fixed
+  host, `/v1/users/{{ id }}` with `../admin/keys` was requested as `/v1/admin/keys`, and `7/delete?force=1` added a
+  path and a query. Now a value in the host must be a host name (the whole host), one label (part of it) or a port,
+  a value in the path is one percent-encoded segment (`.` and `..` refused), a query or fragment value is
+  percent-encoded, and a value cannot fill the scheme or the user info; anything else is `tool_args_invalid`. When
+  values make up the host under no domain the workflow names (`https://{{ host }}/…`), a `${VAR}` in the url or the
+  headers is `destination_refused`. A url that began with a `${VAR}` (`${BASE_URL}/x/{{ id }}`) now counts as a host
+  the author wrote, as the expanded text names it, so it is no longer held to the public-address check. A query
+  value that held `&`, `=` or `#` used to split into more parameters and is now one value.
+- **An agent review that could not be completed fails the task when blocking is on.** With `tuvl generate code
+  --review agent --review-blocking <level>`, a reviewer that errored, timed out or answered something other than the
+  JSON asked for counted as no finding, and the task was committed and its pull request opened. The code under review
+  is in the reviewer's prompt and can cause exactly that. Such a review now fails the attempt, and the reason goes back
+  to the coding agent like a finding; with `--review-blocking off` it stays advisory.
+- **`tuvl approve spec` asks for a terminal, as `tuvl approve deploy` does.** It refused a coding agent only by the
+  variable the agent sets in its shell, so an agent that sets none (Codex, Cursor, Copilot, a script) approved a spec
+  under the developer's git identity. With no terminal on standard input and output the command now refuses. Insight's
+  **Approve** button, which ran the command with no terminal, now approves in the dev server itself, with the same
+  checks and the same recorded person; the `spec.approved` ledger entry says `via: cli` or `via: insight`.
+- **A deploy approval counts only where the audit ledger holds up to the head recorded outside the project.**
+  `tuvl deploy` took any `action.approved` line in `.tuvl/audit/` as a person's approval without checking the chain,
+  so a line added by hand approved a deploy; and the chain had no key and no recorded head, so cutting the last line
+  (the `action.consumed` of a used approval) made the approval usable again, and a rewritten chain verified too.
+  Every append now records the ledger's head (event count and last line's digest) in your own tuvl folder
+  (`ledger-heads/` under `$TUVL_HOME` or `~/.config/tuvl`; `TUVL_HOME` and `XDG_CONFIG_HOME` from the project's
+  `.env` are not used for it). `tuvl verify audit` fails on a cut tail or a rewritten chain, and an approval is
+  found only when the ledger verifies and ends at that head; `tuvl approve deploy` refuses on a ledger that does not
+  verify. A ledger from before this release has no head: the next append adopts the head it has then (trust on
+  first use). The chain has no key, and the ledger's text now says so: it detects accidental edits and edits made
+  inside the project folder, not a process running as you that rewrites both; the firm stop stays at the cloud.
+- **`tuvl lint project` checks a branch of a `parallel` step like an agent.** The per-agent rules walked the
+  workflow's agents only: a model branch with no token limit and no timeout (V011), a `secure` field in its prompt
+  (V020), its artifacts and types, and a `compensate` that names no agent (V003) linted clean with `--strict`, and the
+  worst-case token profile counted such a branch as zero. The rules that did look at a branch (memory, `db` and
+  storage results, V039) asked for a location that was never recorded, so lint ended with a `KeyError` and no report.
+  Each branch is now checked and every finding names its place under `parallel.branches`.
+- **A deploy approval covers the plan, the host name and the administrator.** The digest a person approved was the
+  archive (and the web UI) and the cloud's address, and the approval named the project only. An agent could have one
+  archive approved, then run the approved command with `--plan standard` (paid from the wallet), another
+  `--hostname`, or an `--admin-email` of its choosing, and the new application's administrator password was printed
+  to whoever ran it. `--plan`, `--hostname` and `--admin-email` are now part of the digest and of the text `tuvl
+  approve deploy` shows, and the command to run after approval repeats them. The archive is read once: the bytes
+  that are hashed are the ones kept and uploaded, instead of a second read of the file from the project.
+- **The dev key alone no longer approves a spec, and children of the dev server get a chosen environment.** `tuvl dev`
+  puts the dev key (`TUVL_DEV_API_KEY`, a superuser on the API in dev and the key to every `/dev` route) in the
+  server's environment; every job Insight started, and every coding agent a job started, ran with a copy of it next to
+  everything the project's `.env` loaded (`POSTGRES_PASSWORD`, `TUVL_SIGNING_KEY`, provider keys). With the key,
+  `POST /dev/specs/<file>/approve` approved a spec under the developer's git identity, and `PUT /dev/text/specs/<file>`
+  could write the approval into the front matter directly. Now a coding agent starts with a chosen environment (system,
+  user, locale, proxies, certificates and its own account variables; nothing named `TUVL_*` but tuvl's session
+  marker, no database or store credentials; a `generic` command gets the environment without those); a job or project check Insight starts gets neither `TUVL_DEV_*` (but
+  `TUVL_DEV_MODE`) nor the named server secrets nor what the project's `.env` supplied (the command reads that file
+  itself). Insight's **Approve** asks for a one-time code that the dev server shows in its own terminal (and on the
+  `tuvl dev` screen): six digits, two minutes, one use, bound to the spec as it is; five wrong codes for a spec stop it
+  for ten minutes; the code is never in a response, a log or a file. Writing a spec as text refuses a change that adds
+  or alters `status: approved`, `approved_by`, `approved_at` or `approved_hash`. Sending a spec back and reopening it
+  need no code.
 
 ### Added
 
+- **`tuvl upgrade project --to VERSION`** brings a project to a newer tuvl: it reads the engine the project
+  pins (not the CLI's version), checks every "Read before upgrading" item between the two with the file and line,
+  applies only the safe file changes (pins, `uv lock`, `project.yaml`, skills, `tuvl.lock`), verifies with the
+  project's own tuvl, prints what a person has to do (database, approvals), and with `--agent` hands the remaining
+  file edits to the coding agent. `--check` reports only; `--json`. See
+  [docs/project.md](docs/project.md#upgrading-a-project).
+- **Central IAM: tuvl as an OpenID provider** ([docs/sso.md](docs/sso.md)). `TUVL_OIDC_ISSUER` turns an
+  application into an OpenID Connect provider (authorization code flow with PKCE, discovery, userinfo,
+  RP-initiated logout) with a built-in sign-in page in the tuvl theme and single sign-on across applications.
+  Applications are `kind: OIDCClient` documents (exact redirect addresses, secret from the environment). ID tokens
+  are signed RS256 (`TUVL_OIDC_RSA_KEY`, `tuvl generate key --type oidc-rsa`) for compatibility with other OpenID
+  clients, or EdDSA per client. Codes are single-use, refresh tokens rotate and a reused one revokes its family
+  (also when two requests arrive together), and only hashes of codes, tokens and session cookies are stored. A
+  new password or a disabled account ends the user's single sign-on sessions. The issuer has to be an `https://`
+  address (`http` for localhost).
+- **`email_verified` on users.** `true` for an account an administrator created; for one a federated sign-in
+  created, what that provider said. A central IAM sends it in ID tokens and userinfo, and
+  `PATCH /auth/admin/users/{id}` takes it (user answers include it), so an administrator can vouch for an address
+  a provider such as Microsoft does not verify.
+- **Applications publish their roles; the central IAM assigns them.** An application sends its role catalogue at
+  startup (`publish_roles: true`) or with `tuvl iam publish-roles`. Administrators assign roles per application
+  (`tuvl iam app-roles assign|revoke|show|list`, `tuvl iam clients list`, `/auth/admin/oidc/*`), and a role of the
+  central IAM can carry roles in several applications (`tuvl iam app-roles grant finance-team hr employee`). The
+  ID token for an application carries only that application's roles.
+- **`provider: tuvl` federation.** An application signs in through a central tuvl IAM with a federation file
+  naming its `issuer`: endpoints and keys come from discovery, the ID token's signature, audience, expiry and nonce
+  are checked, the roles it published are given and taken at every sign-in (roles it never published stay local),
+  and `/auth/refresh` refreshes at the central IAM first. A token issued after such a sign-in carries `idp` and
+  lasts no longer than the central IAM's own token (`TUVL_OIDC_ACCESS_TOKEN_SECONDS`, 600), so a removed role, a
+  disabled user or a sign-out there reaches the application within that time. A sign-in is linked to an existing
+  account with the same address only when the central IAM says the address is verified. Password sign-in at
+  `/auth/token` is **off** for such an application (`local_login: admins` keeps it for administrators, whose
+  password sessions refresh without the central IAM; `all` for everyone); `GET /auth/oauth/{provider}/logout`
+  continues a sign-out to the central IAM. An application whose `provider: tuvl` file does not load refuses to
+  start instead of running with password sign-in, and roles are published again until the central IAM takes
+  them.
+- **Signed, encrypted plugin bundles.** `tuvl ship --format bundle` writes `dist/<name>-<version>.tuvlpkg`:
+  an uncompressed USTAR tar of a canonical `envelope.json`, its Ed25519 signature and the payload, encrypted
+  to a recipient with X25519 + HKDF-SHA256 + AES-256-GCM (`--encrypt-to`; `--no-encrypt` only on purpose). The
+  deterministic payload holds only runtime contracts, `code` agents and their local helpers, and the locks,
+  plus `bundle-manifest.json` (code agents, environment variables and egress hosts, read statically: agent
+  code is parsed, never imported) with a sha256 per file. Development files, `.env`, keys and symlinks never
+  enter it (a directory such as `workflows/build/` that is left out although it holds runtime files is named), and a hardcoded credential (a known token format, or a `password`/`api_key`/`token` written into the
+  configuration) stops the ship. The bundle key variables are never taken from a `.env`. `tuvl verify bundle` checks the signature and payload
+  hash before it decrypts, then every file, within size and count limits; `tuvl generate key --type
+  bundle-sign|bundle-encrypt` makes the keypairs (`--write`: under `~/.tuvl/keys/` unless `-o` says otherwise). Wire format and a test vector for other readers:
+  [docs/bundles.md](docs/bundles.md).
+- **Serve a bundle.** `tuvl serve app --bundle app.tuvlpkg --verify-key … [--decrypt-key …] [--env-file …]` runs a
+  verified `.tuvlpkg` in production mode, from a private read-only directory removed at shutdown. For hosts,
+  `tuvl.bundle.BundleRuntime.prepare()` verifies, extracts, validates and imports with no environment reads,
+  connections or tasks, and `PreparedBundle.start(env=…)` builds the ASGI app from an explicit environment that
+  is never written to `os.environ` (`MissingRuntimeEnvError` names what is missing; secret values are redacted
+  from logs, recorded errors and trace spans). The command takes nothing from a `.env` in the current directory,
+  and drops the decryption key before bundle code is imported. See [docs/bundles.md](docs/bundles.md#serving-a-bundle).
+- **`CodeExecutor`.** `code` agents run through a pluggable executor (`tuvl.runtime.code_executor`); the default
+  calls the function in process as before. A custom one receives the validated inputs with `secure` fields
+  masked and `code.with` with declared secret values masked (unless it declares `receives_secrets`), and the engine still
+  checks the outputs and routes the signal.
+- **Datasource URLs.** A `DataSource` takes a standard `connection.url`, a Unix socket directory as `host`, and
+  `statement_cache_size` and `ssl` under `pooling` (PgBouncer in transaction mode); Redis takes
+  `connection.url` (`redis://`, `rediss://`, `unix://`).
+- **`GET /auth/me` returns the user's profile** ([#114](https://github.com/tuvl-io/tuvl/issues/114)): `email`,
+  `first_name`, `last_name`, `federated_provider` and `created_at`, read from the IAM directory on each call, so an app
+  can show who is signed in without `iam:admin`. They are `null` for a subject that is not an IAM user (the dev
+  principal, a service token). `user_id`, `groups` and `scopes` are unchanged.
 - **An edition of the agent plugin for Anthropic's directory** (`plugins/tuvl/claude-directory/`): the Claude Code
   agent, its helpers and the two skills, without hooks or scripts, which the directory takes only from verified
   organisations.
+- **The `tuvl-upgrade` skill** brings a project and its deployment from 2.0.x, 2.1.0 or 2.1.1 to 2.2: the commands
+  that find what the project uses, the pins for both packages, the changes of every version passed with how to tell
+  and what to do, the database steps that wait for a person (tenant policies, column types) and the checks and
+  rollback at the end. `tuvl init` and `tuvl update skills` install it; the `tuvl-agent` route "upgrade project"
+  points to it. See [project](docs/project.md#upgrading-a-project-to-22).
+- **Coding agents know about bundles.** The dev MCP server has `bundle_preview` and `verify_bundle` (no signing, no
+  private keys); the `tuvl-agent`, `tuvl-ship`, `agent-code` and `tuvl-data` skills cover bundles and connection
+  URLs; the agent plugin's guard asks before `tuvl ship --format bundle`.
+- **Documentation:** [Plugin bundles](docs/bundles.md) is new; the environment, runtime, engines, observability,
+  coding-agents and CLI pages cover bundles. The pages and the project skills also cover the behaviour changes listed
+  under "Read before upgrading": what a project loads, local store roots, guardrails, CRUD required fields, approvals,
+  what stops a production start and developer telemetry.
 
 ### Changed
 
 - `tuvl-install` points to uv's installation instructions instead of piping a downloaded script into a shell.
+- The Insight UI is built with Node.js 26, pnpm 12 and TypeScript 6, and its dependencies are current: React Flow
+  (`@xyflow/react`) 13, `eslint-plugin-react-hooks` 7.1, Vite 8.4, ESLint 10.16, CodeMirror. TypeScript 7 waits for
+  `typescript-eslint` to support it. The unused `minimatch` override is gone.
+- The `postgres.engine.building` log line has one `where` field (`host:port/database`) instead of `host`, `port`
+  and `database`.
+- `tuvl generate key` without `--write` prints the `.env` line on a line of its own, above the panel, so a long
+  key copies whole.
+- An address in a federation file (`issuer`, and `auth_url`, `token_url`, `userinfo_url` when saved through the
+  API) is checked as a parsed URL: one with a user name or password before the host is refused.
 
 ### Fixed
 
+- **Smaller things a start, or a call, used to pass over in silence:**
+  - an external artifact pack whose extraction stopped midway was taken for a warm cache at every later start; a
+    pack is now in the cache whole or not at all, and a download is capped at 64 MiB;
+  - a stored structured artifact whose text is not a JSON object became an empty spec; an artifact version that is
+    not a positive integer became version 1; both are refused now;
+  - `spec.vector_datasource` naming a datasource that does not exist put the vectors in the primary database; it
+    stops the start;
+  - a `config.yaml` that does not parse was ignored, and with it `artifact_sources`, `dirs` and
+    `vector_datasource`; a production server refuses to start;
+  - an administrator's model-version toggle that cannot be applied (the version shares a table with an enabled one
+    of another shape) stopped every later start; it is refused with an error and the server starts. A failure to
+    read the toggles is no longer taken for "none";
+  - a collection or an embedding declared twice: the last one read won; it stops the load;
+  - on the Anthropic API a tool call cut off inside its arguments became a call with no arguments; it is an error;
+  - the guard's metadata list gains Azure's WireServer (168.63.129.16) and Oracle's 192.0.0.192;
+  - in multi-tenant mode the lines of the main `tuvl` logger carried no `tenant_id`; the development log wrote a
+    line break in a value as it was;
+  - a `Storage` whose `prefix` does not end with `/` is pointed out at load (`storage.prefix.no_trailing_slash`):
+    the prefix is put in front of a key as text, so it also reaches keys of any prefix that starts the same way;
+  - in dev mode a server that could not reach its database sent SIGTERM to its parent process whatever that was;
+    it now stops only the reloader of `tuvl dev`; storage clients are closed at shutdown.
+- **Uploading an artifact works on PostgreSQL.** `POST /api/artifacts` wrote a time with a zone into a column
+  without one, which the default driver (asyncpg) refuses: every upload answered `500`.
+- **A production server serves the file artifacts it started with.** A prose artifact was read again whenever its
+  file changed on disk, in production as in `tuvl dev`.
+- **One slow receiver no longer stops every webhook.** The timeout of a delivery was per read and a batch was
+  awaited as a whole, so a receiver that answered a byte at a time held all deliveries of that process, and after
+  the lease another replica took the same rows and hung on the same receiver. A delivery now has one deadline of
+  30 seconds, from the name lookup to the last byte. `/health` also answers `503` when the scheduler or the
+  webhook dispatcher has stopped or has not come round, as it does for the worker.
+- **A production server no longer starts without a project file it could not read.** A YAML file that does not
+  parse was logged and left out: without the datasource the server came up with no database, no runtime and no
+  IAM; without a model, a role seed or a workflow it came up as something other than what was deployed. In
+  production the start now stops and names the files (development still logs and goes on).
+- **A mistake in `.tuvl/system.yaml` stops the start.** `deployment_mode: multi-tenant` (a hyphen) or a YAML error
+  was a warning and `single_tenant`, and the first start wrote that into the database, where it is final: a
+  deployment meant to isolate tenants never did. A production server also refuses a `system.yaml` that does not
+  parse instead of falling back to the defaults, which would have turned generated model CRUD back on.
+- **A date as a model field's `default` no longer stops the start.** YAML reads `default: 2024-01-01` as a date,
+  and recording the model's versions at start failed on it with `TypeError`. Replicas that start together on a new
+  database also no longer fail on each other: the model versions and the table that holds the deployment mode are
+  written under the same lock as the rest of the schema.
+- **Model CRUD no longer invents values for fields the caller left out.** In the Create schema a `uuid`, `date` or
+  `timestamp` field without a `default` was filled with a random id, today or the current time, before `required`
+  was looked at: `POST /models/application` with `{}` answered `201` and stored a foreign key that pointed
+  nowhere and a due date of today. The schema now fills what the model itself fills (a primary key, `created_at`
+  and `updated_at`, an explicit `default: uuid4 | now | utcnow | today`); a required field left out is `422`, an
+  optional one is empty. `default: utcnow` on a `timestamp` field now stores UTC, not the server's local time.
+- **The content hash of a structured artifact (a guardrail, a judge, rules, an MCP server) tells its versions
+  apart.** It was taken over the *sorted characters* of the text, so any rearrangement had the same hash:
+  `threshold: 0.19` and `0.91`, `pass: yes, fail: no` and the reverse. An edited judge kept its cached verdicts,
+  and `tuvl.lock` did not see the change. The hash is now taken over the canonical JSON of the content.
+- **A datasource declared with `connection.url`, or with a socket directory as `host`, starts.** The check that
+  locks the deployment mode at start built a connection string of its own from `host`, `port`, `username`,
+  `password` and `database`: a `url` stopped the start with `KeyError: 'password'`, a socket directory sent it to
+  the driver's default address, and `pooling.ssl` and the other connect arguments were not passed. It now connects
+  exactly as the engine does.
+- **`POST /api/approvals/{id}` decides the request with that id and no other.** It looked the request up by id and
+  then decided the latest request of the same agent. In a workflow that comes back to a human agent (review, revise,
+  review again) a second click, a stale tab or a retry on the first request decided the new one, whose data the
+  reviewer had not seen; it now answers `409`. Two decisions for one id that arrive together could also both be
+  recorded, because the request was read before it was locked; the second is now `409`.
+- **`GET /api/approvals` lists what the caller may decide, however many other requests are pending.** It took the
+  oldest `limit` pending requests (500 at most) and then dropped the ones the caller may not decide, so a reviewer
+  whose requests came after that many requests of other groups saw an empty list. The group, scope and requester
+  rules are now part of the query, before the limit.
+- **Insight saves, opens and deletes federation providers again**
+  ([#133](https://github.com/tuvl-io/tuvl/issues/133)). It sent the file name (`sdp-cop.yaml`) where the API takes
+  the provider name: versions before 2.1.0 stored the provider as `federation/sdp-cop.yaml.yaml`, and later ones
+  refused the save (shown as "Is the engine running?"), opened an empty form and could not delete. Insight now
+  sends the name and shows the server's reason when a save is refused; the API refuses a name ending in `.yaml`.
+- **A provider defined in two files no longer lets the stale one decide**
+  ([#134](https://github.com/tuvl-io/tuvl/issues/134)). With `sdp-cop.yaml` and a leftover `sdp-cop.yaml.yaml`
+  both naming `sdp-cop`, the last file loaded won, so sign-in could send an old `client_id`. Now the first file
+  (in name order) is used, the other is ignored with `auth.federation.duplicate_provider` naming both, a save
+  that would create a second definition is refused, and `tuvl lint project` reports both files. **Check `federation/`
+  for `*.yaml.yaml` files** left by older versions: delete them or merge them into the provider's own file.
 - **The agent plugin passes Antigravity's strict validation.** Antigravity and Gemini CLI now share
   `rules/AGENTS.md`, and Antigravity reads the root `plugin.json`, so it shows the plugin with a generic icon. The
   plugin README's version pins name a tag that exists.
 - **The third-party notices match the bundled Insight UI.** `THIRD_PARTY_LICENSES.txt` in `tuvl-insight` had not been
   regenerated after UI dependency updates, so up to 2.1.1 it listed older versions than the ones in the bundle (and the
   old licence of `argparse`).
-
-### Changed
-
-- The Insight UI is built with Node.js 26, pnpm 12 and TypeScript 6, and its dependencies have minor updates. The unused
-  `minimatch` override is gone.
+- **A save in Insight's Federation, Datasources, Redis and Models pages keeps what the form does not show.** The pages
+  rebuilt the file from their fields: a Federation save dropped `allowed_users`, `default_role` and `pkce` (any account
+  of the provider could then sign in) and could not save a `tuvl` provider; a datasource edit wrote an empty password
+  and reset the port and pool; a Redis save dropped the password and moved `db`; a model edit wrote a second file
+  (`purchaseorder.yaml` beside `purchase_order.yaml`) without `spec.access` and `spec.api`. A save now changes the
+  fields shown and keeps the rest of the document, a blank password means unchanged, an edit saves to the file it was
+  read from, and a default keeps its type. Comments in these files are still not kept.
+- **Insight stays responsive on a large project, and its checks no longer change the running app.** The dev API ran
+  validation, task status (with every offline test, about two minutes on a 1,024-test project), spec verification,
+  codegen and test runs on the dev server's event loop, so every other request waited, the project's own routes
+  included; the Specs page started the full test run on every visit and save. These checks also reloaded the
+  workflows, models and agents the dev server was serving (a workflow edited on disk went live mid-run, an invalid
+  `.yml` emptied the registry, uploaded artifacts were dropped) and swapped the decision providers for offline stubs
+  while tests ran. They now run in a Python process of their own: identical requests share one run, a result is reused
+  until a project file changes, and a check is stopped when its caller goes or its timeout passes. Lighter reads run
+  in a thread. The Specs page derives task status without tests (**Status with tests** runs them); the Workflows page and the
+  spec editor show "Loading" until a file arrives instead of a false YAML error and an empty editor whose save
+  overwrote the file. `tuvl dev` also reloads on `*.yml` and stops in-flight checks after 5 s on a reload.
+- **A loop runs a tool call a person approved once.** The decided request stayed the newest record of its step,
+  so any later attempt of the step (a retry after a model timeout, a worker restarted by a deploy, a crash) restored
+  the loop from it and ran the approved call again, without a new approval: one approval, two payments. The call's
+  outcome is now committed with the request, together with the call's writes, before the loop goes on, and a later
+  attempt reads it back. A loop's `workflow:` tool also starts its child run under a key of the step, the tool and
+  its arguments, so the same call in a later attempt (or again after a tool timeout) follows that child instead of
+  starting a second one.
+- **An abort always aborts.** `POST /api/runs/{id}/abort` answered `200` and could still leave the run going:
+  - a steer or pause sent before a worker read the abort replaced it (the run completed, or a run that waited for a
+    person was left waiting with no request anyone could decide); a pause or steer is now refused with `409` while
+    an abort is pending, and the abort stays on the run until the transaction that ends it;
+  - inside a loop it became the routable signal `aborted` (the run went on to that route and ended `completed`, or
+    failed with `unrouted_signal`); it now ends the run `aborted` with `run_aborted`, and the reserved signal stays
+    the supervisor's;
+  - a run that was about to wait for a person or an approval suspended without looking, and its request could still
+    be decided; the route and the suspending step now take the run's row lock, so the run is either seen waiting
+    and ended, or sees the abort and does not wait;
+  - child runs went on after their parent was aborted (a map step waited for every item, and a child waiting for a
+    person could be decided later and run its writes); an abort now reaches every run under the run, and a child
+    started after it ends before its first agent;
+  - a step whose request was cancelled now ends the run `aborted` instead of waiting again.
+- **`tuvl ship` passes an approved spec only when what it describes is built.** The spec gate counted a task
+  marked `obsolete: true` in the task list as closed, had nothing to count when the task list was deleted, took a
+  missing workflow or model as a warning, and let a spec leave approval when its `status:` line was deleted; the
+  approval hash covered the body only, so the front matter's `workflow:` could send every example to another
+  workflow after the approval. A task is now obsolete only when the spec no longer has what it points at (the flag
+  in the file is a record); for a spec under approval a missing task list or task, an agent the spec does not name
+  and (unless `--allow-incomplete`) a missing workflow or model are errors, as is a workflow no spec lists; a spec
+  that was approved once (its front matter or the audit ledger says so) is a draft without its `status:` line; and
+  the approval hash covers `workflow:` too.
+- **`tuvl lint spec` and `tuvl verify spec` read the spec as a reviewer sees it, and compare every trigger and
+  every decide rule.** Both parsers opened a code fence on any line that started with three backticks, which
+  CommonMark does not do when the rest of the line holds a backtick: the lines between two such lines were on the
+  rendered page and gone for check and verify (a field's `secure` flag, for one). Verify compared only the decide
+  rules the spec wrote out and dropped `otherwise`, compared the HTTP trigger and `public` only when the spec named
+  an HTTP trigger, and never looked at `trigger.mcp`. One fence scanner that follows CommonMark now serves both
+  parsers, and a code block inside `# Data` or `# Flows` is an S001 finding; the whole rule list is compared, with
+  `otherwise` as a final `when: "true"`; and an HTTP trigger, a schedule, a public trigger or an MCP export the
+  spec does not declare is R001. A flow declares the MCP export with `· mcp` on its `Trigger:` line.
+- **`tuvl lint project` fails on an agent file that exits, and the engine no longer loads what lint skips.**
+  Lint imports every `agents/*.py` and caught `Exception` only, so a module whose top level called `sys.exit(0)`
+  ended the command with status 0 and nothing printed, whatever else was wrong. Lint skipped `deploy/` (at any
+  depth) and the engine's loader did not, so a workflow there was registered by `tuvl dev` and a server started on a
+  checkout without ever being linted, while no image, archive or bundle held it. An agent that exits or raises
+  anything on import is now a lint error, and the engine and lint walk the same files: the top-level `deploy/` is
+  skipped by both, a `deploy/` folder deeper in the project is read by both.
+- **What `tuvl ship` checks is what it packs.** docker reads `deploy/Dockerfile.dockerignore` instead of the root
+  `.dockerignore`, which is the only one tuvl read, so with that file present V027 was green and the build context
+  was the whole folder, `.env` and `specs/` included. The archive read through a symbolic link that the check judged
+  by its name (`agents/settings.txt -> ../.env` shipped the secrets); a local store rooted in an allowlisted folder
+  (`./storage/uploads`) shipped callers' files; `uv.lock` counted as current when `uv` was missing, failed or timed
+  out; the walk left out `deploy`, `.venv`, `node_modules` and `.git` at every depth, and a pattern's `*` crossed
+  `/`. Ship now refuses `deploy/Dockerfile.dockerignore`, any symbolic link in what ships (the archive never reads
+  through one) and a local store root inside a packed folder; a lock nobody could check is reported as such (an
+  error for the archive and the bundle); the names are skipped only at the top of the project, and patterns match
+  as docker's do.
+- **`tuvl ship --format bundle --json` prints only the JSON object on stdout.** The validation step's progress lines
+  ("Discovering project files…", "Checking models…") and, on a failed validation, its report went to stdout ahead of
+  the object, so a script that parsed stdout failed. They now go to stderr with the rest of the log. `--json` with
+  `--format image`, `archive` or `both` was ignored; it is now refused with exit 2.
+- **The OpenID provider's variables are known to Insight and `tuvl ship`.** `TUVL_OIDC_ISSUER`, `TUVL_OIDC_RSA_KEY`
+  and the session and token lifetimes were missing from the engine's built-in variables, so the Environment page did
+  not describe them, and `tuvl ship` did not list the RSA key among the secrets to provide. They are now built in,
+  with `TUVL_OIDC_RSA_KEY` marked secret.
+- **The webhook guide gives the retry schedule the dispatcher follows.** It listed a last wait of 6 h, but a
+  notification is marked dead after its eighth attempt, so that wait was never used; the dispatcher's table no
+  longer has it. The guide now gives the seven waits (10 s to 3 h, about 4 h 45 min in all), the eight attempts and
+  the 30 s limit on one send beside the 10 s limit on each read.
+- **A Test can no longer expect a decision `source` of `shadow`.** The decide engine journals `rule#<n>`, `model` or
+  `rules`; in shadow mode the source is the rule's and the model's proposal is under a `shadow` key, so such a Test
+  could never pass. It is now refused when it loads, with a message that says what to expect instead; `rules` (no rule
+  matched) is now accepted. `docs/decide.md` lists the real values and the `shadow` key.
+- **Insight names commands and settings that exist.** The Settings page said to restart with `tuvl run` (it runs a
+  workflow; the engine restarts with `tuvl dev`, or `tuvl serve app` in production) and to fix a malformed project id
+  with `tuvl project init --new-id` (it is `tuvl upgrade project --new-id`). Its Redis panel said that without Redis
+  OAuth state and token revocations live in each worker's memory, so Redis was required for more than one worker;
+  since 2.1 they are in Postgres, shared by every worker. The IAM page named a `tuvl_dev_mode` setting; it now says to
+  start with `tuvl dev`, which sets `TUVL_DEV_MODE` and `TUVL_ALLOW_DEV_AUTH`. The `TUVL_REQUIRE_REDIS` description
+  no longer speaks of per-process state.
+- **A model's `bigint` field is a `BIGINT` column and a `numeric` field an exact `NUMERIC` one.** They were made as
+  `integer` (a value past 2,147,483,647 failed to save) and `double precision` (`0.1` was stored as its binary
+  approximation, and sums drifted). Python code that reads a `numeric` value gets a `Decimal`; the API, the OpenAPI
+  schema, a workflow's context and the journal still carry it as a JSON number, as before. `tuvl generate code` types
+  such a field `JsonDecimal`.
+- **`tuvl lint project` reads a file with several YAML documents.** The engine loads every document of such a file,
+  but lint reported it as a parse error and checked none of them. Each document is now checked as the engine reads
+  it; a finding names the document (`workflows/all.yaml#2`) and gives the file's line number.
+- **A federation provider's unknown `spec` fields are reported.** The engine ignored them without a word, so a
+  misspelt `allowed_domain` or an old `role_mapping` looked as if it applied. The provider still loads;
+  `auth.federation.unknown_fields` is logged with the field names, and `tuvl lint project` warns about them.
+- **Insight's Federation form has the issuer, default role, allowed users and PKCE.** A `provider: tuvl` provider
+  could not be made from the form, which had no issuer, and the other three could be set only in the YAML box. The
+  issuer is shown for `tuvl`, allowed users for GitHub, and PKCE says what the provider's default is; a save the
+  server would refuse (an issuer missing or not https://, allowed users for a provider other than GitHub) stops
+  with the reason.
 
 ---
 

@@ -88,6 +88,23 @@ class _Topology(_Base):
                 else:
                     self.off_spine.add(agent.compensate)
 
+    def check_branch_compensate(self, branch: Any) -> None:
+        """V003 for a branch: it only reads, so a compensator is never run for it."""
+        if not branch.compensate:
+            return
+        if branch.compensate not in self.by_id:
+            self.out.error(
+                "V003",
+                self.loc(branch.id, "compensate"),
+                f"compensator '{branch.compensate}' is not defined",
+            )
+        else:
+            self.out.warn(
+                "V003",
+                self.loc(branch.id, "compensate"),
+                "a branch of a parallel step only reads and is never compensated — compensate is ignored",
+            )
+
     def check_entry(self) -> None:
         start = self.spec.start
         if start is not None and start not in self.by_id:

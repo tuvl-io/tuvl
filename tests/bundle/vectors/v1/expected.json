@@ -1,0 +1,112 @@
+{
+  "bundle_sha256": "60cd3169e47902ed63df5d30115617272957f1cb8ed750dc5436704495f066bf",
+  "content_sha256": "69976be4505796e79fb9cfc20b67630721fddaa2d6ce2e9ed53bc760b8403296",
+  "envelope": {
+    "created_at": "2026-12-03T14:00:00Z",
+    "encrypted": true,
+    "encryption": {
+      "alg": "X25519-HKDF-SHA256-AES256GCM",
+      "ephemeral_pub": "ZLEBsdC+WocEvQePmJUAH8A+jp+VIvGI3RKNmEbUhGY=",
+      "nonce": "YWJjZGVmZ2hpamts",
+      "recipient_key_id": "tuvl-test-2026-q4"
+    },
+    "extras": [
+      "mcp"
+    ],
+    "format": "tuvl.bundle/v1",
+    "payload_name": "payload.tar.gz.enc",
+    "payload_sha256": "e3154ac7e5db12acb25aaf41585783bf2e0d59cb3c415c08a23444dcdb3af108",
+    "payload_size_bytes": 2131,
+    "project_name": "refund_flow",
+    "project_version": "0.1.0",
+    "signer": {
+      "alg": "Ed25519",
+      "key_id": "65b60673d6ed884b",
+      "public_key": "ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ="
+    },
+    "tuvl_version": "2.1.1"
+  },
+  "manifest": {
+    "file_hashes": {
+      ".tuvl/system.yaml": "601f3071cc13b4c7e5801776b2b3fc5cb185f52c98f89f0d1ddef0e9221f5025",
+      "agents/_generated/schemas.py": "46f070da831a56a151b56a1f2c6048ae7721934797ab98e32079b4a34e1b48b2",
+      "agents/score_ticket.py": "4f34576aee546588c59c97078834f86a1037395161175e17c52ea97b5ef8838d",
+      "artifacts/prompts/triage.md": "34e17d52fcf08a1cddd80b0b6f295316a1f34ee59f68796525c7d9d0edcb881c",
+      "artifacts/tools/internal.yaml": "53b35545e403b7e88d8b0734d3913cac34dca9c19b47e9f002998d8c3f4cd20c",
+      "config.yaml": "439486798a044d74e0cc3693080ac2f5a394d28bc35cba4e9057e9ba7b4b33cb",
+      "env.yaml": "36f5ed10ae0a7620429c67a5be876fe7675eeca161c909590a477104f7d3d631",
+      "llms/default.yaml": "bd5b73e7b1d1dc71a363722a06bc5f5291d0b2199d4092d1fbd8f4c0525a93f3",
+      "models/order.yaml": "e03ae3402e8ec24493e1b0deb044f498726ca02e120ded02ec93a2929f719e06",
+      "pyproject.toml": "b4a15e741674e017e980a6211185672592dfa99599864a9132494d74bd514e36",
+      "tuvl.lock": "6cb058a869dc2ecc2ab631a090103cbb953fa7add8a7f99eafd7c8fb75bbcc13",
+      "uv.lock": "dbab12665d98aef021ba64953c61b0ed8a908cfb56a1c01e2fcb4b052b71a2a1",
+      "workflows/refund_flow.yaml": "a9147754cf57bcde9ae74b45bbaa64e2b2fc0a40dbfc1485f741a572dfd22d7e"
+    },
+    "locks": {
+      "pyproject_sha256": "b4a15e741674e017e980a6211185672592dfa99599864a9132494d74bd514e36",
+      "tuvl_lock_sha256": "6cb058a869dc2ecc2ab631a090103cbb953fa7add8a7f99eafd7c8fb75bbcc13",
+      "uv_lock_sha256": "dbab12665d98aef021ba64953c61b0ed8a908cfb56a1c01e2fcb4b052b71a2a1"
+    },
+    "manifest_version": "1",
+    "project": {
+      "extras": [
+        "mcp"
+      ],
+      "name": "refund_flow",
+      "python_requires": ">=3.13",
+      "tuvl_version": "2.1.1",
+      "version": "0.1.0"
+    },
+    "runtime_summary": {
+      "code_agents": [
+        {
+          "agent_id": "score_ticket",
+          "file": "agents/score_ticket.py",
+          "function": "score_ticket",
+          "imports": [
+            "decimal",
+            "httpx",
+            "tuvl"
+          ],
+          "is_async": true,
+          "module": "agents.score_ticket"
+        }
+      ],
+      "declared_egress_hosts": [
+        "api.openai.com",
+        "api.stripe.com",
+        "mcp.internal.example.com"
+      ],
+      "declared_env_vars": [
+        {
+          "name": "OPENAI_API_KEY",
+          "required": true,
+          "secret": true
+        },
+        {
+          "name": "OPS_WEBHOOK_URL",
+          "required": true,
+          "secret": false
+        },
+        {
+          "name": "REFUND_LIMIT",
+          "required": false,
+          "secret": false
+        },
+        {
+          "name": "STRIPE_API_KEY",
+          "required": true,
+          "secret": true
+        }
+      ],
+      "has_code_agents": true,
+      "models": [
+        "Order",
+        "Refund"
+      ],
+      "workflows": [
+        "refund_flow"
+      ]
+    }
+  }
+}

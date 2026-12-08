@@ -109,23 +109,29 @@ class _Policy(_Base):
     def check_secure_to_llm(self) -> None:
         """Secure model fields never reach a model unless policy allows (spec §16.4)."""
         for agent in self.by_id.values():
-            reaches_model = isinstance(agent, (LlmAgent, LoopAgent)) or (
-                isinstance(agent, DecideAgent) and agent.decide.model is not None
-            )
-            if not reaches_model:
+            self.check_secure_inputs(agent)
+        for parent, j, branch in self.branches():
+            with self.in_branch(parent, j, branch):
+                self.check_secure_inputs(branch)
+
+    def check_secure_inputs(self, agent: Any) -> None:
+        reaches_model = isinstance(agent, (LlmAgent, LoopAgent)) or (
+            isinstance(agent, DecideAgent) and agent.decide.model is not None
+        )
+        if not reaches_model:
+            return
+        for key, t in field_types(agent.inputs).items():
+            ref = t.item if t.kind == "list" and t.item is not None else t
+            if ref.kind != "model":
                 continue
-            for key, t in field_types(agent.inputs).items():
-                ref = t.item if t.kind == "list" and t.item is not None else t
-                if ref.kind != "model":
-                    continue
-                secure = self.cat.secure_fields.get(ref.name or "")
-                if secure:
-                    self.out.error(
-                        "V020",
-                        self.loc(agent.id, "inputs", key),
-                        f"'{key}' carries secure fields {sorted(secure)} of {ref.name} into a model — "
-                        f"pass only the fields it needs, or set policy.allow_secure_to_llm",
-                    )
+            secure = self.cat.secure_fields.get(ref.name or "")
+            if secure:
+                self.out.error(
+                    "V020",
+                    self.loc(agent.id, "inputs", key),
+                    f"'{key}' carries secure fields {sorted(secure)} of {ref.name} into a model — "
+                    f"pass only the fields it needs, or set policy.allow_secure_to_llm",
+                )
 
     def check_transaction(self) -> None:
         """V021: a per_run transaction cannot wait — no human agents, no

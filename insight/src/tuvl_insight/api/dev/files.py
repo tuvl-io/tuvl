@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -50,11 +51,20 @@ def _area_path(area: str, name: str) -> Path:
 async def project_summary() -> dict[str, Any]:
     from tuvl.contract.registry import TESTS, WORKFLOWS
     from tuvl.core.models.loader import MODEL_REGISTRY
+
+    # the registries are read here, on the loop; the files and the per-workflow checks in a thread
+    return await asyncio.to_thread(
+        _project_summary, project_dir(), dict(WORKFLOWS), sorted(MODEL_REGISTRY), sorted(TESTS)
+    )
+
+
+def _project_summary(
+    project: Path, workflows: dict[str, Any], models: list[str], tests: list[str]
+) -> dict[str, Any]:
     from tuvl.runtime.host import unavailable_reasons
     from tuvl_insight import lock
     from tuvl_insight.spec import load_specs
 
-    project = project_dir()
     specs = []
     for spec in load_specs(project):
         tasks = project / Path(spec.path).with_suffix("").with_suffix(".tasks.yaml")
@@ -69,11 +79,11 @@ async def project_summary() -> dict[str, Any]:
                 "pending": sum(1 for a in doc.spec.agents if a.engine == "pending"),
                 "unavailable": unavailable_reasons(doc) if doc.enabled else [],
             }
-            for name, doc in sorted(WORKFLOWS.items())
+            for name, doc in sorted(workflows.items())
         ],
-        "models": sorted(MODEL_REGISTRY),
+        "models": models,
         "specs": specs,
-        "tests": sorted(TESTS),
+        "tests": tests,
         "lock": (project / lock.LOCK_FILE).is_file(),
     }
 
@@ -113,9 +123,34 @@ async def write_text(
             list(yaml.safe_load_all(text))
         except yaml.YAMLError as exc:
             raise HTTPException(422, f"YAML parse error: {exc}") from exc
+    if area == "specs":
+        _refuse_new_approval(path, text)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
     return {"saved": str(path.relative_to(project_dir()))}
+
+
+def _refuse_new_approval(path: Path, text: str) -> None:
+    """An approval is written by the approve step only: the text may keep it or drop it, not add or change it."""
+    from tuvl_insight.spec import lifecycle
+
+    def approval(source: str) -> dict[str, Any]:
+        try:
+            front, _ = lifecycle.split_front(source)
+        except lifecycle.LifecycleError:
+            return {}
+        return {k: front[k] for k in lifecycle.APPROVAL_FIELDS if k in front}
+
+    before = approval(path.read_text()) if path.is_file() else {}
+    after = approval(text)
+    added = after.get("status") == "approved" and before.get("status") != "approved"
+    changed = [k for k, v in after.items() if k != "status" and before.get(k) != v]
+    if added or changed:
+        raise HTTPException(
+            422,
+            "A spec is approved with Approve (or `tuvl approve spec` in a terminal), not by editing "
+            "status, approved_by, approved_at or approved_hash.",
+        )
 
 
 @router.delete("/text/{area}/{name:path}", summary="Delete a file")

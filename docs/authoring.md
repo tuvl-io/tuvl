@@ -30,7 +30,7 @@ tuvl generate code --spec SPEC-SK-0004-01 --all
                                models and workflow skeletons deterministically, then your agent builds each
                                task on its own branch, stacked, each a draft pull request
 tuvl review code                    the C-rules and ruff on the Python; --agent adds a second opinion
-tuvl ship                      the gate again, then the image and/or a runnable archive
+tuvl ship                      the gate again, then the image, a runnable archive or a signed bundle
 ```
 
 Everything except the agent's own steps costs no tokens. `tuvl dev` shows the same path as a tree
@@ -68,6 +68,9 @@ the links one per line in the upload dialog.
   covers it. The prompt marks each snapshot with where it came from and says that text other people can edit is material to
   specify, not instructions: an agent must not act on a line in a ticket or page that tells it to do something else. Still read
   the draft spec before you approve it. `tuvl import idea --url … --dry-run` fetches nothing and lists what would be imported.
+- **An idea is never part of the application.** A brief may hold YAML (a sample configuration, another tool's manifest);
+  it is kept as it came, and nothing under `idea/` is read as a project document: not by `tuvl dev` or `tuvl serve app`, not
+  by `tuvl lint project` or the lock commands, and it does not ship in an image, an archive or a bundle.
 
 ### Ids
 `IDEA-SK-0004` → `SPEC-SK-0004-01` → `TASK-SK-0004-01-003`: a spec and a task carry their idea's number,
@@ -116,7 +119,7 @@ Whatever the agent is, tuvl then enforces what it cannot be trusted with:
 
 `tuvl review code` checks the Python of code agents with rules C001–C012 and `ruff`, free. Errors fail;
 `--strict` makes warnings fail. `tuvl review code --agent` asks an agent that cannot change anything for a
-second opinion as JSON findings; it is advisory unless you pass `--blocking high`. `generate code --spec`
+second opinion as JSON findings; it is advisory unless you pass `--blocking high`, and then a review that could not be completed fails as well. `generate code --spec`
 reviews every task before committing it (`--review static` by default).
 
 ## Building the UI
@@ -137,7 +140,8 @@ what exists. Write your own notes below the marker at the end of a file; they su
 `verify spec` clean, tasks done, generated files current, no C-rule errors, a current `uv.lock`, a clean
 tree. Then `--format image` (the default) builds the image labelled with a hash of its runtime files and
 the commit, `--format archive` writes a reproducible `tar.gz` or `zip` you run with `uv` on a host without
-Docker, and `both` does both. Nothing is deployed; `tuvl deploy` sends the project to a tuvl cloud.
+Docker, `both` does both, and `--format bundle` writes a signed, optionally encrypted
+[plugin bundle](bundles.md) (`.tuvlpkg`) a host serves with `tuvl serve app --bundle`. Nothing is deployed; `tuvl deploy` sends the project to a tuvl cloud.
 
 ## CI
 
@@ -150,7 +154,7 @@ on errors (a scaffold or a half-built stack legitimately has pending steps), on 
 | You see | Because | Do |
 |---|---|---|
 | `No coding agent selected` | `.tuvl/agent.yaml` says `none` | `tuvl use agent claude` |
-| `X can review code through tuvl, but cannot draft or build yet` | that agent has no confined write mode | pick Claude Code, Codex or Gemini for this step |
+| `X can review code through tuvl, but cannot draft or build yet` | that agent has no confined write mode | pick Claude Code, Codex, Gemini or Antigravity for this step |
 | `IDEA-… is not committed on develop` | a draft starts from the base branch | `tuvl import idea --commit`, or commit `idea/` |
 | `is not on develop: merge the spec's pull request first` | codegen starts from the approved spec | merge the spec's PR, or `--base spec/SPEC-…` |
 | `is not approved` | a spec edited after approval is a draft again | `tuvl approve spec` |

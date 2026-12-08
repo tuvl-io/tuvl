@@ -4,7 +4,6 @@ import os
 import re
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from typing import Any
-from urllib.parse import quote_plus
 
 import sqlalchemy as sa
 from fastapi import Request
@@ -31,10 +30,13 @@ from tuvl.core.models.tables import table_of
 # reaches the database driver.
 _TENANT_ID_RE = re.compile(r"^[A-Za-z0-9_\-]{1,128}$")
 
+
 # Pool defaults applied to every engine — keeps long-idle connections from
 # being silently severed by cloud Postgres idle-timeout policies.
-_POOL_RECYCLE_SECONDS = int(os.environ.get("TUVL_DB_POOL_RECYCLE", "1800"))
-_POOL_TIMEOUT_SECONDS = int(os.environ.get("TUVL_DB_POOL_TIMEOUT", "30"))
+def _pool_seconds(name: str, default: str) -> int:
+    from tuvl.core import env as runtime_env
+
+    return int(runtime_env.get(name) or default)
 
 
 class PostgresStartupError(Exception):
@@ -69,12 +71,63 @@ _VECTOR_STORE_READY: bool = False
 _VECTOR_DS: str = ""
 
 
-def _get_dsn(conn: dict, driver: str) -> str:
-    password = quote_plus(str(conn["password"]))
-    return (
-        f"postgresql+{driver}://{conn['username']}:{password}"
-        f"@{conn['host']}:{conn['port']}/{conn['database']}"
+def _get_dsn(conn: dict, driver: str, *, host: str | None = None) -> str:
+    """The SQLAlchemy URL of a ``connection`` block: a standard ``url``, or its parts.
+
+    A ``host`` that is a directory path is a Unix socket directory (``?host=/run/postgresql``).
+    """
+    from sqlalchemy.engine import URL, make_url
+
+    if conn.get("url"):
+        url = make_url(str(conn["url"]))
+        url = url.set(drivername=f"postgresql+{driver}")
+        if host is not None:
+            url = url.set(host=host)
+        return url.render_as_string(hide_password=False)
+    host = host if host is not None else str(conn.get("host", "localhost"))
+    port = int(conn.get("port") or 5432)
+    username = None if conn.get("username") is None else str(conn["username"])
+    password = None if conn.get("password") is None else str(conn["password"])
+    database = None if conn.get("database") is None else str(conn["database"])
+    socket = host.startswith("/")
+    url = URL.create(
+        f"postgresql+{driver}",
+        username=username,
+        password=password,
+        database=database,
+        host=None if socket else host,
+        port=None if socket else port,
+        query={"host": host, "port": str(port)} if socket else {},
     )
+    return url.render_as_string(hide_password=False)
+
+
+def connect_arguments(spec: dict) -> dict[str, Any]:
+    """The driver's connect arguments of a datasource ``spec``: its ``pooling.connect_args``, with the
+    common asyncpg ones also read from ``pooling`` itself."""
+    pool = spec.get("pooling", {})
+    connect_args = dict(pool.get("connect_args", {}))
+    if spec.get("driver", "asyncpg") == "asyncpg":
+        if "command_timeout" in pool and "command_timeout" not in connect_args:
+            connect_args["command_timeout"] = float(pool["command_timeout"])
+        if "server_settings" in pool and "server_settings" not in connect_args:
+            connect_args["server_settings"] = pool["server_settings"]
+        # 0 for PgBouncer in transaction mode: prepared statements do not survive it.
+        if "statement_cache_size" in pool and "statement_cache_size" not in connect_args:
+            connect_args["statement_cache_size"] = int(pool["statement_cache_size"])
+        if "ssl" in pool and "ssl" not in connect_args:
+            connect_args["ssl"] = pool["ssl"]
+    return connect_args
+
+
+def _where(conn: dict) -> str:
+    """Host and database of a connection block, for logs: never the password."""
+    if conn.get("url"):
+        from sqlalchemy.engine import make_url
+
+        url = make_url(str(conn["url"]))
+        return f"{url.host or url.query.get('host', '')}/{url.database or ''}"
+    return f"{conn.get('host', '')}:{conn.get('port', '')}/{conn.get('database', '')}"
 
 
 # ── Transaction-scoped tenant isolation (Phase 0) ────────────────────────────
@@ -166,27 +219,17 @@ def _build_engines() -> None:
 
         pool_size = int(pool.get("min_size", 5))
         max_overflow = max(0, int(pool.get("max_size", 20)) - pool_size)
-        connect_args = dict(pool.get("connect_args", {}))
-
-        # Convenience for common asyncpg timeouts since it's the default driver
-        if driver == "asyncpg":
-            if "command_timeout" in pool and "command_timeout" not in connect_args:
-                connect_args["command_timeout"] = float(pool["command_timeout"])
-            if "server_settings" in pool and "server_settings" not in connect_args:
-                connect_args["server_settings"] = pool["server_settings"]
+        connect_args = connect_arguments(spec)
 
         logger.info(
             "postgres.engine.building",
             pid=pid,
             datasource=ds_name,
-            host=conn["host"],
-            port=conn["port"],
-            database=conn["database"],
+            where=_where(conn),
         )
 
         rw_dsn = _get_dsn(conn, driver)
-        ro_conn = {**conn, "host": conn.get("ro_host", conn["host"])}
-        ro_dsn = _get_dsn(ro_conn, driver)
+        ro_dsn = _get_dsn(conn, driver, host=conn.get("ro_host"))
 
         # Allow skipping the QueuePool completely (e.g. for PgBouncer / serverless)
         poolclass_name = pool.get("poolclass", "QueuePool")
@@ -199,8 +242,8 @@ def _build_engines() -> None:
             pool_kwargs = {
                 "pool_size": pool_size,
                 "max_overflow": max_overflow,
-                "pool_recycle": _POOL_RECYCLE_SECONDS,
-                "pool_timeout": _POOL_TIMEOUT_SECONDS,
+                "pool_recycle": _pool_seconds("TUVL_DB_POOL_RECYCLE", "1800"),
+                "pool_timeout": _pool_seconds("TUVL_DB_POOL_TIMEOUT", "30"),
             }
             pool_desc = f"{pool_size}…{pool_size + max_overflow}"
 
@@ -215,7 +258,7 @@ def _build_engines() -> None:
         _sessions_rw[ds_name] = async_sessionmaker(
             _engines_rw[ds_name], class_=AsyncSession, expire_on_commit=False
         )
-        if conn.get("ro_host") and conn["ro_host"] != conn["host"]:
+        if conn.get("ro_host") and conn["ro_host"] != conn.get("host"):
             _engines_ro[ds_name] = create_async_engine(
                 ro_dsn,
                 echo=False,
@@ -607,6 +650,58 @@ async def _has_column(conn: AsyncConnection, table: str, column: str) -> bool:
     return found.first() is not None
 
 
+def _expected_pg_type(column: Any) -> str | None:
+    """The catalog's ``data_type`` for a model column whose type changed in 2.2, or ``None``."""
+    kind = column.type
+    kind = getattr(kind, "impl", kind) if isinstance(kind, sa.TypeDecorator) else kind
+    if isinstance(kind, sa.BigInteger):
+        return "bigint"
+    if isinstance(kind, sa.Numeric) and not isinstance(kind, sa.Float):
+        return "numeric"
+    return None
+
+
+async def warn_column_type_drift(engine: AsyncEngine, tables: list[Any]) -> None:
+    """Log each ``bigint`` / ``numeric`` model column that an existing table holds with another type.
+
+    ``create_all`` never alters a column: a table made before 2.2 keeps ``integer`` / ``double precision``
+    until it is altered by hand (CHANGELOG, "Read before upgrading").
+    """
+    wanted = {
+        (t.name, c.name): pg
+        for t in tables
+        for c in t.columns
+        if (pg := _expected_pg_type(c)) is not None
+    }
+    if not wanted:
+        return
+    try:
+        async with engine.connect() as conn:
+            rows = (
+                await conn.execute(
+                    text(
+                        "SELECT table_name, column_name, data_type FROM information_schema.columns "
+                        "WHERE table_schema = current_schema() AND table_name = ANY(:t)"
+                    ),
+                    {"t": sorted({t for t, _ in wanted})},
+                )
+            ).all()
+    except SQLAlchemyError as exc:
+        logger.warning("models.column_types.unchecked", error=str(exc))
+        return
+    for table, column, found in rows:
+        expected = wanted.get((table, column))
+        if expected is not None and found != expected:
+            logger.warning(
+                "models.column_type.differs",
+                table=table,
+                column=column,
+                found=found,
+                expected=expected,
+                hint=f'ALTER TABLE "{table}" ALTER COLUMN "{column}" TYPE {expected.upper()}',
+            )
+
+
 async def ensure_iam_indexes(engine: AsyncEngine) -> None:
     """Make an email one identity whatever its case: a unique index on ``lower(email)``.
 
@@ -644,9 +739,27 @@ async def ensure_iam_columns(conn: AsyncConnection) -> None:
     """Add the columns IAM tables gained after a database was first booted (``create_all`` never alters).
 
     Idempotent. Roles can be disabled since 2.1; an older database has no ``is_active`` on its roles.
+    Users carry ``email_verified`` since 2.2.
     """
-    from tuvl.core.auth.models import IAMRole
+    from tuvl.core.auth.models import IAMRole, IAMUser
 
+    users = table_of(IAMUser).name
+    if await _has_column(conn, users, "email") and not await _has_column(
+        conn, users, "email_verified"
+    ):
+        await conn.execute(
+            text(
+                f'ALTER TABLE "{users}" ADD COLUMN IF NOT EXISTS '
+                "email_verified BOOLEAN NOT NULL DEFAULT false"
+            )
+        )
+        # accounts an administrator made or gave a password; one a federated sign-in made is marked at its next
+        await conn.execute(
+            text(
+                f'UPDATE "{users}" SET email_verified = true '
+                "WHERE federated_provider IS NULL OR hashed_password IS NOT NULL"
+            )
+        )
     roles = table_of(IAMRole).name
     if not await _has_column(conn, roles, "is_active"):
         await conn.execute(
@@ -700,6 +813,7 @@ async def init_db() -> None:
             "Creating tables on datasource", datasource=ds_name, pid=pid, tables=table_names
         )
         await ensure_schema(engine, tables)
+        await warn_column_type_drift(engine, tables)
         logger.info("Schema ready", datasource=ds_name, pid=pid)
 
     # Always create IAM tables on the primary datasource when it exists.
@@ -715,6 +829,7 @@ async def init_db() -> None:
             IAMUser,
             IAMUserRole,
         )
+        from tuvl.core.oidc.models import CLIENT_TABLES, PROVIDER_TABLES
 
         iam_tables = [
             table_of(IAMUser),
@@ -726,6 +841,7 @@ async def init_db() -> None:
             table_of(IAMRevokedToken),
             table_of(IAMLoginAttempt),
             table_of(IAMOAuthState),
+            *(table_of(t) for t in (*PROVIDER_TABLES, *CLIENT_TABLES)),
         ]
         await ensure_schema(_engines_rw[_PRIMARY_DS], iam_tables, extra=ensure_iam_columns)
         await ensure_iam_indexes(_engines_rw[_PRIMARY_DS])
@@ -766,8 +882,13 @@ async def init_db() -> None:
     from tuvl.core.config import settings as _cfg
 
     _preferred = _cfg.vector_datasource or _PRIMARY_DS
-    # Fall back to _PRIMARY_DS if the preferred DS was not actually built.
-    _VECTOR_DS = _preferred if _preferred in _engines_rw else _PRIMARY_DS
+    if _cfg.vector_datasource and _preferred not in _engines_rw:
+        # the vectors would quietly go to the primary database instead
+        raise PostgresStartupError(
+            f"spec.vector_datasource names '{_preferred}', which is not a declared Postgres datasource "
+            f"(declared: {', '.join(sorted(_engines_rw)) or 'none'})"
+        )
+    _VECTOR_DS = _preferred
     if _VECTOR_DS in _engines_rw:
         from tuvl.core.models.system import _PGVECTOR_AVAILABLE, SystemVectorStore
 
@@ -870,7 +991,36 @@ async def ensure_tenant_columns() -> list[str]:
                         f'CREATE INDEX IF NOT EXISTS "ix_{name}_tenant_id" ON "{name}" (tenant_id)'
                     )
                 )
+        if "tuvl_system_artifacts" in existing:
+            await _artifact_versions_per_tenant(conn)
     return names
+
+
+async def _artifact_versions_per_tenant(conn: AsyncConnection) -> None:
+    """An uploaded artifact's version is unique within its tenant: replace the constraint a database
+    made before that still has, which let one tenant's ``triage`` v1 refuse another's."""
+    from tuvl.core.bootstrap import ARTIFACT_TENANT_CONSTRAINT
+
+    constraints = {
+        row[0]
+        for row in await conn.execute(
+            text(
+                "SELECT conname FROM pg_constraint "
+                "WHERE conrelid = to_regclass('tuvl_system_artifacts')"
+            )
+        )
+    }
+    if "uq_tuvl_artifact_version" in constraints:
+        await conn.execute(
+            text("ALTER TABLE tuvl_system_artifacts DROP CONSTRAINT uq_tuvl_artifact_version")
+        )
+    if ARTIFACT_TENANT_CONSTRAINT not in constraints:
+        await conn.execute(
+            text(
+                f"ALTER TABLE tuvl_system_artifacts ADD CONSTRAINT {ARTIFACT_TENANT_CONSTRAINT} "
+                "UNIQUE (tenant_id, name, version)"
+            )
+        )
 
 
 async def get_primary_rw_session() -> AsyncGenerator[AsyncSession]:

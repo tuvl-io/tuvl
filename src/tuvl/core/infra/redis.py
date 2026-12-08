@@ -46,9 +46,8 @@ _redis_available: bool = False
 class RedisRequiredButUnavailableError(RuntimeError):
     """Raised at startup when Redis is configured + required but unreachable.
 
-    Fail-closed is the safe production default — without Redis, token
-    revocation and OAuth state degrade to per-process memory which silently
-    breaks logout / refresh / login flows across workers.
+    Without it the process would keep token revocation, session ends and
+    OAuth state in Postgres, which the deployment chose not to rely on.
     """
 
 
@@ -66,6 +65,20 @@ def _redis_entries() -> list[tuple[str, dict[str, Any]]]:
     )
 
 
+def redis_url_target(url: str) -> tuple[str, int, int]:
+    """``(host or socket path, port, db)`` of a ``redis://``, ``rediss://`` or ``unix://`` URL, for logs."""
+    from urllib.parse import parse_qs, urlsplit
+
+    parts = urlsplit(url)
+    if parts.scheme not in ("redis", "rediss", "unix"):
+        raise ValueError(f"unsupported Redis URL scheme {parts.scheme!r}")
+    if parts.scheme == "unix":
+        db = parse_qs(parts.query).get("db", ["0"])[0]
+        return parts.path, 0, int(db or 0)
+    db_path = parts.path.lstrip("/")
+    return parts.hostname or "localhost", parts.port or 6379, int(db_path or 0)
+
+
 def redis_configured() -> bool:
     """Whether the project declares a ``type: redis`` datasource (reachable or not)."""
     return bool(_redis_entries())
@@ -78,12 +91,12 @@ async def init_redis() -> None:
 
     Behaviour
     ---------
-    - No Redis datasource configured → log info, continue with in-memory fallback.
+    - No Redis datasource configured → log info, continue with Postgres.
     - Redis configured + reachable    → connect, ready.
     - Redis configured + unreachable + ``settings.tuvl_require_redis`` is True
       → raise ``RedisRequiredButUnavailableError`` so the process refuses to boot.
     - Redis configured + unreachable + ``tuvl_require_redis`` is False
-      → log warning and fall back to Postgres (revocation and session end; OAuth state stays in memory).
+      → log warning and fall back to Postgres (revocation, session end and OAuth state).
     """
     global _redis_client, _redis_available
 
@@ -127,15 +140,24 @@ async def init_redis() -> None:
         )
         return
 
+    url = str(conn.get("url") or "")
+    if url:
+        host, port, db = redis_url_target(url)
     try:
-        client = aioredis.Redis(
-            host=host,
-            port=port,
-            db=db,
-            password=password,
-            decode_responses=True,
-            socket_connect_timeout=3,
-            socket_timeout=3,
+        client = (
+            aioredis.from_url(
+                url, decode_responses=True, socket_connect_timeout=3, socket_timeout=3
+            )
+            if url
+            else aioredis.Redis(
+                host=host,
+                port=port,
+                db=db,
+                password=password,
+                decode_responses=True,
+                socket_connect_timeout=3,
+                socket_timeout=3,
+            )
         )
         await cast(
             "Awaitable[bool]", client.ping()

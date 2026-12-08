@@ -153,6 +153,15 @@ def test_ship_splits_secrets_from_plain_values(tmp_path):
     assert ENGINE_CATALOG["TUVL_SIGNING_KEY"].secret
 
 
+def test_the_openid_provider_settings_are_in_the_engine_catalog():
+    from tuvl.core.config import Settings
+    from tuvl.core.oidc.keys import ENV_VAR
+
+    names = {f.upper() for f in Settings.model_fields if f.startswith("tuvl_oidc_")} | {ENV_VAR}
+    assert names <= set(ENGINE_CATALOG)
+    assert [n for n in names if ENGINE_CATALOG[n].secret] == [ENV_VAR]
+
+
 # ── .env ──────────────────────────────────────────────────────────────────────
 
 

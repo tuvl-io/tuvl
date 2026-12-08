@@ -21,7 +21,7 @@ from tuvl.contract.schema import TestDocument
 
 _FRONT = re.compile(r"\A---[ \t]*\n(.*?)\n---[ \t]*(?:\n|\Z)", re.S)
 _HEADING = re.compile(r"^(#{1,2})[ \t]+(.+?)[ \t#]*$")
-_FENCE = re.compile(r"^[ \t]*(```+|~~~+)[ \t]*([\w-]*)")
+_FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
 _EXAMPLE_LANG = "tuvl-example"
 _HASH_LEN = 12
 
@@ -61,6 +61,34 @@ class Spec:
         return next((s for s in self.sections if s.anchor == anchor), None)
 
 
+@dataclass(frozen=True)
+class Fence:
+    start: int  # index of the opening line
+    end: int  # index of the closing line; the number of lines when it is never closed
+    info: str  # the first word of the info string
+
+
+def code_fences(lines: list[str]) -> list[Fence]:
+    """Fenced code blocks as CommonMark reads them, which is how a reviewer sees the spec.
+
+    A backtick line whose info string holds a backtick is text (inline code), not a fence; a fence
+    closes on a line of the same character, at least as long, with nothing after it.
+    """
+    out: list[Fence] = []
+    i = 0
+    while i < len(lines):
+        opened = _FENCE.match(lines[i])
+        if opened is None or (opened.group(1)[0] == "`" and "`" in opened.group(2)):
+            i += 1
+            continue
+        marker, info = opened.group(1), opened.group(2).split()
+        close = re.compile(rf"^[ \t]*{re.escape(marker[0])}{{{len(marker)},}}[ \t]*$")
+        end = next((j for j in range(i + 1, len(lines)) if close.match(lines[j])), len(lines))
+        out.append(Fence(i, end, info[0] if info else ""))
+        i = end + 1
+    return out
+
+
 def content_hash(text: str) -> str:
     """Hash of *text* that ignores trailing spaces and blank-line runs."""
     lines = [line.rstrip() for line in text.strip().splitlines()]
@@ -94,31 +122,16 @@ def parse_text(text: str, *, path: str = "<spec>", default_name: str = "spec") -
         path=path, name=str(front.get("name") or default_name), front=front, hash=content_hash(text)
     )
     lines = body.splitlines()
+    fences = code_fences(lines)
+    if fences and fences[-1].end == len(lines):
+        raise SpecError(f"{path}:{offset + fences[-1].start + 1}: unclosed code fence")
+    fenced = {i for f in fences for i in range(f.start, f.end + 1)}
     headings: list[tuple[int, int, str]] = []  # (index, level, title)
-    examples: list[tuple[int, list[str]]] = []
-    fence: str | None = None
-    block: list[str] | None = None
-    start = 0
     for i, line in enumerate(lines):
-        opened = _FENCE.match(line)
-        if fence is None:
-            if opened:
-                fence = opened.group(1)
-                if opened.group(2) == _EXAMPLE_LANG:
-                    block, start = [], i
-                continue
-            heading = _HEADING.match(line)
-            if heading:
-                headings.append((i, len(heading.group(1)), heading.group(2).strip()))
-        elif opened and opened.group(1).startswith(fence) and not opened.group(2):
-            fence = None
-            if block is not None:
-                examples.append((start, block))
-                block = None
-        elif block is not None:
-            block.append(line)
-    if fence is not None:
-        raise SpecError(f"{path}:{offset + start + 1}: unclosed code fence")
+        heading = None if i in fenced else _HEADING.match(line)
+        if heading:
+            headings.append((i, len(heading.group(1)), heading.group(2).strip()))
+    examples = [(f.start, lines[f.start + 1 : f.end]) for f in fences if f.info == _EXAMPLE_LANG]
 
     seen: dict[str, int] = {}
     for n, (index, level, title) in enumerate(headings):

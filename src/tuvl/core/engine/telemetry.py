@@ -41,6 +41,8 @@ from typing import Any
 
 import structlog
 
+from tuvl.core import env as runtime_env
+
 logger = structlog.get_logger(__name__)
 
 _initialized = False
@@ -105,8 +107,55 @@ def _load_yaml_config() -> dict:
         # Support full-structured (kind/version/metadata/spec) and legacy
         # flat formats.
         return raw.get("spec", raw) if isinstance(raw, dict) else {}
-    except Exception:
+    except Exception as exc:
+        logger.warning("telemetry.config.unreadable", path=str(path), error=str(exc))
         return {}
+
+
+def _without_secrets(inner: Any) -> Any:
+    """A span processor that replaces installed secret values before *inner* sees a span."""
+    from opentelemetry.sdk.trace import Event, ReadableSpan, SpanProcessor
+    from opentelemetry.trace import Status
+
+    def clean(span: Any) -> Any:
+        if not runtime_env.secret_values():
+            return span
+        description = span.status.description
+        return ReadableSpan(
+            name=runtime_env.redact(span.name),
+            context=span.context,
+            parent=span.parent,
+            resource=span.resource,
+            attributes=runtime_env.redact(dict(span.attributes or {})),
+            events=[
+                Event(e.name, runtime_env.redact(dict(e.attributes or {})), e.timestamp)
+                for e in span.events
+            ],
+            links=span.links,
+            kind=span.kind,
+            status=Status(
+                span.status.status_code,
+                runtime_env.redact(description) if description else None,
+            ),
+            start_time=span.start_time,
+            end_time=span.end_time,
+            instrumentation_scope=span.instrumentation_scope,
+        )
+
+    class Redacting(SpanProcessor):
+        def on_start(self, span: Any, parent_context: Any = None) -> None:
+            inner.on_start(span, parent_context)
+
+        def on_end(self, span: Any) -> None:
+            inner.on_end(clean(span))
+
+        def shutdown(self) -> None:
+            inner.shutdown()
+
+        def force_flush(self, timeout_millis: int = 30000) -> bool:
+            return bool(inner.force_flush(timeout_millis))
+
+    return Redacting()
 
 
 def init_telemetry() -> None:
@@ -120,8 +169,6 @@ def init_telemetry() -> None:
     """
     global _initialized
 
-    import os
-
     from tuvl.core.config import settings
 
     if settings.tuvl_dev_mode:
@@ -132,7 +179,7 @@ def init_telemetry() -> None:
     file_cfg = _load_yaml_config()
 
     enabled = settings.tuvl_telemetry_enabled
-    if "TUVL_TELEMETRY_ENABLED" not in os.environ and "enabled" in file_cfg:
+    if "TUVL_TELEMETRY_ENABLED" not in runtime_env.environ() and "enabled" in file_cfg:
         enabled = bool(file_cfg["enabled"])
 
     if not enabled:
@@ -145,16 +192,16 @@ def init_telemetry() -> None:
 
     endpoint = settings.otlp_endpoint
     if (
-        "TUVL_OTLP_ENDPOINT" not in os.environ
-        and "OTEL_EXPORTER_OTLP_ENDPOINT" not in os.environ
+        "TUVL_OTLP_ENDPOINT" not in runtime_env.environ()
+        and "OTEL_EXPORTER_OTLP_ENDPOINT" not in runtime_env.environ()
         and "otlp_endpoint" in file_cfg
     ):
         endpoint = str(file_cfg["otlp_endpoint"])
 
     protocol = settings.otlp_protocol
     if (
-        "TUVL_OTLP_PROTOCOL" not in os.environ
-        and "OTEL_EXPORTER_OTLP_PROTOCOL" not in os.environ
+        "TUVL_OTLP_PROTOCOL" not in runtime_env.environ()
+        and "OTEL_EXPORTER_OTLP_PROTOCOL" not in runtime_env.environ()
         and "otlp_protocol" in file_cfg
     ):
         protocol = str(file_cfg["otlp_protocol"])
@@ -167,7 +214,7 @@ def init_telemetry() -> None:
     span_exporter, metric_exporter = build_exporters(protocol, endpoint)
 
     service_name = settings.tuvl_service_name
-    if "TUVL_SERVICE_NAME" not in os.environ and "service_name" in file_cfg:
+    if "TUVL_SERVICE_NAME" not in runtime_env.environ() and "service_name" in file_cfg:
         service_name = str(file_cfg["service_name"])
 
     _initialized = True
@@ -185,7 +232,7 @@ def init_telemetry() -> None:
     )
 
     provider = TracerProvider(resource=resource)
-    provider.add_span_processor(BatchSpanProcessor(span_exporter))
+    provider.add_span_processor(_without_secrets(BatchSpanProcessor(span_exporter)))
     trace.set_tracer_provider(provider)
 
     # Metrics — loop agents and hooks emit counters (iterations, tool calls,

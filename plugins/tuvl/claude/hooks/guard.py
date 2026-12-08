@@ -1,7 +1,10 @@
 """PreToolUse on Bash: deny destructive commands, ask the person before outward ones.
 
 Commands matching neither list fall through to the session's normal permission rules.
+Runs on the python3 a Mac ships with (3.9).
 """
+
+from __future__ import annotations
 
 import json
 import re
@@ -26,6 +29,7 @@ ASK = [
     (r"\bdocker\s+(pull|load)\b", "downloads a Docker image (disk space)"),
     (r"\btuvl\s+approve\b", "records an approval: the person's decision"),
     (r"\btuvl\s+(deploy|register)\b", "publishes the project"),
+    (r"\btuvl\s+ship\b.*--format[\s=]+bundle\b", "signs a plugin bundle with your private key"),
     (r"\btuvl\s+upgrade\s+self\b(?!.*--check)", "changes the installed tuvl"),
     (
         r"\bgh\s+api\b.*pending_deployments",
@@ -39,14 +43,13 @@ ASK = [
 ]
 
 
-#: Read-only checks the agent runs freely. Matched against the whole command, which must be a single
+#: Checks the agent runs freely: none of them loads anything of the project in the folder. tuvl lint,
+#: verify, check, list and show import the project's Python or start the commands it names, so they are
+#: left to the person's own permission rules. Matched against the whole command, which must be a single
 #: command: any shell operator or substitution sends it to the normal permission rules instead.
 ALLOW = [
     r"tuvl (--version|-v)",
-    r"tuvl check system( --json)?",
     r"tuvl upgrade self --check( --pre)?( --json)?( --pre)?",
-    r"tuvl (lint|verify) [a-z-]+( [\w./-]+)*( --json| --strict)*",
-    r"tuvl (list|show) [a-z-]+( [\w./-]+)*( --json)?",
     r"command -v (tuvl|uv|python3|docker)",
     r"(uv|docker|python3) --version",
     r"uv tool list",
@@ -71,9 +74,14 @@ def decide(command: str) -> tuple[str, str] | None:
 
 
 def main() -> None:
-    event = json.load(sys.stdin)
-    command = (event.get("tool_input") or {}).get("command", "")
-    verdict = decide(command)
+    try:
+        verdict = decide(_command(sys.stdin.read()))
+    except Exception as exc:  # noqa: BLE001 - a guard that cannot decide must block, not vanish
+        print(
+            f"tuvl guard could not check this command ({exc!r}); fix or disable the guard.",
+            file=sys.stderr,
+        )
+        sys.exit(2)
     if verdict:
         decision, reason = verdict
         print(
@@ -87,6 +95,14 @@ def main() -> None:
                 }
             )
         )
+
+
+def _command(raw: str) -> str:
+    event = json.loads(raw)
+    command = (event.get("tool_input") or {}).get("command", "")
+    if not isinstance(command, str):
+        raise TypeError("tool_input.command is not text")
+    return command
 
 
 if __name__ == "__main__":

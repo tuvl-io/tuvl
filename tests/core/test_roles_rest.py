@@ -17,7 +17,10 @@ from sqlalchemy.pool import StaticPool
 from sqlmodel import SQLModel
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from tuvl.api.auth import run_denial
+from tuvl.contract.schema import WorkflowDocument
 from tuvl.core.auth import iam_service
+from tuvl.core.auth.access import decode_token, user_from_claims
 from tuvl.core.auth.blacklist import token_blacklist
 from tuvl.core.auth.models import (
     IAMLoginAttempt,
@@ -29,15 +32,19 @@ from tuvl.core.auth.models import (
     IAMUserRole,
 )
 from tuvl.core.auth.roles_router import roles_router
+from tuvl.core.auth.schemas import TokenUser
 from tuvl.core.auth.token import mint_token
+from tuvl.runtime import human
+from tuvl.runtime.models import SystemApproval
 
 pytestmark = pytest.mark.asyncio
 
 
-def _token(*scopes: str) -> dict[str, str]:
+def _token(*scopes: str, groups: tuple[str, ...] = (), sub: str | None = None) -> dict[str, str]:
+    subject = sub or str(uuid.uuid4())
     return {
         "Authorization": "Bearer "
-        + mint_token(str(uuid.uuid4()), [], list(scopes), ttl_seconds=300)
+        + mint_token(subject, list(groups), list(scopes), ttl_seconds=300)
     }
 
 
@@ -189,7 +196,7 @@ async def test_members_and_candidates_page_by_email(app, db):
 
 async def test_add_is_idempotent_and_remove_ends_the_users_sessions(app, db):
     role, user = await _role(db, "reviewers", ["reports:read"]), await _user(db, "a@x.io")
-    h = _token(*MANAGER)
+    h = _token(*MANAGER, groups=("reviewers",))
     url = f"/auth/roles/{role}/members/{user}"
     assert (await _call(app, "PUT", url, headers=h)).status_code == 204
     assert (await _call(app, "PUT", url, headers=h)).status_code == 204
@@ -230,6 +237,84 @@ async def test_a_manager_cannot_hand_out_access_they_do_not_hold(app, db):
     ).status_code == 204
 
 
+async def test_a_manager_changes_only_a_role_they_hold_themselves(app, db):
+    """A role's name is also a group: `cfo` grants no scope and is what an approval and a trigger ask for."""
+    cfo = await _role(db, "cfo", [])
+    office = await _role(db, "office", ["roles:manage", "approvals:decide"])
+    manager, other = await _user(db, "office@x.io"), await _user(db, "b@x.io")
+    await _assign(db, manager, office)
+
+    async def signed_in() -> TokenUser:
+        async with AsyncSession(db, expire_on_commit=False) as s:
+            token = await iam_service.build_token_for_user(s, await s.get(IAMUser, manager))
+        return user_from_claims(decode_token(token))
+
+    workflow = WorkflowDocument.model_validate(
+        {
+            "kind": "Workflow",
+            "version": "tuvl/v2",
+            "metadata": {"name": "pay", "required_group": "cfo"},
+            "spec": {
+                "trigger": {"http": {"path": "/t/pay", "method": "POST"}},
+                "agents": [
+                    {
+                        "id": "a",
+                        "description": "a",
+                        "engine": "code",
+                        "code": {"run": "a"},
+                        "routes": {"default": "END"},
+                    }
+                ],
+            },
+        }
+    )
+    approval = SystemApproval(
+        run_id=uuid.uuid4(),
+        agent_id="sign",
+        kind="human",
+        status="pending",
+        required_group="cfo",
+        requested_by="someone-else",
+        payload={},
+    )
+
+    def may_decide(user: TokenUser) -> bool:
+        reviewer = human.Reviewer(user.user_id, frozenset(user.groups), frozenset(user.scopes))
+        try:
+            human.authorise(approval, reviewer)
+        except human.ApprovalForbiddenError:
+            return False
+        return True
+
+    before = await signed_in()
+    assert before.groups == ["office"]
+    assert run_denial(before, workflow) is not None and not may_decide(before)
+    h = _token(*before.scopes, groups=tuple(before.groups), sub=str(manager))
+    for method, url, body in (
+        ("PUT", f"/auth/roles/{cfo}/members/{manager}", None),
+        ("PUT", f"/auth/roles/{cfo}/members/{other}", None),
+        ("PATCH", f"/auth/roles/{cfo}", {"is_active": False}),
+    ):
+        refused = await _call(app, method, url, json=body, headers=h)
+        assert refused.status_code == 403 and "you hold yourself" in refused.json()["detail"]
+    after = await signed_in()
+    assert after.groups == ["office"]
+    assert run_denial(after, workflow) is not None and not may_decide(after)
+
+    # an administrator puts the manager in the role; from then on they look after it
+    admin = _token("iam:admin")
+    assert (
+        await _call(app, "PUT", f"/auth/roles/{cfo}/members/{manager}", headers=admin)
+    ).status_code == 204
+    member = await signed_in()
+    assert sorted(member.groups) == ["cfo", "office"]
+    assert run_denial(member, workflow) is None and may_decide(member)
+    h = _token(*member.scopes, groups=tuple(member.groups), sub=str(manager))
+    assert (
+        await _call(app, "PUT", f"/auth/roles/{cfo}/members/{other}", headers=h)
+    ).status_code == 204
+
+
 async def test_the_last_administrator_cannot_be_removed_or_disabled(app, db):
     admins = await _role(db, "admins", ["iam:admin"])
     admin = await _user(db, "root@x.io")
@@ -250,7 +335,7 @@ async def test_the_last_administrator_cannot_be_removed_or_disabled(app, db):
 async def test_a_role_can_be_disabled_and_enabled_and_keeps_its_members(app, db):
     role, user = await _role(db, "reviewers", ["reports:read"]), await _user(db, "a@x.io")
     await _assign(db, user, role)
-    h = _token(*MANAGER)
+    h = _token(*MANAGER, groups=("reviewers",))
     off = await _call(app, "PATCH", f"/auth/roles/{role}", json={"is_active": False}, headers=h)
     assert off.status_code == 200
     assert off.json()["is_active"] is False and off.json()["member_count"] == 1
@@ -263,11 +348,17 @@ async def test_a_role_can_be_disabled_and_enabled_and_keeps_its_members(app, db)
             )
         ] == []
     assert await token_blacklist.sessions_ended_at(str(user)) is not None
-    on = await _call(app, "PATCH", f"/auth/roles/{role}", json={"is_active": True}, headers=h)
-    assert on.json()["is_active"] is True
     assert (await _call(app, "PATCH", f"/auth/roles/{role}", json={}, headers=h)).status_code == 422
     assert (
         await _call(
             app, "PATCH", f"/auth/roles/{uuid.uuid4()}", json={"is_active": False}, headers=h
         )
     ).status_code == 404
+    # nobody holds a disabled role, its members included: bringing it back takes an administrator
+    on = {"is_active": True}
+    signed_in_again = _token(*MANAGER)
+    assert (
+        await _call(app, "PATCH", f"/auth/roles/{role}", json=on, headers=signed_in_again)
+    ).status_code == 403
+    back = await _call(app, "PATCH", f"/auth/roles/{role}", json=on, headers=_token("iam:admin"))
+    assert back.status_code == 200 and back.json()["is_active"] is True

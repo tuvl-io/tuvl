@@ -17,7 +17,7 @@ runner = CliRunner()
 def project(tmp_path: Path) -> Path:
     (tmp_path / "storage").mkdir()
     (tmp_path / "storage" / "scratch.yaml").write_text(
-        "kind: Storage\nversion: v1\nmetadata: {name: scratch}\nspec: {provider: local, root: ./blobs}\n"
+        "kind: Storage\nversion: v1\nmetadata: {name: scratch}\nspec: {provider: local, root: ./data/blobs}\n"
     )
     (tmp_path / "storage" / "locked.yaml").write_text(
         "kind: Storage\nversion: v1\nmetadata: {name: locked}\n"
@@ -70,7 +70,7 @@ def test_an_invalid_store_file_is_reported_not_a_traceback(project: Path) -> Non
 
 
 def test_ls_lists_objects(project: Path) -> None:
-    (project / "blobs").mkdir()
-    (project / "blobs" / "a.txt").write_text("hello")
+    (project / "data" / "blobs").mkdir(parents=True)
+    (project / "data" / "blobs" / "a.txt").write_text("hello")
     res = runner.invoke(app, ["list", "objects", "scratch", "-d", str(project)])
     assert res.exit_code == 0 and "a.txt" in res.output

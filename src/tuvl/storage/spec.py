@@ -6,6 +6,7 @@ import re
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
+import structlog
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from tuvl.storage.errors import ConfigError
@@ -114,4 +115,13 @@ STORE_REGISTRY: dict[str, StoreSpec] = {}
 
 def register_store_from_dict(data: dict[str, Any], filename: str = "<unknown>") -> None:
     name, spec = parse_store(data)
+    if spec.prefix and not spec.prefix.endswith("/"):
+        # the prefix is put in front of a key as text: without the slash it also covers "<prefix>-other/…"
+        structlog.get_logger(__name__).warning(
+            "storage.prefix.no_trailing_slash",
+            store=name,
+            prefix=spec.prefix,
+            consequence="the store also reaches keys of any prefix that starts with these characters",
+            hint="end the prefix with '/' (objects stored so far keep their names)",
+        )
     STORE_REGISTRY[name] = spec

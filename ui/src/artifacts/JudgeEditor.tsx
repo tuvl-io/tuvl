@@ -148,7 +148,7 @@ function CalibrationTab({ name, text, calibration, minAgreement, onRemove }: {
       {run.error && <p className="text-rose-400">{(run.error as Error).message}</p>}
       {run.data && (
         <p className={run.data.trusted ? 'text-emerald-400' : 'text-rose-400'}>
-          agreement {(run.data.agreement * 100).toFixed(0)}% (needs {(minAgreement * 100).toFixed(0)}%) — {run.data.trusted ? 'trusted' : 'untrusted: tuvl test --strict fails'}
+          agreement {(run.data.agreement * 100).toFixed(0)}% (needs {(minAgreement * 100).toFixed(0)}%) — {run.data.trusted ? 'trusted' : 'untrusted: tuvl run tests --strict fails'}
         </p>
       )}
     </div>

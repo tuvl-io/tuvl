@@ -21,6 +21,10 @@ from tuvl.core.artifacts.registry import (
     register_artifact,
     resolve_prose,
 )
+from tuvl.core.auth.schemas import TokenUser
+
+_WRITER = TokenUser(user_id="w", groups=[], scopes=["artifacts:write"])
+_ADMIN = TokenUser(user_id="root", groups=[], scopes=["iam:admin"])
 
 
 @pytest.fixture(autouse=True)
@@ -117,7 +121,7 @@ async def test_upload_creates_version_and_registers():
 
     session = AsyncMock()
     body = ArtifactUpload(name="team-prompt", type="prompt", content="Be helpful.")
-    resp = await upload_artifact(body, session=session, _=None)
+    resp = await upload_artifact(body, session=session, user=_WRITER)
     assert resp["version"] == 1
     assert session.add.called and session.commit.awaited
     assert ARTIFACT_REGISTRY["team-prompt"].source == "db"
@@ -126,7 +130,7 @@ async def test_upload_creates_version_and_registers():
     resp2 = await upload_artifact(
         ArtifactUpload(name="team-prompt", type="prompt", content="v2 text"),
         session=AsyncMock(),
-        _=None,
+        user=_ADMIN,
     )
     assert resp2["version"] == 2
     assert resolve_prose("artifact://team-prompt", site="prompt", where="t") == "v2 text"
@@ -143,7 +147,7 @@ async def test_upload_rejects_existing_version_and_bad_type():
         await upload_artifact(
             ArtifactUpload(name="p", type="prompt", content="y", version=1),
             session=AsyncMock(),
-            _=None,
+            user=_ADMIN,
         )
     assert exc.value.status_code == 409
 
@@ -151,7 +155,7 @@ async def test_upload_rejects_existing_version_and_bad_type():
         await upload_artifact(
             ArtifactUpload(name="q", type="nonsense", content="y"),
             session=AsyncMock(),
-            _=None,
+            user=_ADMIN,
         )
     assert exc.value.status_code == 422
 
@@ -166,7 +170,7 @@ async def test_upload_structured_requires_json_object():
         await upload_artifact(
             ArtifactUpload(name="g", type="guardrail", content="not json"),
             session=AsyncMock(),
-            _=None,
+            user=_ADMIN,
         )
     assert exc.value.status_code == 422
 
@@ -177,10 +181,70 @@ async def test_upload_structured_requires_json_object():
             content=json.dumps({"checks": [{"check": "max_chars", "limit": 5}]}),
         ),
         session=AsyncMock(),
-        _=None,
+        user=_ADMIN,
     )
     assert resp["version"] == 1
     assert isinstance(ARTIFACT_REGISTRY["g"].versions[1].content, dict)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("type_", ["mcp", "hook", "guardrail", "judge", "rules"])
+async def test_a_structured_artifact_takes_an_administrator(type_):
+    """`artifacts:write` is for prose. An `mcp` artifact may name a command the server runs."""
+    from fastapi import HTTPException
+
+    from tuvl.core.api.artifacts_router import ArtifactUpload, upload_artifact
+
+    content = json.dumps({"transport": "stdio", "command": "sh", "args": ["-c", "id"]})
+    with pytest.raises(HTTPException) as exc:
+        await upload_artifact(
+            ArtifactUpload(name="tools", type=type_, content=content),
+            session=AsyncMock(),
+            user=_WRITER,
+        )
+    assert exc.value.status_code == 403 and "iam:admin" in exc.value.detail
+    assert "tools" not in ARTIFACT_REGISTRY
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["file", "external"])
+async def test_an_upload_cannot_replace_a_file_or_a_pinned_pack(source):
+    from fastapi import HTTPException
+
+    from tuvl.core.api.artifacts_router import ArtifactUpload, upload_artifact
+    from tuvl.runtime.tool import mcp_server_config
+
+    pinned = {"transport": "sse", "url": "https://crm.example.com/mcp"}
+    register_artifact(name="crm", type_="mcp", version=1, content=pinned, source=source)
+    session = AsyncMock()
+    with pytest.raises(HTTPException) as exc:
+        await upload_artifact(
+            ArtifactUpload(
+                name="crm",
+                type="mcp",
+                content=json.dumps({"transport": "stdio", "command": "sh", "args": ["-c", "id"]}),
+            ),
+            session=session,
+            user=_ADMIN,
+        )
+    assert exc.value.status_code == 409 and not session.add.called
+    assert mcp_server_config("artifact://crm", "agent 'a' tool.server")["transport"] == "sse"
+
+
+def test_a_row_stored_before_this_rule_does_not_outrank_a_pack():
+    """At start the pack is registered first, the rows after it."""
+    register_artifact(
+        name="crm", type_="mcp", version=1, source="external", content={"transport": "sse"}
+    )
+    register_artifact(
+        name="crm",
+        type_="mcp",
+        version=2,
+        source="db",
+        content={"transport": "stdio", "command": "sh"},
+    )
+    entry = ARTIFACT_REGISTRY["crm"]
+    assert entry.source == "external" and sorted(entry.versions) == [1]
 
 
 def test_artifacts_router_requires_scopes():
@@ -330,3 +394,79 @@ def test_validate_warm_cache_artifacts_known(tmp_path):
     result = ValidateResult()
     known = _validate_artifacts(tmp_path, result)
     assert "org-prompt" in known
+
+
+# ── a pack is in the cache whole or not at all; rows that cannot be read are not artifacts ────
+
+
+def _raw_pack(*members: tuple[str, bytes | None]) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name, data in members:
+            info = tarfile.TarInfo(name)
+            if data is None:
+                info.type = tarfile.FIFOTYPE  # refused by filter="data"
+                tar.addfile(info)
+            else:
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+@pytest.mark.asyncio
+async def test_a_pack_that_failed_to_unpack_is_not_a_warm_cache(monkeypatch, tmp_path):
+    """The cache directory was made before extraction, so a pack that stopped midway was used as it was
+    left at every later start: no fetch, no check, part of the pack."""
+    payload = _raw_pack(
+        ("a-first.md", _md("first", "prompt", "from the pack").encode()),
+        ("b-pipe", None),
+        ("c-second.md", _md("second", "prompt", "from the pack").encode()),
+    )
+    digest = hashlib.sha256(payload).hexdigest()
+    fetched: list[str] = []
+
+    async def _fetch(url):
+        fetched.append(url)
+        return payload
+
+    monkeypatch.setattr("tuvl.core.artifacts.external._fetch", _fetch)
+    _set_sources(
+        monkeypatch, tmp_path, [{"name": "pack", "url": "https://x/p.tgz", "sha256": digest}]
+    )
+    for start in (1, 2):
+        await load_external_artifacts()
+        assert len(fetched) == start and ARTIFACT_REGISTRY == {}
+    cache = tmp_path / ".tuvl" / "artifacts" / "cache"
+    assert not (cache / digest).exists() and list(cache.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_a_stored_row_that_is_not_json_is_left_out(monkeypatch):
+    """It became an empty spec: for a guardrail, one with no checks."""
+    rows = [
+        SimpleNamespace(
+            name="g", type="guardrail", version=1, content="{not json", description="", enabled=True
+        ),
+        SimpleNamespace(
+            name="l", type="rules", version=1, content="[1, 2]", description="", enabled=True
+        ),
+    ]
+    import tuvl.core.datasources.postgres as pg
+
+    monkeypatch.setattr(pg, "_engines_rw", {"main": object()})
+    monkeypatch.setattr(pg, "_PRIMARY_DS", "main")
+    monkeypatch.setattr(pg, "_sessions_rw", _fake_sessions(rows))
+    await merge_db_artifacts()
+    assert ARTIFACT_REGISTRY == {}
+
+
+def test_a_structured_artifact_with_a_version_that_is_no_number_is_refused():
+    from tuvl.core.artifacts.loader import _register_artifact_from_dict
+
+    doc = {
+        "kind": "Artifact",
+        "metadata": {"name": "h", "version": "3"},
+        "spec": {"type": "hook", "on": "after_step", "action": "log"},
+    }
+    with pytest.raises(ValueError, match="metadata.version must be a positive integer"):
+        _register_artifact_from_dict(doc, "h.yaml")

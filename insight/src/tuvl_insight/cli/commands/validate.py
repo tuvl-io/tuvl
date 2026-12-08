@@ -6,7 +6,6 @@ import logging
 import sys
 import warnings
 from collections import defaultdict
-from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -27,7 +26,7 @@ from tuvl.core.bootstrap import VALID_DEPLOYMENT_MODES
 from tuvl.core.config_loader import PROCESS_ORDER as _RUNTIME_KINDS
 from tuvl.core.config_loader import SKIP_KINDS as _RUNTIME_SKIP_KINDS
 from tuvl.core.config_loader import walk_yaml_files
-from tuvl.core.engine.guardrails import GUARDRAIL_CHECKS
+from tuvl.core.engine.guardrails import GUARDRAIL_CHECKS, spec_problems
 from tuvl.core.models.loader import TYPE_MAP
 from tuvl.core.system_config import (
     API_DOCS_MODES,
@@ -50,6 +49,7 @@ _LLM_KIND = "AgentModel"
 _EMBEDDING_KINDS = ("EmbeddingRegistry", "EmbeddingConfig")
 _COLLECTION_KINDS = ("CollectionRegistry", "CollectionConfig")
 _FEDERATION_KIND = "FederationProvider"
+_OIDC_CLIENT_KIND = "OIDCClient"
 _ROLE_SEED_KIND = "RoleSeed"
 _ENV_CONFIG_KIND = "EnvConfig"
 _STORAGE_KIND = "Storage"
@@ -61,30 +61,74 @@ _V1_TEST_KIND = "test"
 # *discovery* below identical to the runtime's.
 _KNOWN_KINDS: frozenset[str] = frozenset(_RUNTIME_KINDS) | frozenset(_RUNTIME_SKIP_KINDS)
 
-# tuvl-ship-generated output (Dockerfile + Helm chart under deploy/). Helm
-# templates carry literal Kubernetes `kind:` fields (Deployment, Service) that
-# collide with tuvl's own kind namespace, and use Go template `{{ }}` syntax
-# that yaml.safe_load cannot parse. deploy/ is already excluded from the built
-# image via .dockerignore, so it is not part of the project's loaded config
-# surface — validate must not treat it as one either (a re-run of `tuvl ship`
-# against an already-shipped project would otherwise flag its own output).
-_EXTRA_EXCLUDE_DIRS: frozenset[str] = frozenset({"deploy"})
+
+class _Document(type(Path())):  # type: ignore[misc]
+    """One document of a YAML file that holds several, handed to the validators like a file of its own.
+
+    ``text`` is the file with every other document blanked, so a line found in it is the file's line.
+    """
+
+    def __init__(self, *args: Any, index: int, data: Any, text: str) -> None:
+        super().__init__(*args)
+        self.index = index
+        self.data = data
+        self.text = text
+
+    def with_segments(self, *segments: Any) -> Path:
+        return Path(*segments)
+
+    def __eq__(self, other: object) -> bool:
+        return (
+            isinstance(other, _Document) and str(self) == str(other) and self.index == other.index
+        )
+
+    def __hash__(self) -> int:
+        return hash((str(self), self.index))
 
 
-def _walk_project_yaml(project_dir: Path) -> Iterator[Path]:
-    """The runtime's recursive YAML walk, minus tuvl-ship's own output dir."""
-    for path in walk_yaml_files(project_dir):
-        rel_parts = path.relative_to(project_dir).parts[:-1]
-        if _EXTRA_EXCLUDE_DIRS.isdisjoint(rel_parts):
-            yield path
+def _documents(path: Path) -> tuple[list[_Document], str | None]:
+    """Every non-empty document of *path*, as the engine's loader reads them (``yaml.safe_load_all``)."""
+    try:
+        text = path.read_text()
+    except OSError as exc:
+        return [], f"Cannot read file: {exc}"
+    loader = yaml.SafeLoader(text)
+    found: list[tuple[int, int, Any]] = []
+    try:
+        while loader.check_node():
+            node = loader.get_node()
+            if node is None:
+                continue
+            data = loader.construct_document(node)
+            if data is not None:
+                end = node.end_mark.line + (1 if node.end_mark.column else 0)
+                found.append((node.start_mark.line, end, data))
+    except yaml.YAMLError as exc:
+        from tuvl.contract.registry import yaml_error_hint
+
+        hint = yaml_error_hint(exc)
+        return [], f"YAML parse error: {exc}" + (f"\n  hint: {hint}" if hint else "")
+    finally:
+        loader.dispose()
+    lines = text.splitlines(keepends=True)
+    return [
+        _Document(path, index=i, data=data, text="\n" * start + "".join(lines[start:end]))
+        for i, (start, end, data) in enumerate(found)
+    ], None
 
 
 def _label(project_dir: Path, path: Path) -> str:
-    """Render *path* relative to the project root for report display."""
+    """Render *path* relative to the project root for report display; ``#n`` names the document of a
+    file that holds several."""
     try:
-        return str(path.relative_to(project_dir))
+        label = str(path.relative_to(project_dir))
     except ValueError:
-        return str(path)
+        label = str(path)
+    return f"{label}#{path.index + 1}" if isinstance(path, _Document) else label
+
+
+def _text(path: Path) -> str:
+    return path.text if isinstance(path, _Document) else path.read_text()
 
 
 def _discover_by_kind(
@@ -104,20 +148,23 @@ def _discover_by_kind(
     by_kind: dict[str, list[Path]] = defaultdict(list)
     unrecognized: list[tuple[Path, str]] = []
     unparsable: list[tuple[Path, str]] = []
-    for yaml_path in _walk_project_yaml(project_dir):
-        data, err = _load_yaml(yaml_path)
+    for yaml_path in walk_yaml_files(project_dir):  # lint reads what the engine loads
+        docs, err = _documents(yaml_path)
         if err:
             unparsable.append((yaml_path, err))
             continue
-        if not isinstance(data, dict):
-            continue
-        kind = data.get("kind")
-        if not kind:
-            continue
-        if kind not in _KNOWN_KINDS:
-            unrecognized.append((yaml_path, str(kind)))
-            continue
-        by_kind[kind].append(yaml_path)
+        for doc in docs:
+            data = doc.data
+            if not isinstance(data, dict):
+                continue
+            kind = data.get("kind")
+            if not kind:
+                continue
+            item: Path = doc if len(docs) > 1 else yaml_path
+            if kind not in _KNOWN_KINDS:
+                unrecognized.append((item, str(kind)))
+                continue
+            by_kind[kind].append(item)
     for paths in by_kind.values():
         paths.sort()
     return dict(by_kind), unrecognized, unparsable
@@ -166,6 +213,8 @@ class ValidateResult:
 
 def _load_yaml(path: Path) -> tuple[dict | None, str | None]:
     """Return (parsed_dict, error_string). One of them will be None."""
+    if isinstance(path, _Document):
+        return path.data, None
     try:
         with path.open() as f:
             data = yaml.safe_load(f)
@@ -641,8 +690,11 @@ def _validate_federation(files: list[Path], project_dir: Path, result: ValidateR
     """Kind-recognition + shape check for ``FederationProvider`` YAMLs
     (TD-14 — previously unvalidated). Returns known provider names."""
     known: set[str] = set()
+    defined_in: dict[str, str] = {}
     for yf in sorted(files):
         label = _label(project_dir, yf)
+        if yf.name.endswith((".yaml.yaml", ".yml.yaml")):
+            result.warn(label, f"file name ends in {yf.suffixes[-2]}.yaml; rename it to one .yaml")
         data, err = _load_yaml(yf)
         if err:
             result.error(label, err)
@@ -663,12 +715,62 @@ def _validate_federation(files: list[Path], project_dir: Path, result: ValidateR
             result.error(label, "metadata.name is required")
             continue
         known.add(name)
+        if name in defined_in:
+            result.error(
+                label,
+                f"[{name}] is also defined in {defined_in[name]}; the engine loads only one of them, "
+                "so delete or rename one",
+            )
+        defined_in.setdefault(name, label)
 
         spec = data.get("spec") or {}
         if not spec.get("provider"):
             result.warn(label, f"[{name}] spec.provider not set")
+        from tuvl.core.auth.federation_loader import provider_problems, unknown_spec_fields
+
+        for problem in provider_problems(data):
+            result.error(label, f"[{name}] {problem}")
+        if unknown := unknown_spec_fields(data):
+            result.warn(
+                label,
+                f"[{name}] unknown spec field(s): {', '.join(unknown)} — the engine ignores them",
+            )
 
     return known
+
+
+def _validate_oidc_clients(files: list[Path], project_dir: Path, result: ValidateResult) -> None:
+    """``OIDCClient`` documents (applications signing in through this OpenID provider)."""
+    from tuvl.core.oidc.clients import client_problems
+
+    seen: dict[str, str] = {}
+    for yf in sorted(files):
+        label = _label(project_dir, yf)
+        data, err = _load_yaml(yf)
+        if err:
+            result.error(label, err)
+            continue
+        if not isinstance(data, dict):
+            result.error(label, "File does not parse to a YAML mapping")
+            continue
+        checked = dict(data)
+        spec = checked.get("spec")
+        if isinstance(spec, dict) and "${" in str(spec.get("client_secret", "")):
+            # the value arrives from the environment; only its length can be judged then
+            checked["spec"] = {**spec, "client_secret": "x" * 16}
+        for problem in client_problems(checked):
+            result.error(label, problem)
+        name = (data.get("metadata") or {}).get("name")
+        if isinstance(name, str):
+            if name in seen:
+                result.error(label, f"client '{name}' is also defined in {seen[name]}")
+            seen[name] = label
+        if (
+            isinstance(spec, dict)
+            and spec.get("client_secret")
+            and "${" not in str(spec["client_secret"])
+        ):
+            result.error(label, "spec.client_secret holds a value; use a ${VAR} reference")
 
 
 def _validate_role_seeds(files: list[Path], project_dir: Path, result: ValidateResult) -> None:
@@ -867,7 +969,13 @@ def _validate_agents(dirs: dict[str, Path], result: ValidateResult) -> set[str]:
                         spec.loader.exec_module(module)
                     finally:
                         logging.disable(saved)
-            except Exception as exc:
+            except KeyboardInterrupt:
+                raise
+            except SystemExit as exc:
+                result.error(
+                    label, f"Import error: the module exits when imported (code {exc.code})"
+                )
+            except BaseException as exc:
                 result.error(label, f"Import error: {exc}")
             finally:
                 sys.modules.pop(module_name, None)
@@ -986,6 +1094,12 @@ def _validate_artifacts(
                     result.error(label, f"[{name}] checks[{i}]: max_chars requires 'limit'")
                 elif ck == "json_schema" and not isinstance(check.get("schema"), dict):
                     result.error(label, f"[{name}] checks[{i}]: json_schema requires 'schema'")
+                else:
+                    # whatever else the engine would refuse at load (a keyword it does not apply, …)
+                    for problem in spec_problems({"checks": [check]}):
+                        result.error(
+                            label, f"[{name}] {problem.replace('checks[0]', f'checks[{i}]')}"
+                        )
         version = (data.get("metadata") or {}).get("version", 1)
         _record(label, str(name), str(type_), version if isinstance(version, int) else 1)
 
@@ -1093,7 +1207,7 @@ def _validate_v2_documents(
             )
             continue
         names[key] = label
-        parsed.append((label, path.read_text(), doc))
+        parsed.append((label, _text(path), doc))
 
     catalog = Catalog(
         artifacts=dict(known_artifacts or {}),
@@ -1316,6 +1430,8 @@ def run_validation(
 
             _step("[dim]• Checking federation providers…[/dim]")
             _validate_federation(by_kind.get(_FEDERATION_KIND, []), project_dir, result)
+
+            _validate_oidc_clients(by_kind.get(_OIDC_CLIENT_KIND, []), project_dir, result)
 
             _step("[dim]• Checking role seeds…[/dim]")
             _validate_role_seeds(by_kind.get(_ROLE_SEED_KIND, []), project_dir, result)

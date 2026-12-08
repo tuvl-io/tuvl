@@ -17,7 +17,6 @@ Tokens are Ed25519-signed JWTs (:mod:`tuvl.core.auth.token`).
 from __future__ import annotations
 
 import hmac
-import os
 import sys
 import time
 import uuid
@@ -27,6 +26,8 @@ from typing import Annotated, Any
 import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer, OAuth2PasswordBearer
+
+from tuvl.core import env as runtime_env
 
 # get_key_manager (not the key_manager attribute) so importing this module never
 # constructs the key pair — that needs TUVL_SIGNING_KEY outside dev mode and
@@ -60,7 +61,7 @@ def _enforce_dev_mode_sentinel() -> None:
         sys.exit(1)
 
     # Layer 2: outside production, still require explicit acknowledgement.
-    sentinel = os.environ.get("TUVL_ALLOW_DEV_AUTH", "").strip().lower()
+    sentinel = runtime_env.get("TUVL_ALLOW_DEV_AUTH", "").strip().lower()
     if sentinel == "true":
         return
 

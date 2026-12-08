@@ -11,6 +11,7 @@ import type { ProjectInfo, RegisterResult } from '../api'
 import { previewRegistration, registerProject } from '../api'
 import { DevTelemetrySettings } from '../settings/DevTelemetrySettings'
 import { EnvironmentSettings } from '../settings/EnvironmentSettings'
+import { DEFAULT_REDIS, type RedisForm, buildRedisYaml, yamlToRedisForm } from './forms/redis'
 
 // ── Setting sections registry — add future sections here ─────────────────────
 
@@ -91,53 +92,7 @@ const REDIS_FILE = 'redis-primary.yaml'
 
 // ── Form state ────────────────────────────────────────────────────────────────
 
-interface RedisFormState {
-  enabled: boolean
-  host: string
-  port: string
-  db: string
-  password: string
-}
-
-const DEFAULT_REDIS: RedisFormState = {
-  enabled: true,
-  host: '${REDIS_HOST:localhost}',
-  port: '${REDIS_PORT:6379}',
-  db: '0',
-  password: '${REDIS_PASSWORD:}',
-}
-
-function buildRedisYaml(form: RedisFormState): object {
-  const port = parseInt(form.port, 10)
-  const db = parseInt(form.db, 10)
-  return {
-    kind: 'RedisConfig',
-    version: 'v1',
-    enabled: form.enabled,
-    metadata: { name: 'redis-primary' },
-    spec: {
-      type: 'redis',
-      connection: {
-        host: form.host.trim() || 'localhost',
-        port: isNaN(port) ? 6379 : port,
-        db: isNaN(db) ? 0 : db,
-        ...(form.password.trim() ? { password: form.password.trim() } : {}),
-      },
-    },
-  }
-}
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function yamlToRedisForm(parsed: any): RedisFormState {
-  const conn = parsed?.spec?.connection ?? {}
-  return {
-    enabled: parsed?.enabled !== false,
-    host: String(conn.host ?? 'localhost'),
-    port: String(conn.port ?? 6379),
-    db: String(conn.db ?? 0),
-    password: '', // never pre-fill password from YAML
-  }
-}
+type RedisFormState = RedisForm
 
 // ── Shared field components ───────────────────────────────────────────────────
 
@@ -245,7 +200,7 @@ function EnvOrValueInput({
         type={useEnv ? 'text' : 'password'}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        placeholder={useEnv ? `\${${defaultEnvKey}:}` : 'leave blank for no auth'}
+        placeholder={useEnv ? `\${${defaultEnvKey}:}` : ''}
         autoComplete="off"
         spellCheck={false}
         className={`${inputCls} ${useEnv ? (isLight ? 'border-emerald-400 text-emerald-300' : 'border-emerald-800 text-emerald-300') : ''}`}
@@ -306,8 +261,8 @@ function RedisSettings() {
           <div>
             <h2 className="text-base font-semibold text-slate-100">Redis</h2>
             <p className="mt-1 text-xs text-slate-500 leading-relaxed max-w-lg">
-              Configure a Redis connection for multi-worker deployments. Required for shared OAuth
-              state and token revocation across multiple processes.
+              Configure a Redis connection. When one is deployed and reachable, token revocation,
+              session ends and OAuth sign-in state are kept there instead of in Postgres.
             </p>
           </div>
           <div className="shrink-0 flex items-center gap-2 mt-0.5">
@@ -400,7 +355,7 @@ function RedisSettings() {
                 value={form.password}
                 onChange={(v) => setForm((f) => ({ ...f, password: v }))}
                 defaultEnvKey="REDIS_PASSWORD"
-                hint="Leave blank for no authentication (no AUTH command sent)."
+                hint={form.base ? 'Leave blank to keep the stored password (remove it in the YAML box).' : 'Leave blank for no authentication (no AUTH command sent).'}
               />
             </div>
 
@@ -433,12 +388,12 @@ function RedisSettings() {
           {/* Scaling note */}
           <div className="mx-6 mb-6 p-4 rounded-lg border border-amber-800/30 bg-amber-900/10">
             <p className="text-xs font-semibold text-amber-500 mb-1.5">
-              Required for multi-worker deployments
+              Not required for multiple workers
             </p>
             <p className="text-xs text-slate-500 leading-relaxed">
-              Without Redis, OAuth CSRF state and token revocation lists are stored only in each
-              worker's memory. Any request routed to a different worker will fail the state check or
-              accept a revoked token. Configure Redis before scaling beyond a single process.
+              Without Redis, OAuth sign-in state and token revocations are kept in Postgres, which
+              every worker shares, and they survive a restart. A worker caches a revocation check for
+              TUVL_SESSION_CACHE_SECONDS (5 s); Redis answers are not cached.
             </p>
           </div>
         </div>
@@ -670,7 +625,8 @@ function TelemetrySettings() {
             </p>
             <p className="text-xs text-slate-500 leading-relaxed">
               Telemetry is initialised once at startup. Save your config here, then restart
-              the engine with <code className="font-mono text-slate-400">tuvl run</code> for
+              the engine (<code className="font-mono text-slate-400">tuvl dev</code>, or{' '}
+              <code className="font-mono text-slate-400">tuvl serve app</code> in production) for
               changes to take effect.
               <br className="mb-1" />
               Environment variables (<code className="font-mono text-slate-400">TUVL_TELEMETRY_ENABLED</code>,{' '}
@@ -859,7 +815,7 @@ const REGISTRY_STATE: Record<string, { label: string; cls: string }> = {
   outdated: { label: 'Changed since the last registration.', cls: 'text-amber-400' },
   id_changed: { label: 'The project id differs from the one registered.', cls: 'text-amber-400' },
   invalid_id: {
-    label: 'The project id is malformed — it was edited by hand. Run tuvl project init --new-id.',
+    label: 'The project id is malformed — it was edited by hand. Run tuvl upgrade project --new-id.',
     cls: 'text-rose-400',
   },
 }
@@ -1271,7 +1227,8 @@ function ApiAccessSettings() {
           </p>
           <p className="text-xs text-slate-500 leading-relaxed">
             The API surface is mounted once at startup. Save your config here, then restart
-            the engine with <code className="font-mono text-slate-400">tuvl run</code> for
+            the engine (<code className="font-mono text-slate-400">tuvl dev</code>, or{' '}
+            <code className="font-mono text-slate-400">tuvl serve app</code> in production) for
             changes to take effect.
           </p>
         </div>

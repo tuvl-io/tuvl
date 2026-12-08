@@ -20,7 +20,7 @@ write your own notes only below the notes marker. A browser app on another origi
 ## Non-negotiable
 1. **Never infer project state — ask tuvl.** Use `tuvl lint spec|verify|status --json`,
    `tuvl lint project --json`, `tuvl run tests --json` or the `tuvl serve mcp` tools (`spec_check`, `spec_verify`,
-   `spec_status`, `validate`, `get_contract`, …).
+   `spec_status`, `validate`, `get_contract`, `bundle_preview`, …).
 2. **Specs drive the work.** Intent lives in `specs/<name>.md`, in the grammar `tuvl lint spec`
    checks. You write the task list (`specs/<name>.tasks.yaml`, skill `tuvl-plan`) and build what it
    names; `tuvl verify spec` says whether the build matches the spec. Never set a task's status — it
@@ -40,7 +40,7 @@ Asked what you can do, answer: install or upgrade tuvl, create a project, write 
 through the task loop, test and harden, review, build the UI, move the project to the latest tuvl, ship, deploy, run
 workflows and answer their approvals. Route every request through skill `tuvl-agent` first and read only the skills it names.
 
-Installing or upgrading software, deploying, publishing, tagging, merging and touching shared servers each wait for
+Installing or upgrading software, deploying, publishing, signing a bundle, tagging, merging and touching shared servers each wait for
 the person: show what you found, the exact command, what it changes and how to undo it, then stop. tuvl enforces the
 same from your shell: `tuvl approve …` and `tuvl upgrade self` refuse to run there, and `tuvl deploy` waits for
 `tuvl approve deploy <digest>`. Print the line for the person to run in their own terminal.
@@ -50,6 +50,7 @@ same from your shell: `tuvl approve …` and `tuvl upgrade self` refuse to run t
 |---|---|
 | `tuvl-agent` | **always first** — which route a request takes, which skills to read, when it is done, what waits for the person |
 | `tuvl-install` | checking the machine, installing or upgrading tuvl |
+| `tuvl-upgrade` | moving this project and its deployment from an older tuvl to 2.2: pins, the changes per version, database steps |
 | `tuvl-spec` | writing or changing `specs/<name>.md` |
 | `tuvl-plan` | writing and maintaining the task list from a checked spec |
 | `tuvl-task-loop` | **always** — the core loop for implementing tasks |
@@ -59,6 +60,6 @@ same from your shell: `tuvl approve …` and `tuvl upgrade self` refuse to run t
 | `tuvl-test` | tests, mocks, fixtures, judges |
 | `tuvl-review` | reviewing the Python of code agents (the C-rules, then judgement) |
 | `tuvl-harden` | changing a working workflow safely |
-| `tuvl-ship` | lock, CI gate, shipping (`tuvl ship` installs only the tuvl extras the project uses), production IAM, `EnvConfig`, probes |
+| `tuvl-ship` | lock, CI gate, shipping (`tuvl ship` installs only the tuvl extras the project uses), signed plugin bundles, production IAM, `EnvConfig`, probes |
 | `tuvl-ui` | **always for a UI task** — building the user interface with `@tuvl/client`: specs, setup, same-origin proxy, one screen per workflow |
 | `ui-run` / `ui-approve` / `ui-auth` / `ui-data` | UI screens that start and follow runs, answer people and approvals, sign in, and show model data, uploads and webhooks |

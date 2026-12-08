@@ -189,3 +189,47 @@ def test_uow_without_version_pin_skips_check(monkeypatch) -> None:
         model_version_map={},  # no pin
     )
     assert uow["Free"].model_class is _Unstamped
+
+
+# ── One model, one document; one table, one model ────────────────────────────
+
+
+def _customer(secure: list[str]) -> dict:
+    fields = [
+        {"name": "id", "type": "uuid", "primary_key": True},
+        {"name": "ssn", "type": "string", "secure": "ssn" in secure},
+        {"name": "dob", "type": "date", "secure": "dob" in secure},
+    ]
+    return _model_def("DupCustomer", "dup_customer", "v1", fields)
+
+
+def test_a_second_document_for_a_model_and_version_is_refused(monkeypatch) -> None:
+    """The last file read used to win, and with it its list of secure fields."""
+    _reset_registries(monkeypatch)
+    model_loader._register_model_from_dict(_customer(["ssn", "dob"]), "customer.yaml")
+    with pytest.raises(
+        RuntimeError, match=r"defined twice: in customer\.yaml and in customer_copy\.yaml"
+    ):
+        model_loader._register_model_from_dict(_customer(["dob"]), "customer_copy.yaml")
+    assert model_loader.SECURE_BY_MODEL["DupCustomer"] == frozenset({"ssn", "dob"})
+
+
+def test_an_administrators_toggle_may_register_a_version_again(monkeypatch) -> None:
+    _reset_registries(monkeypatch)
+    off = {**_customer(["ssn"]), "enabled": False}
+    model_loader._register_model_from_dict(off, "customer.yaml")
+    assert "DupCustomer" not in model_loader.MODEL_REGISTRY
+    model_loader._register_model_from_dict(
+        {**off, "enabled": True}, "<admin-toggle DupCustomer@v1>", replace=True
+    )
+    assert "DupCustomer" in model_loader.MODEL_REGISTRY
+
+
+def test_two_models_on_one_table_are_refused(monkeypatch) -> None:
+    _reset_registries(monkeypatch)
+    fields = [{"name": "id", "type": "uuid", "primary_key": True}]
+    model_loader._register_model_from_dict(_model_def("Order", "orders", "v1", fields), "a.yaml")
+    with pytest.raises(RuntimeError, match="both use table 'orders'"):
+        model_loader._register_model_from_dict(
+            _model_def("PurchaseOrder", "orders", "v1", fields), "b.yaml"
+        )

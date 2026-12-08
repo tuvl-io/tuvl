@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { TopBar } from '../components/TopBar'
 import { approveSpec, deriveTasks, listText, newSpec, rejectSpec, reopenSpec, specCheck, specDiff, specLifecycle, specStatus, specVerify } from '../devApi'
+import { codeComplete, needsCode, typedCode } from '../specs/approval'
 import type { SpecCheck, SpecLifecycle, TaskStatus } from '../devApi'
 import { PipelineStrip, StatusBadge } from '../specs/LifecycleViews'
 import { FindingsView } from '../specs/FindingsView'
@@ -11,6 +12,7 @@ import { TaskGraph } from '../specs/TaskGraph'
 import { BranchesView } from '../specs/BranchesView'
 import { TraceView } from '../specs/TraceView'
 import { onSpecSaved, openSpecEditor, reserveSpecEditor, specEditorUrl } from '../specs/channel'
+import { NO_TESTS, PROJECT_CHECK_STALE_MS, WITH_TESTS, refreshDev } from '../lib/devRefresh'
 
 const fileName = (path: string) => path.split('/').pop() ?? path
 
@@ -87,26 +89,40 @@ export function SpecsPage() {
   const [newName, setNewName] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
-  // One status/diff call covers every spec: the tiles and the selected board share it.
-  const status = useQuery({ queryKey: ['dev', 'specs', 'status', '*'], queryFn: () => specStatus(), enabled: specs.length > 0 })
-  const diff = useQuery({ queryKey: ['dev', 'specs', 'diff', '*'], queryFn: () => specDiff(), enabled: specs.length > 0 })
-  const check = useQuery({ queryKey: ['dev', 'specs', 'check', '*'], queryFn: () => specCheck(), enabled: specs.length > 0 })
+  // One status/diff call covers every spec: the tiles and the selected board share it. The offline tests run
+  // only when asked (Run tests): on a large project they take minutes.
+  const [statusTests, setStatusTests] = useState(false)
+  const status = useQuery({
+    queryKey: ['dev', 'specs', 'status', '*', statusTests ? WITH_TESTS : NO_TESTS],
+    queryFn: () => specStatus(undefined, statusTests),
+    enabled: specs.length > 0,
+    placeholderData: keepPreviousData,
+    staleTime: PROJECT_CHECK_STALE_MS,
+  })
+  const diff = useQuery({ queryKey: ['dev', 'specs', 'diff', '*'], queryFn: () => specDiff(), enabled: specs.length > 0, staleTime: PROJECT_CHECK_STALE_MS })
+  const check = useQuery({ queryKey: ['dev', 'specs', 'check', '*'], queryFn: () => specCheck(), enabled: specs.length > 0, staleTime: PROJECT_CHECK_STALE_MS })
   const lifecycle = useQuery({ queryKey: ['dev', 'specs', 'lifecycle'], queryFn: specLifecycle, enabled: specs.length > 0 })
   const lifeFor = (name: string) => lifecycle.data?.specs.find((s) => s.name === name)
   const [withTests, setWithTests] = useState(false)
   const verify = useQuery({
-    queryKey: ['dev', 'specs', 'verify', path, withTests],
+    queryKey: ['dev', 'specs', 'verify', path, withTests ? WITH_TESTS : NO_TESTS],
     queryFn: () => specVerify(path, withTests),
     enabled: !!selected && view === 'trace',
   })
 
-  useEffect(() => onSpecSaved(() => { void qc.invalidateQueries({ queryKey: ['dev'] }) }), [qc])
+  // after a change the task status is derived again without tests; their results are kept only as stale
+  const refresh = useCallback(async () => {
+    setStatusTests(false)
+    setWithTests(false)
+    await refreshDev(qc)
+  }, [qc, setStatusTests, setWithTests])
+  useEffect(() => onSpecSaved(() => { void refresh() }), [refresh])
 
   const select = (name: string) => {
     setWithTests(false)
     setParams((p) => { p.set('spec', name); p.delete('view'); return p }, { replace: true })
   }
-  const done = async () => { await qc.invalidateQueries({ queryKey: ['dev'] }); setError(null) }
+  const done = async () => { await refresh(); setError(null) }
   const create = useMutation({
     mutationFn: ({ name }: { name: string; editor: Window | null }) => newSpec(name),
     onSuccess: async (r, { editor }) => {
@@ -120,6 +136,16 @@ export function SpecsPage() {
   })
 
   const [reason, setReason] = useState<string | null>(null)
+  const [approval, setApproval] = useState<{ name: string; prompt: string; code: string } | null>(null)
+  const approve = useMutation({
+    mutationFn: ({ name, code }: { name: string; code?: string }) => approveSpec(name, code ? typedCode(code) : undefined),
+    onSuccess: async (answer, { name }) => {
+      if (needsCode(answer)) { setApproval({ name, prompt: answer.confirm, code: '' }); setError(null); return }
+      setApproval(null)
+      await done()
+    },
+    onError: (e: Error) => setError(e.message),
+  })
   const review = useMutation({
     mutationFn: (run: () => Promise<unknown>) => run(),
     onSuccess: async () => { setReason(null); await done() },
@@ -199,9 +225,21 @@ export function SpecsPage() {
               <>
                 <span className="mx-1 h-4 w-px bg-slate-700" />
                 {lifeFor(selected)?.effective !== 'approved' ? (
-                  <button className={`${btn} bg-emerald-700 hover:bg-emerald-600`} disabled={review.isPending}
-                    title="Record who, when and a hash of the body (tuvl approve spec)"
-                    onClick={() => review.mutate(() => approveSpec(selected))}>Approve</button>
+                  approval?.name !== selected ? (
+                    <button className={`${btn} bg-emerald-700 hover:bg-emerald-600`} disabled={review.isPending || approve.isPending}
+                      title="Record who, when and a hash of the body; asks for a code shown in the terminal running tuvl dev"
+                      onClick={() => approve.mutate({ name: selected })}>Approve</button>
+                  ) : (
+                    <form className="flex items-center gap-1" onSubmit={(e) => { e.preventDefault(); if (codeComplete(approval.code)) approve.mutate({ name: selected, code: approval.code }) }}>
+                      <input autoFocus value={approval.code} onChange={(e) => setApproval({ ...approval, code: e.target.value })}
+                        placeholder="123-456" aria-label="Approval code" title={approval.prompt} inputMode="numeric" autoComplete="off"
+                        onKeyDown={(e) => { if (e.key === 'Escape') setApproval(null) }}
+                        className="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs w-24 font-mono" />
+                      <button type="submit" className={`${btn} bg-emerald-700 hover:bg-emerald-600`} disabled={approve.isPending || !codeComplete(approval.code)}>Approve</button>
+                      <button type="button" className={btn} onClick={() => setApproval(null)}>Cancel</button>
+                      <span className="text-slate-400">{approval.prompt}</span>
+                    </form>
+                  )
                 ) : (
                   <>
                     <button className={btn} disabled={review.isPending} title="Write the task list from the approved spec (tuvl generate tasks)"
@@ -225,6 +263,13 @@ export function SpecsPage() {
               </>
             )}
             {live.length > 0 && <span className="text-slate-400">● {doneCount}/{live.length} done</span>}
+            {live.length > 0 && (
+              <button className={btn} disabled={statusTests && status.isFetching}
+                title={statusTests ? 'Run the offline tests again' : 'Without the tests a task stops at implemented: run the offline tests to see which tasks are tested'}
+                onClick={() => (statusTests ? void status.refetch() : setStatusTests(true))}>
+                {statusTests && status.isFetching ? 'Running tests…' : statusTests ? 'Status with tests ↻' : 'Status with tests'}
+              </button>
+            )}
             {stale > 0 && <span className="text-amber-400">⚠ {stale} stale</span>}
           </div>
           <div className="flex-1 min-h-0 overflow-auto px-4 py-3">
@@ -242,7 +287,12 @@ export function SpecsPage() {
             ) : tasks && tasks.length > 0 ? (
               view === 'graph' ? <TaskGraph spec={selected} tasks={tasks} /> : <TaskBoard spec={selected} tasks={tasks} />
             ) : status.isFetching ? (
-              <p className="text-xs text-slate-500">Deriving task status (validate, tests, lock)…</p>
+              <p className="text-xs text-slate-500">{statusTests ? 'Running the offline tests…' : 'Deriving task status (validate, lock)…'}</p>
+            ) : status.isError ? (
+              <p role="alert" className="text-xs text-rose-400">
+                Task status failed: {(status.error as Error).message}{' '}
+                <button className="underline" onClick={() => void status.refetch()}>Retry</button>
+              </p>
             ) : (
               <p className="text-sm text-slate-500">
                 No task list yet. Write the spec until <b>Findings</b> is clean and approve it (<b>Approve</b> above, or <code>tuvl approve spec</code>);

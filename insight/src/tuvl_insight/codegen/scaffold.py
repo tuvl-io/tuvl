@@ -138,6 +138,8 @@ def workflow_skeleton(spec: Spec, flow: Flow, structure: Structure) -> dict[str,
             trigger["http"]["public"] = True
     if flow.schedule:
         trigger["schedule"] = flow.schedule
+    if flow.mcp:
+        trigger["mcp"] = {"enabled": True}
     if flow.inputs:
         trigger["input"] = dict(flow.inputs)
     meta: dict[str, Any] = {

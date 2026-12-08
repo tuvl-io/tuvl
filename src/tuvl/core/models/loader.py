@@ -1,6 +1,7 @@
 import datetime as _dt
 import pathlib
 import uuid as _uuid
+from decimal import Decimal
 from typing import Any
 
 import sqlalchemy as _sa
@@ -11,7 +12,8 @@ from sqlalchemy.dialects.postgresql import JSONB as _JSONB
 from sqlmodel import Field, SQLModel
 from sqlmodel._compat import SQLModelConfig
 
-from tuvl.core.models.schemas import SCHEMA_REGISTRY, generate_schemas
+from tuvl.contract.exact import JsonDecimal
+from tuvl.core.models.schemas import SCHEMA_REGISTRY, auto_default, generate_schemas
 
 logger = structlog.get_logger("tuvl.models")
 
@@ -37,6 +39,9 @@ MODEL_VERSION_REGISTRY: dict[str, dict[str, dict]] = {}
 # first-postgres fallback) — consumers must use .get(name, primary), never
 # assume presence. Read by WorkflowUoW, model_session, and init_db create_all.
 MODEL_DATASOURCE_MAP: dict[str, str] = {}
+
+#: (model, version) → the document it was read from, for the message when a second one turns up.
+MODEL_SOURCES: dict[tuple[str, str], str] = {}
 
 # Relation metadata declared in YAML spec.relations blocks.
 # Structure per entry:
@@ -79,7 +84,7 @@ TYPE_MAP = {
     "integer": int,
     "bigint": int,
     "smallint": int,
-    "numeric": float,
+    "numeric": JsonDecimal,
     "float": float,
     "boolean": bool,
     "uuid": _uuid.UUID,
@@ -109,6 +114,42 @@ _SA_TYPE_MAP: dict[type, Any] = {
     _dt.date: _sa.Date,
     _dt.datetime: _sa.DateTime,
     bytes: _sa.LargeBinary,
+}
+
+
+class ExactNumeric(_sa.TypeDecorator[Decimal]):
+    """``NUMERIC``, written exactly: a float (a JSON number, a code step's arithmetic) is stored as the
+    decimal it prints as, not as its binary expansion (``0.1`` is not ``0.1000000000000000055…``)."""
+
+    impl = _sa.Numeric
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Any) -> Any:
+        if isinstance(value, float):
+            return Decimal(repr(value))
+        if isinstance(value, str):
+            try:
+                return Decimal(value)
+            except ArithmeticError:
+                return value
+        return value
+
+    def result_processor(self, dialect: Any, coltype: Any) -> Any:
+        # A column made before 2.2 is still a float: SQLAlchemy's own conversion would round it to
+        # ten decimal places (1e-11 read as 0).
+        def exact(value: Any) -> Any:
+            if isinstance(value, float):
+                return Decimal(repr(value))
+            return Decimal(value) if isinstance(value, int) else value
+
+        return exact
+
+
+# Field types whose column the Python type alone does not pick: an ``int`` is INTEGER, a ``Decimal``
+# would need a precision.
+_SA_FIELD_TYPES: dict[str, Any] = {
+    "bigint": _sa.BigInteger,
+    "numeric": ExactNumeric,
 }
 
 # Column-name convention for audit timestamps.  A date/timestamp field is only
@@ -228,14 +269,18 @@ def create_sqlmodel_class(schema: dict[str, Any]) -> type[SQLModel]:
             "unique": field_spec.get("unique", False),
             "nullable": nullable,
         }
+        if field_type in _SA_FIELD_TYPES:
+            field_kwargs["sa_type"] = _SA_FIELD_TYPES[field_type]
+        if field_type == "numeric" and type(raw_default) in (int, float):
+            raw_default = Decimal(str(raw_default))
 
         if raw_default == "uuid4":
             field_kwargs["default_factory"] = _uuid.uuid4
             annotations[py_name] = _uuid.UUID
 
         elif raw_default in ("now", "utcnow") and field_type == "timestamp":
-            # Explicit opt-in: auto-populate to the current datetime.
-            field_kwargs["default_factory"] = _dt.datetime.now
+            # Explicit opt-in: the current time. ``utcnow`` is UTC, as a naive value: the column has no zone.
+            field_kwargs["default_factory"] = auto_default(field_spec)
             annotations[py_name] = _dt.datetime | None
 
         elif raw_default == "today" and field_type == "date":
@@ -275,7 +320,7 @@ def create_sqlmodel_class(schema: dict[str, Any]) -> type[SQLModel]:
         # When the Python attribute name differs from the column name we must
         # tell SQLAlchemy the DB column name via an explicit sa_column.
         if py_name != col_name:
-            sa_type = _SA_TYPE_MAP.get(py_type, _sa.String)
+            sa_type = field_kwargs.pop("sa_type", None) or _SA_TYPE_MAP.get(py_type, _sa.String)
             sa_col = _sa.Column(
                 col_name,
                 sa_type,
@@ -313,8 +358,14 @@ def create_sqlmodel_class(schema: dict[str, Any]) -> type[SQLModel]:
     return cls
 
 
-def _register_model_from_dict(data: dict[str, Any], filename: str = "<unknown>") -> None:
-    """Register a single ``ModelDefinition`` dict into all model registries."""
+def _register_model_from_dict(
+    data: dict[str, Any], filename: str = "<unknown>", *, replace: bool = False
+) -> None:
+    """Register a single ``ModelDefinition`` dict into all model registries.
+
+    A second document for a model and version is refused, as is a second model on a table: the last one
+    read used to win without a word, and with it its list of ``secure`` fields. *replace* is for the one
+    caller that re-registers a version on purpose (an administrator's toggle)."""
     if data.get("kind") != "ModelDefinition":
         return
 
@@ -339,6 +390,21 @@ def _register_model_from_dict(data: dict[str, Any], filename: str = "<unknown>")
     # Always populate the version registry (even disabled versions) so the
     # admin API can list them and toggle their state.
     existing_versions = MODEL_VERSION_REGISTRY.setdefault(model_name, {})
+    if schema_version in existing_versions and not replace:
+        first = MODEL_SOURCES.get((model_name, schema_version), "another document")
+        raise RuntimeError(
+            f"Model '{model_name}' version {schema_version!r} is defined twice: in {first} and in "
+            f"{filename}. Keep one."
+        )
+    if data.get("enabled", True) is not False:
+        table = data.get("spec", {}).get("tablename", model_name.lower())
+        for other_name, other in MODEL_REGISTRY.items():
+            if other_name != model_name and getattr(other, "__tablename__", None) == table:
+                raise RuntimeError(
+                    f"Models '{other_name}' and '{model_name}' ({filename}) both use table "
+                    f"{table!r}. Give one of them its own ``spec.tablename``."
+                )
+    MODEL_SOURCES[(model_name, schema_version)] = filename
 
     # Cross-version collision detection: two enabled versions of the same
     # model targeting the same physical table with different field shapes

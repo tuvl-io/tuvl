@@ -128,7 +128,9 @@ def test_rotation_signs_with_both_secrets() -> None:
 
 
 @pytest.mark.parametrize(
-    "header", ["", "v1=abc", "t=abc,v1=abc", f"t={int(time.time())}", "t=1,t=2,v1=x"]
+    "header",
+    ["", "v1=abc", "t=abc,v1=abc", f"t={int(time.time())}", "t=1,t=2,v1=x"],
+    ids=["empty", "no-timestamp", "bad-timestamp", "no-signature", "two-timestamps"],
 )
 def test_malformed_headers_never_verify(header: str) -> None:
     assert not signing.verify(header, BODY, [SECRET])
@@ -142,3 +144,15 @@ def test_the_signature_matches_the_published_test_vector() -> None:
         b'"seq":7,"type":"agent.completed","workflow":"greet"}'
     )
     assert signing.digest("k" * 40, 1700000000, body) == VECTOR_DIGEST
+
+
+@pytest.mark.parametrize("address", ["168.63.129.16", "192.0.0.192", "::ffff:168.63.129.16"])
+async def test_the_addresses_that_answer_only_inside_a_vm_are_metadata(address: str) -> None:
+    """Azure's WireServer and Oracle's metadata service: refused whatever ``allow_private`` says."""
+    import ipaddress
+
+    from tuvl.webhooks import guard
+
+    assert guard.is_metadata(ipaddress.ip_address(address))
+    with pytest.raises(guard.BlockedAddress, match="cloud-metadata"):
+        await guard.resolve(address, 80, allow_private=True)

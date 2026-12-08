@@ -4,7 +4,7 @@ This page is generated from the command line itself (`python scripts/gen_cli_ref
 command and every option that exists. [CLI reference](cli.md) says what each command is for.
 
 - `-d/--project-dir` defaults to the current directory on every command that works on a project.
-- `-u/--url` (`TUVL_URL`) and `-t/--token` (`TUVL_TOKEN`) are how the commands that talk to a running server find it.
+- `-u/--url` (`TUVL_URL`) and `--token` (`TUVL_TOKEN`) are how the commands that talk to a running server find it.
 - Options written `--x/--no-x` are on/off switches; the one shown in **Default** is on unless you switch it.
 - Commands marked *toolchain* need the developer toolchain (`uv tool install "tuvl[standard]"`).
 
@@ -62,7 +62,7 @@ Package the project for production — validate, containerize, and emit a Helm c
 | `--project-dir`, `-d` | DIRECTORY | `.` | Path to the tuvl project directory (contains config.yaml, models/, workflows/, etc.). |
 | `--tag`, `-t` | TEXT |  | Image reference to build. Defaults to <project>:<version>. |
 | `--no-build`, `--no-image` |  |  | Write the Dockerfile and Helm chart but skip the docker build. |
-| `--format` | TEXT | `image` | image (a docker image and a Helm chart), archive (the runtime files as a project you run with uv) or both. |
+| `--format` | TEXT | `image` | image (a docker image and a Helm chart), archive (the runtime files as a project you run with uv), both, or bundle (a signed, encrypted .tuvlpkg plugin bundle). |
 | `--archive-format` | TEXT | `tar.gz` | tar.gz or zip. |
 | `--out` | PATH | `dist` | Where the archive is written. |
 | `--allow-incomplete` |  |  | Ship although some spec tasks are not done. |
@@ -72,6 +72,13 @@ Package the project for production — validate, containerize, and emit a Helm c
 | `--strict` |  |  | Treat validation warnings as errors. |
 | `--extra` | TEXT (repeatable) |  | Also install this tuvl extra (mcp, redis, vector) — for a feature the project turns on in a way `tuvl ship` cannot see. Repeatable. |
 | `--with-laya/--without-laya` |  |  | Add a Laya decision server (laya-serve) to the Helm chart. Default: on when an AgentModel uses provider: laya. |
+| `--output`, `-o` | PATH |  | bundle: where the .tuvlpkg is written (default dist/<name>-<version>.tuvlpkg). |
+| `--sign-key` | TEXT |  | bundle: Ed25519 private key (a file holding base64, or env:NAME). Default: TUVL_BUNDLE_SIGN_KEY. Required. |
+| `--encrypt-to` | TEXT |  | bundle: recipient X25519 public key (a file holding base64, or base64). Default: TUVL_BUNDLE_ENCRYPT_TO. |
+| `--recipient-key-id` | TEXT |  | bundle: the recipient key's name in the envelope (default: its fingerprint). |
+| `--no-encrypt` |  |  | bundle: write the payload unencrypted, on purpose. |
+| `--allow-unlocked-deps` |  |  | bundle: ship although uv.lock is missing or stale. |
+| `--json` |  |  | bundle: print the result as JSON on stdout (logs go to stderr). |
 
 
 ### `tuvl deploy` *(toolchain)*
@@ -105,7 +112,7 @@ Deploy this project to a tuvl cloud with a client token (cloud.tuvl.io by defaul
 ## `tuvl create`
 
 
-### `tuvl create spec`
+### `tuvl create spec` *(toolchain)*
 
 Write specs/<name>.md from the template (numbered and linked to its idea with --idea).
 
@@ -122,7 +129,7 @@ Arguments: `<name>`
 ## `tuvl import`
 
 
-### `tuvl import idea`
+### `tuvl import idea` *(toolchain)*
 
 Copy an idea (files, a folder, or a snapshot of a URL) into idea/IDEA-<initials>-NNNN/ as a numbered, immutable record.
 
@@ -147,7 +154,7 @@ Arguments: `[paths]`
 ## `tuvl use`
 
 
-### `tuvl use agent`
+### `tuvl use agent` *(toolchain)*
 
 Choose the coding agent tuvl may run for you, or `none`. Stored in `.tuvl/agent.yaml`.
 
@@ -164,7 +171,7 @@ Arguments: `<agent>`
 ## `tuvl set`
 
 
-### `tuvl set dev-telemetry`
+### `tuvl set dev-telemetry` *(toolchain)*
 
 Turn developer telemetry on, off or change it. Commit the file; your token stays in your own config folder.
 
@@ -174,14 +181,13 @@ Arguments: `[server]`
 |---|---|---|---|
 | `--off` |  |  | Stop sending (the settings stay) |
 | `--identity` | TEXT |  | What the events say about you: initials (default) or full (name and email) |
-| `--token-env` | TEXT |  | Environment variable that overrides your registered token (default TUVL_DEV_TELEMETRY_TOKEN) |
 | `--commands/--no-commands` |  |  | Also send one event per command run |
 | `--forget` |  |  | Delete your registered token for this collector from this machine |
 | `--rotate-token` |  |  | Get a new token from the collector; the old one stops working |
 | `--project-dir`, `-d` | PATH | `.` | tuvl project directory |
 
 
-### `tuvl set project`
+### `tuvl set project` *(toolchain)*
 
 Update one field. The description is Markdown.
 
@@ -195,15 +201,23 @@ Arguments: `<field>` `<value>`
 ## `tuvl upgrade`
 
 
-### `tuvl upgrade project`
+### `tuvl upgrade project` *(toolchain)*
 
-Create project.yaml for a project that predates it. Never changes an existing id.
+Bring an older project up to date.
 
 | Option | Value | Default | What it does |
 |---|---|---|---|
 | `--project-dir`, `-d` | DIRECTORY | `.` | Project directory. |
-| `--name` | TEXT |  | Defaults to the directory name. |
-| `--new-id` |  |  | Replace the id (copied project) and clear its registration. |
+| `--to` | TEXT |  | Upgrade the project to this tuvl version (for example 2.2.0b1). |
+| `--check` |  |  | Report only; change nothing. Exit 1 when manual steps remain. |
+| `--json` |  |  | One JSON document on stdout (messages go to stderr). |
+| `--yes`, `-y` |  |  | Apply without asking. |
+| `--agent` |  |  | Hand the remaining file edits to your coding agent (`tuvl use agent`). |
+| `--consent` |  |  | Agree that project files are sent to your coding agent. |
+| `--allow-dirty` |  |  | Apply although the git working tree has changes. |
+| `--no-verify` |  |  | Skip lint, lock and test runs after applying. |
+| `--name` | TEXT |  | Without --to: the project name (defaults to the directory). |
+| `--new-id` |  |  | Without --to: replace the id (copied project) and clear its registration. |
 
 
 ### `tuvl upgrade self`
@@ -221,7 +235,7 @@ Install another tuvl version from PyPI on this machine. A person confirms in the
 ## `tuvl register`
 
 
-### `tuvl register developer`
+### `tuvl register developer` *(toolchain)*
 
 Register yourself at the team's collector and keep your token (it sends and reads for you).
 
@@ -233,7 +247,7 @@ Register yourself at the team's collector and keep your token (it sends and read
 | `--project-dir`, `-d` | PATH | `.` | tuvl project directory |
 
 
-### `tuvl register project`
+### `tuvl register project` *(toolchain)*
 
 List this project in the public catalogue. Optional, open, no sign-in.
 
@@ -250,7 +264,7 @@ List this project in the public catalogue. Optional, open, no sign-in.
 ## `tuvl update`
 
 
-### `tuvl update skills`
+### `tuvl update skills` *(toolchain)*
 
 Refresh AGENTS.md and the skills to this tuvl version (removes the retired skills).
 
@@ -263,7 +277,7 @@ Refresh AGENTS.md and the skills to this tuvl version (removes the retired skill
 ## `tuvl generate`
 
 
-### `tuvl generate code`
+### `tuvl generate code` *(toolchain)*
 
 Generate schemas, stubs, prompts and tests (zero tokens); with --spec, build a spec's models and workflows.
 
@@ -295,16 +309,19 @@ Arguments: `[workflow]`
 
 ### `tuvl generate key`
 
-Generate a persistent Ed25519 private key for signing access tokens.
+Generate a key: the access-token signing key, or a bundle signing or encryption keypair.
 
 | Option | Value | Default | What it does |
 |---|---|---|---|
 | `--write`, `-w` |  |  | Write TUVL_SIGNING_KEY into the project .env instead of only printing it. |
 | `--force`, `-f` |  |  | Overwrite an existing TUVL_SIGNING_KEY in .env (use with --write). |
 | `--project-dir`, `-d` | DIRECTORY | `.` | Project directory whose .env to update (with --write). |
+| `--type` | TEXT | `signing` | signing (TUVL_SIGNING_KEY for access tokens), oidc-rsa (TUVL_OIDC_RSA_KEY for an OpenID provider's RS256 ID tokens), bundle-sign (Ed25519 keypair) or bundle-encrypt (X25519 keypair) for `tuvl ship --format bundle`. |
+| `--out`, `-o` | PATH |  | Bundle keys with --write: path stem for <stem>.key and <stem>.pub (default: ~/.tuvl/keys/<type>). Keep it outside the project. |
+| `--json` |  |  | Bundle keys: machine-readable output. |
 
 
-### `tuvl generate lock`
+### `tuvl generate lock` *(toolchain)*
 
 Pin model ids, artifact hashes, judge/decision models and MCP schemas.
 
@@ -325,7 +342,7 @@ Print idempotent RLS-enable + tenant-isolation policy SQL for every tenant-scope
 | `--out`, `-o` | PATH |  | Write the SQL to this file instead of stdout. |
 
 
-### `tuvl generate spec`
+### `tuvl generate spec` *(toolchain)*
 
 A coding agent writes a draft spec from an idea, on a spec/<id> branch with a pull request.
 
@@ -351,7 +368,7 @@ A coding agent writes a draft spec from an idea, on a spec/<id> branch with a pu
 | `--here` |  |  | Write the draft into this folder, uncommitted: no branch, no pull request |
 
 
-### `tuvl generate tasks`
+### `tuvl generate tasks` *(toolchain)*
 
 Derive the task list from an approved spec: one task per new model, step and example. Zero tokens.
 
@@ -363,7 +380,7 @@ Arguments: `<spec>`
 | `--dry-run` |  |  | Print the task list; needs no approval, writes nothing |
 
 
-### `tuvl generate ui-spec`
+### `tuvl generate ui-spec` *(toolchain)*
 
 Write ui/specs/: how to build the UI on this backend (zero tokens).
 
@@ -381,7 +398,7 @@ Write ui/specs/: how to build the UI on this backend (zero tokens).
 ## `tuvl approve`
 
 
-### `tuvl approve deploy`
+### `tuvl approve deploy` *(toolchain)*
 
 Approve one waiting deploy: exactly what it will send, to that cloud, once, within 30 minutes.
 
@@ -392,7 +409,7 @@ Arguments: `<code>`
 | `--project-dir`, `-d` | PATH | `.` | Path to the tuvl project. |
 
 
-### `tuvl approve spec`
+### `tuvl approve spec` *(toolchain)*
 
 Approve a spec: record who, when and a hash of the body. Any later edit makes it a draft again.
 
@@ -407,7 +424,7 @@ Arguments: `<spec>`
 ## `tuvl reject`
 
 
-### `tuvl reject spec`
+### `tuvl reject spec` *(toolchain)*
 
 Send a spec back to draft with a reason (clears any approval).
 
@@ -422,7 +439,7 @@ Arguments: `<spec>`
 ## `tuvl reopen`
 
 
-### `tuvl reopen spec`
+### `tuvl reopen spec` *(toolchain)*
 
 Withdraw an approval so the spec can be edited.
 
@@ -436,7 +453,7 @@ Arguments: `<spec>`
 ## `tuvl renumber`
 
 
-### `tuvl renumber idea`
+### `tuvl renumber idea` *(toolchain)*
 
 Give an idea a new number (after a duplicate) and rewrite every spec and task id derived from it.
 
@@ -451,7 +468,7 @@ Arguments: `<idea>`
 ## `tuvl lint`
 
 
-### `tuvl lint project`
+### `tuvl lint project` *(toolchain)*
 
 Validate a tuvl project — YAMLs, code agents, workflow contracts, and more.
 
@@ -462,7 +479,7 @@ Validate a tuvl project — YAMLs, code agents, workflow contracts, and more.
 | `--json` |  |  | Print a machine-readable report (for CI and coding agents). |
 
 
-### `tuvl lint spec`
+### `tuvl lint spec` *(toolchain)*
 
 Is the spec complete and consistent? Deterministic, zero tokens (S001–S021).
 
@@ -478,16 +495,29 @@ Arguments: `[paths]`
 ## `tuvl verify`
 
 
-### `tuvl verify audit`
+### `tuvl verify audit` *(toolchain)*
 
-Check the ledger's hash chain, schema and order. Exit 1 if it was altered.
+Check the ledger's hash chain, schema, order and recorded head. Exit 1 if it was altered.
 
 | Option | Value | Default | What it does |
 |---|---|---|---|
 | `--project-dir`, `-d` | PATH | `.` | tuvl project directory |
 
 
-### `tuvl verify lock`
+### `tuvl verify bundle`
+
+Verify a bundle: signature and payload hash first, then (with a key) decrypt and check every file.
+
+Arguments: `<path>`
+
+| Option | Value | Default | What it does |
+|---|---|---|---|
+| `--verify-key` | TEXT |  | Trusted Ed25519 public key: a file holding base64, a base64 literal, or env:NAME. |
+| `--decrypt-key` | TEXT |  | X25519 private key (file or env:NAME) to decrypt and check the payload. Default: TUVL_BUNDLE_DECRYPT_KEY when set. |
+| `--json` |  |  | Machine-readable result |
+
+
+### `tuvl verify lock` *(toolchain)*
 
 Is tuvl.lock up to date? Exits 1 if it is missing or stale.
 
@@ -506,7 +536,7 @@ Verify every tenant-scoped table has the ``tuvl_tenant_isolation`` RLS policy in
 | `--project-dir`, `-d` | DIRECTORY |  | Path to the tuvl project directory. Defaults to current directory. |
 
 
-### `tuvl verify spec`
+### `tuvl verify spec` *(toolchain)*
 
 Does the implementation match the spec, step by step? Zero tokens (R001–R010).
 
@@ -520,7 +550,7 @@ Arguments: `[paths]`
 | `--json` |  |  | Machine-readable report |
 
 
-### `tuvl verify ui-spec`
+### `tuvl verify ui-spec` *(toolchain)*
 
 Is ui/specs/ what `tuvl generate ui-spec` would write now? Exits 1 if not.
 
@@ -535,7 +565,7 @@ Is ui/specs/ what `tuvl generate ui-spec` would write now? Exits 1 if not.
 ## `tuvl check`
 
 
-### `tuvl check agent`
+### `tuvl check agent` *(toolchain)*
 
 Check the selected agent starts, then run it once on a trivial task in a scratch folder.
 
@@ -545,7 +575,7 @@ Check the selected agent starts, then run it once on a trivial task in a scratch
 | `--yes`, `-y` |  |  | Do not ask before spending tokens |
 
 
-### `tuvl check dev-telemetry`
+### `tuvl check dev-telemetry` *(toolchain)*
 
 Ask the collector who your token is; exits 1 when it does not accept it.
 
@@ -587,7 +617,7 @@ Check the project: configuration, models, storage, git and coding-agent files.
 ## `tuvl review`
 
 
-### `tuvl review code`
+### `tuvl review code` *(toolchain)*
 
 Check the Python of code agents against tuvl's rules (C001…) and ruff. Zero tokens.
 
@@ -615,7 +645,7 @@ Arguments: `[paths]`
 ## `tuvl run`
 
 
-### `tuvl run tests`
+### `tuvl run tests` *(toolchain)*
 
 Run the project's tests (offline unless --live).
 
@@ -662,9 +692,14 @@ Start the engine in production mode (uvicorn).
 | `--drain-timeout` | FLOAT RANGE | `20.0` | Seconds the worker waits for running runs at shutdown. A run still going is interrupted; its lease expires and another worker resumes it. |
 | `--forwarded-allow-ips` | TEXT |  | Proxies (IPs or CIDRs, comma-separated) whose X-Forwarded-For is trusted, so --allow-host sees the real client. Behind an ingress set the ingress network; '*' trusts every sender and lets a client spoof its address. Default: 127.0.0.1. |
 | `--limit-max-requests` | INTEGER RANGE |  | Restart each worker after this many requests (bounds slow memory growth). |
+| `--bundle` | FILE |  | Serve a signed .tuvlpkg bundle instead of a project directory. |
+| `--verify-key` | TEXT |  | With --bundle: the trusted Ed25519 public key (file, base64 or env:NAME). Default: TUVL_BUNDLE_VERIFY_KEY. Required. |
+| `--decrypt-key` | TEXT |  | With --bundle: the X25519 private key (file, base64 or env:NAME). Default: TUVL_BUNDLE_DECRYPT_KEY. |
+| `--env-file` | FILE |  | With --bundle: variables added to the environment the bundle runs with. |
+| `--extract-dir` | PATH |  | With --bundle: extract here (empty, or private to you) and keep it; default: a private temporary directory removed at shutdown. |
 
 
-### `tuvl serve mcp`
+### `tuvl serve mcp` *(toolchain)*
 
 Serve development tools to a coding agent over MCP (stdio).
 
@@ -709,7 +744,7 @@ Arguments: `<run_id>`
 ## `tuvl replay`
 
 
-### `tuvl replay runs`
+### `tuvl replay runs` *(toolchain)*
 
 Re-run pinned journals through the local project; fail if the end or output differ.
 
@@ -724,7 +759,7 @@ Arguments: `<fixtures>`
 ## `tuvl list`
 
 
-### `tuvl list agents`
+### `tuvl list agents` *(toolchain)*
 
 Show every known coding agent, whether it is installed, and which one is selected.
 
@@ -734,7 +769,7 @@ Show every known coding agent, whether it is installed, and which one is selecte
 | `--json` |  |  | Machine-readable list |
 
 
-### `tuvl list branches`
+### `tuvl list branches` *(toolchain)*
 
 Where the branches of each spec's work stand: spec, scaffold and one per task, and what to merge next.
 
@@ -746,7 +781,7 @@ Arguments: `[spec_file]`
 | `--json` |  |  | Machine-readable report |
 
 
-### `tuvl list ideas`
+### `tuvl list ideas` *(toolchain)*
 
 List the project's ideas and the specs generated from each.
 
@@ -782,7 +817,7 @@ Recent runs, newest first.
 | `--token`, `-t` | TEXT |  | Bearer token (a run you started, or iam:admin) (`TUVL_TOKEN`) |
 
 
-### `tuvl list specs`
+### `tuvl list specs` *(toolchain)*
 
 List the specs with their id, status (approved / draft / stale) and approver.
 
@@ -792,7 +827,7 @@ List the specs with their id, status (approved / draft / stale) and approver.
 | `--json` |  |  | Machine-readable list |
 
 
-### `tuvl list tasks`
+### `tuvl list tasks` *(toolchain)*
 
 Derive every task's status from the project (validate, tests, lock).
 
@@ -808,7 +843,7 @@ Arguments: `[spec_file]`
 | `--interval` | FLOAT | `2.0` | Seconds between refreshes |
 
 
-### `tuvl list team-activity`
+### `tuvl list team-activity` *(toolchain)*
 
 The team's recent development actions, from the collector (what everyone on the project did).
 
@@ -825,7 +860,7 @@ The team's recent development actions, from the collector (what everyone on the 
 ## `tuvl show`
 
 
-### `tuvl show audit`
+### `tuvl show audit` *(toolchain)*
 
 Show recorded events, oldest first.
 
@@ -841,7 +876,7 @@ Show recorded events, oldest first.
 | `--json` |  |  | Machine-readable events |
 
 
-### `tuvl show dev-telemetry`
+### `tuvl show dev-telemetry` *(toolchain)*
 
 Show whether developer telemetry is on, where it goes, who you are there and what is waiting to be sent.
 
@@ -851,7 +886,7 @@ Show whether developer telemetry is on, where it goes, who you are there and wha
 | `--json` |  |  | Machine-readable status |
 
 
-### `tuvl show drift`
+### `tuvl show drift` *(toolchain)*
 
 Show how each spec moved since its plan: stale tasks, uncovered sections.
 
@@ -863,7 +898,7 @@ Arguments: `[spec_file]`
 | `--json` |  |  | Machine-readable diff |
 
 
-### `tuvl show event`
+### `tuvl show event` *(toolchain)*
 
 Show one event in full, or every event about an idea, spec or task.
 
@@ -874,7 +909,7 @@ Arguments: `<ref>`
 | `--project-dir`, `-d` | PATH | `.` | tuvl project directory |
 
 
-### `tuvl show idea`
+### `tuvl show idea` *(toolchain)*
 
 Show one idea: its files, their hashes and the specs generated from it.
 
@@ -886,7 +921,7 @@ Arguments: `<idea>`
 | `--json` |  |  | Machine-readable record |
 
 
-### `tuvl show project`
+### `tuvl show project` *(toolchain)*
 
 Print the project record.
 
@@ -908,7 +943,7 @@ Arguments: `<run_id>`
 | `--token`, `-t` | TEXT |  | Bearer token (a run you started, or iam:admin) (`TUVL_TOKEN`) |
 
 
-### `tuvl show task`
+### `tuvl show task` *(toolchain)*
 
 Show one task in full: what it builds, what it waits for and the spec section it came from.
 
@@ -924,7 +959,7 @@ Arguments: `<task>`
 ## `tuvl export`
 
 
-### `tuvl export audit`
+### `tuvl export audit` *(toolchain)*
 
 Export the ledger (optionally one entity's history) as JSON or CSV.
 
@@ -966,7 +1001,7 @@ Remove runs that ended before --older-than, with their journal, checkpoints, app
 | `--project-dir`, `-d` | DIRECTORY | `.` | Project directory. |
 
 
-### `tuvl prune traces`
+### `tuvl prune traces` *(toolchain)*
 
 Delete trace files (prompts, agent output) older than N days. The ledger is kept.
 
@@ -978,19 +1013,85 @@ Delete trace files (prompts, agent output) older than N days. The ledger is kept
 
 ## `tuvl iam`
 
+Options for every `tuvl iam` command:
+
+| Option | Value | Default | What it does |
+|---|---|---|---|
+| `--project-dir`, `-d` | PATH | `.` | tuvl project directory |
+| `--email`, `-u` | TEXT |  | Administrator email to sign in as. (`TUVL_IAM_EMAIL`) |
+| `--password-stdin` |  |  | Read the administrator password from stdin (else TUVL_IAM_PASSWORD, else a prompt). |
+
+
+### `tuvl iam app-roles assign`
+
+Give a user a client application's role.
+
+Arguments: `<email>` `<client>` `<role>`
+
+
+### `tuvl iam app-roles grant`
+
+Make a role here carry a client role: everyone holding it gets that role in the client.
+
+Arguments: `<role>` `<client>` `<app_role>`
+
+
+### `tuvl iam app-roles list`
+
+List the roles client applications published.
+
+| Option | Value | Default | What it does |
+|---|---|---|---|
+| `--client` | TEXT |  | Only this client's roles. |
+
+
+### `tuvl iam app-roles revoke`
+
+Take a client role from a user (a role that carries it still gives it).
+
+Arguments: `<email>` `<client>` `<role>`
+
+
+### `tuvl iam app-roles show`
+
+The client roles a user holds, directly or through their roles.
+
+Arguments: `<email>`
+
+
+### `tuvl iam app-roles ungrant`
+
+Stop a role here carrying a client role.
+
+Arguments: `<role>` `<client>` `<app_role>`
+
 
 ### `tuvl iam check`
 
 Is every scope this project enforces granted by an active role? Exits 1 if not.
 
 
-### `tuvl iam export`
+### `tuvl iam clients list`
+
+List the project's OIDCClient applications and how many roles each published.
+
+
+### `tuvl iam export` *(toolchain)*
 
 Write the live roles as a RoleSeed document for the next fresh database.
 
 | Option | Value | Default | What it does |
 |---|---|---|---|
 | `--out`, `-o` | PATH |  | Write to this file instead of stdout. |
+
+
+### `tuvl iam publish-roles`
+
+Send this module's roles to its central tuvl IAM (federation files with provider: tuvl).
+
+| Option | Value | Default | What it does |
+|---|---|---|---|
+| `--provider` | TEXT |  | Only this federation provider. |
 
 
 ### `tuvl iam reset-admin`

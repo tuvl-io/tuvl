@@ -38,7 +38,7 @@ Ask your agent *"what can the tuvl agent do?"*. The answer:
 6. Review code
 7. Build the UI with `@tuvl/client`
 8. Move a project to the latest tuvl
-9. Package for production (`tuvl ship`)
+9. Package for production (`tuvl ship`: image, archive or signed plugin bundle)
 10. Deploy to a tuvl cloud (`tuvl deploy`)
 11. Run workflows, follow runs, answer approvals
 
@@ -86,9 +86,10 @@ The skills load only when a request needs them, so the plugin costs almost no co
 - `claude --agent tuvl` starts the tuvl agent, with a capability banner at zero model tokens.
 - Three helpers on fixed models: `tuvl-scout` (haiku) for look-ups, `tuvl-builder` (sonnet) for one build task,
   `tuvl-architect` (opus) for specs, reviews and release or deploy plans.
-- A guard on shell commands: read-only checks such as `tuvl --version` run freely; installs, deploys, approvals,
+- A guard on shell commands: version checks such as `tuvl --version` run freely; installs, deploys, approvals,
   pushes and publishing ask you first; destructive commands such as `sudo pip install` or `docker system prune` are
-  blocked.
+  blocked. `tuvl lint`, `tuvl verify` and `tuvl check system` load the project's own code, so your permission
+  settings decide them. If the guard cannot run, it blocks the command and says why.
 
 ## Choosing models for the tasks tuvl runs
 

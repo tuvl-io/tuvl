@@ -6,8 +6,8 @@ supervisor, an operator request) can never interleave or collide. Values are
 stored as JSON.
 
 ``secure: true`` model fields are redacted where data leaves the system:
-event payloads (streamed to SSE and Insight) at write time, checkpoints on
-export. Checkpoints themselves keep the real values — they are the state a
+event payloads (streamed to SSE and Insight) at write time, checkpoints and
+the run's input, output and error on export. Checkpoints themselves keep the real values — they are the state a
 paused or crashed run resumes from, and the same values already live in the
 model's own tables. A whole run exports to a JSON document — the format
 pinned fixtures and replay use.
@@ -24,6 +24,7 @@ import sqlalchemy as sa
 from pydantic_core import to_jsonable_python
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from tuvl.core import env as runtime_env
 from tuvl.runtime import wakeup
 from tuvl.runtime.models import SystemRun, SystemRunCheckpoint, SystemRunEvent
 
@@ -154,6 +155,9 @@ async def append_event(
     if type not in EVENT_TYPES:
         raise JournalError(f"unknown journal event type {type!r}")
     data = redact(to_json(payload or {}))
+    for key in ("message", "error"):
+        if key in data:
+            data[key] = runtime_env.redact(data[key])
     size = len(json.dumps(data, separators=(",", ":")))
     if size > MAX_EVENT_PAYLOAD_BYTES:
         data = {"_truncated": True, "bytes": size}
@@ -259,9 +263,13 @@ async def export_run(session: AsyncSession, run_id: uuid.UUID) -> dict[str, Any]
         .where(SystemRunCheckpoint.run_id == run_id)  # type: ignore[arg-type]
         .order_by(SystemRunCheckpoint.seq),  # type: ignore[arg-type]
     )
+    exported = {f: to_json(getattr(run, f)) for f in _RUN_FIELDS}
+    for field in ("input", "output", "error"):
+        if exported[field] is not None:
+            exported[field] = redact(exported[field])
     return {
         "format": EXPORT_FORMAT,
-        "run": {"id": str(run.id), **{f: to_json(getattr(run, f)) for f in _RUN_FIELDS}},
+        "run": {"id": str(run.id), **exported},
         "events": [
             {
                 "seq": e.seq,

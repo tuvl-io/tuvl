@@ -24,7 +24,7 @@ derived from contracts, never hand-written.
       - mcp: artifact://zendesk@3
         allow: [add_comment, set_status]        # required allow-list
         max_calls: 3
-    supervisor: { rules: [...], judge: artifact://resolution-judge@1 }
+    supervisor: { rules: [{ when: iteration_reached, gte: 6, then: pause }], judge: artifact://resolution-judge@1 }
     tool_choice: auto                           # or required: every turn must call a tool (see Outcome)
   guardrails: { tools: [artifact://no-secrets-in-observations@1] }
   routes: { resolved: reply, escalate: human_queue, error: ops_alert,
@@ -49,7 +49,7 @@ results stay inside the loop — only the declared `outputs` reach the run conte
 
 | Field | Meaning |
 |---|---|
-| `approval` | `required`, or `{ when: <TEL over args>, required_group? }` — the loop pauses at that call |
+| `approval` | `required`, or `{ when: <TEL over args>, required_group?, required_scope? }` — the loop pauses at that call |
 | `max_calls` | Per-tool cap, on top of `budget.max_tool_calls` |
 
 Each tool's **effect** is derived (the agent's, the child workflow's strongest, or the MCP hints) and
@@ -72,6 +72,9 @@ still run one at a time (they share the run's database session).
    **approves**, **edits** them (re-validated) or **rejects** with a message:
    `POST /api/approvals/{id}` `{ decision: approve | edit | reject, edited_args?, message? }`.
 4. The run is re-queued; approve/edit executes the call, reject returns the rejection to the model.
+
+Nothing else runs the call. An abort cancels the request, and the step then ends with `aborted` even when a
+steer or a pause replaced the abort before a worker picked it up.
 
 ## Outcome
 
@@ -110,13 +113,13 @@ chose to answer in text: set or raise `max_tokens` on the AgentModel instead.
 ```yaml
 supervisor:
   rules:
-    - { when: tool_repeated, count: 3 }               # same call, same args, N times (optional tool:)
-    - { when: budget_fraction, gt: 0.8 }              # a budget more than 80 % used
-    - { when: iteration_reached, gte: 6 }
-    - { when: effect_count, effect: write, count: 3 } # more than N write calls
+    - { when: tool_repeated, count: 3, then: steer }  # same call, same args, N times (optional tool:)
+    - { when: budget_fraction, gt: 0.8, then: pause }  # a budget more than 80 % used
+    - { when: iteration_reached, gte: 6, then: pause }
+    - { when: effect_count, effect: write, count: 3, then: abort } # N or more write calls (destructive ones count too)
   judge: artifact://resolution-judge@1                 # evaluates the trajectory
   every_n_iterations: 1
-  on_violation: pause                                  # abort | pause | steer
+  on_violation: pause                                  # what a failing judge verdict does: abort | pause | steer
   on_judge_error: ignore                               # ignore | pause | abort
   steer_message: Stop repeating lookups; decide with what you have.
 ```

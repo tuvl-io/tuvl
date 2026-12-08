@@ -15,6 +15,13 @@ from tuvl.runtime.models import SystemRunDelta
 TABLE = SystemRunDelta.__table__  # type: ignore[attr-defined]
 
 
+@pytest.fixture(autouse=True)
+def _only_close_flushes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The background flush fires only where a test sets its interval: a starved runner can let 0.1 s pass
+    between two lines of a test, and what the test expects to be one write then lands as two."""
+    monkeypatch.setattr(deltas, "FLUSH_SECONDS", 3600)
+
+
 async def rows(engine: AsyncEngine, run_id: uuid.UUID) -> list[tuple[str, str, str]]:
     async with AsyncSession(engine) as s:
         found = await s.execute(

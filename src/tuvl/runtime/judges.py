@@ -64,9 +64,9 @@ class Judge:
 
 def load(ref: str, *, where: str) -> Judge:
     from tuvl.core.artifacts.registry import (
-        ARTIFACT_REGISTRY,
         ArtifactResolutionError,
         get_version,
+        lookup,
         parse_ref,
         resolve_structured,
     )
@@ -74,7 +74,9 @@ def load(ref: str, *, where: str) -> Judge:
     try:
         spec = resolve_structured(ref, site="judge", where=where)
         name, version = parse_ref(ref)
-        entry = ARTIFACT_REGISTRY[name]
+        entry = lookup(name)
+        if entry is None:
+            raise KeyError(name)
         resolved = version if version is not None else entry.latest
         av = get_version(name, resolved, where=where)
     except (ArtifactResolutionError, KeyError) as exc:

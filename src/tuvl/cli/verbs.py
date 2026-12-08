@@ -178,6 +178,7 @@ def follow_run(
 
 def register(app: typer.Typer) -> None:
     from tuvl.cli.commands import (
+        bundle,
         db,
         doctor,
         keys,
@@ -210,6 +211,7 @@ def register(app: typer.Typer) -> None:
             spec,
             test,
             ui,
+            upgrade,
             validate,
         )
 
@@ -229,6 +231,7 @@ def register(app: typer.Typer) -> None:
             spec=spec,
             test=test,
             ui=ui,
+            upgrade=upgrade,
             validate=validate,
         )
 
@@ -244,7 +247,7 @@ def register(app: typer.Typer) -> None:
     g["use"].add("agent", fn("agent", "use_cmd"))
     g["set"].add("project", fn("project", "set_cmd"))
     g["set"].add("dev-telemetry", fn("devtelemetry", "set_cmd"))
-    g["upgrade"].add("project", fn("project", "init_cmd"))
+    g["upgrade"].add("project", fn("upgrade", "upgrade_project_cmd"))
     g["upgrade"].add("self", selfupgrade.upgrade_self_cmd, toolchain=False)
     g["register"].add("project", fn("project", "register_cmd"))
     g["register"].add("developer", fn("devtelemetry", "register_cmd"))
@@ -271,6 +274,7 @@ def register(app: typer.Typer) -> None:
     g["verify"].add("ui-spec", verify_ui_spec)
     g["verify"].add("rls", db.check_rls, toolchain=False)
     g["verify"].add("audit", fn("audit", "verify_cmd"))
+    g["verify"].add("bundle", bundle.verify_cmd, toolchain=False)
     g["check"].add("system", doctor.doctor_cmd, toolchain=False)
     g["check"].add("agent", fn("agent", "test_cmd"))
     g["check"].add("dev-telemetry", fn("devtelemetry", "check_cmd"))

@@ -39,6 +39,8 @@ class Receiver:
         self.requests: list[dict[str, Any]] = []
         self.keep_alive = False
         self.connections = 0
+        #: seconds between the bytes of an answer that never ends
+        self.trickle: float | None = None
 
     async def start(self) -> None:
         self.server = await asyncio.start_server(self._handle, "127.0.0.1", 0)
@@ -59,6 +61,10 @@ class Receiver:
                 }
                 body = await reader.readexactly(int(headers.get("content-length", 0)))
                 self.requests.append({"line": lines[0], "headers": headers, "body": body})
+                while self.trickle is not None:
+                    writer.write(b"H")
+                    await writer.drain()
+                    await asyncio.sleep(self.trickle)
                 status = self.script.pop(0) if len(self.script) > 1 else self.script[0]
                 extra = (
                     "location: http://127.0.0.1:1/elsewhere\r\n"
@@ -246,6 +252,38 @@ async def test_a_failing_receiver_is_retried_with_backoff_then_given_up_on(
     dispatcher._failures.clear()
     await dispatcher.dispatch_once(host.engine)
     assert {r.status for r in await rows(host.engine)} == {"dead"}
+
+
+def test_every_wait_in_the_backoff_is_used() -> None:
+    assert len(dispatcher.BACKOFF) == dispatcher.MAX_ATTEMPTS - 1
+
+
+async def test_a_receiver_that_answers_a_byte_at_a_time_is_cut_off(
+    host: RuntimeHost, receiver: Receiver, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The timeout is per read, so such an answer never tripped it, and the whole batch waited on it."""
+    monkeypatch.setattr(dispatcher, "SEND_SECONDS", 0.4)
+    receiver.trickle = 0.02
+    await run_once(host)
+    attempted = await asyncio.wait_for(dispatcher.dispatch_once(host.engine), timeout=10)
+    receiver.trickle = None
+    after = await rows(host.engine)
+    assert attempted == len(after) > 0
+    assert all(
+        r.status == "pending" and r.attempts == 1 and r.last_error == "timeout" for r in after
+    )
+    assert all(r.next_attempt_at > datetime.now(UTC) for r in after)
+
+
+async def test_the_loop_says_when_it_last_came_round(monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+
+    monkeypatch.setattr(dispatcher, "_last_tick", None)
+    assert dispatcher.loop_state(300) is None
+    monkeypatch.setattr(dispatcher, "_last_tick", time.monotonic())
+    assert dispatcher.loop_state(300) == "running"
+    monkeypatch.setattr(dispatcher, "_last_tick", time.monotonic() - 301)
+    assert dispatcher.loop_state(300) == "stalled"
 
 
 async def test_410_gone_stops_at_once_and_a_redirect_is_not_followed(

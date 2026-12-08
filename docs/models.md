@@ -26,7 +26,7 @@ spec:
 | Google Vertex AI | `vertex_ai/google/<model>` | `VERTEX_ACCESS_TOKEN` | `https://<location>-aiplatform.googleapis.com/v1beta1/projects/$GOOGLE_CLOUD_PROJECT/locations/<location>/endpoints/openapi` |
 | Cohere | `cohere/` | `COHERE_API_KEY` | `https://api.cohere.ai/compatibility/v1` |
 | Voyage AI (embeddings only) | `voyage/` | `VOYAGE_API_KEY` | `https://api.voyageai.com/v1` |
-| Ollama | `ollama/`, `ollama_chat/` | none | `OLLAMA_BASE_URL` (`http://localhost:11434`) |
+| Ollama | `ollama/`, `ollama_chat/` | none | `http://localhost:11434`, or the AgentModel's `api_base` (`tuvl init` writes `api_base: ${OLLAMA_BASE_URL}`) |
 | Groq, Mistral, DeepSeek, xAI | `groq/`, `mistral/`, `deepseek/`, `xai/` | `<NAME>_API_KEY` | provider default |
 | OpenRouter, Together, Fireworks, Perplexity | `openrouter/`, `together_ai/`, `fireworks_ai/`, `perplexity/` | `OPENROUTER_API_KEY`, `TOGETHERAI_API_KEY`, `FIREWORKS_AI_API_KEY`, `PERPLEXITYAI_API_KEY` | provider default |
 | LiteLLM proxy / any gateway | `litellm_proxy/<alias>` | `LITELLM_API_KEY` | your `api_base` (required) |
@@ -109,7 +109,8 @@ extra network hop to a service you run.
 - Embeddings on any OpenAI-compatible endpoint (`openai/text-embedding-3-small`,
   `gemini/gemini-embedding-001`, `ollama/nomic-embed-text`, `cohere/embed-v4.0`, `voyage/voyage-3`).
 - Failures are classified as `timeout`, `rate_limit` (HTTP 429), `transient` (connection errors, 5xx) or
-  `llm_error`, which is what a step's `retry.errors` matches. The client does not retry by itself.
+  `llm_error`. A step's `retry.errors` takes `timeout`, `rate_limit`, `parse_error` and `transient`; `llm_error` is
+  never retried. The client does not retry by itself.
 - Streaming: `tuvl.llm.astream(...)` takes the arguments of `acompletion` and yields `TextDelta` events while the model writes, then one
   `StreamEnd` carrying the same `Completion` a plain call returns (so token counts and finish reason match). A structured response streams
   as pieces of the JSON text. `timeout` is the longest silence between chunks, not the whole call. A model that "thinks" before it answers

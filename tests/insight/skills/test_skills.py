@@ -16,6 +16,7 @@ from tuvl_insight import skills
 EXPECTED = {
     "tuvl-agent",
     "tuvl-install",
+    "tuvl-upgrade",
     "tuvl-spec",
     "tuvl-plan",
     "tuvl-task-loop",

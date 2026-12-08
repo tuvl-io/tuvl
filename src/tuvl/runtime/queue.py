@@ -28,6 +28,7 @@ import sqlalchemy as sa
 import structlog
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
+from tuvl.core import env as runtime_env
 from tuvl.runtime import journal, wakeup
 from tuvl.runtime.models import TERMINAL_STATUSES, SystemRun
 
@@ -257,6 +258,7 @@ async def release(
     }
     if status in TERMINAL_STATUSES:
         values["finished_at"] = _now(session)
+        values["control"] = None  # an abort is cleared by the transaction that ends the run
     result = await _execute(
         session,
         sa.update(_RUNS)
@@ -402,7 +404,10 @@ class Worker:
                     run_id,
                     self.owner,
                     "failed",
-                    error={"error_type": "executor_crashed", "message": str(exc)},
+                    error={
+                        "error_type": "executor_crashed",
+                        "message": runtime_env.redact(str(exc)),
+                    },
                 ):
                     await journal.append_event(s, run_id, "run_failed", payload={"error": str(exc)})
                 await s.commit()
@@ -433,9 +438,11 @@ class Worker:
         if tenant is None:
             await self.executor(run_id, lease)
             return
+        from tuvl.core.artifacts.db import ensure_tenant_artifacts
         from tuvl.tenancy import tenant_scope
 
         with tenant_scope(tenant):
+            await ensure_tenant_artifacts()  # its uploads, which the run's agents may refer to
             await self.executor(run_id, lease)
 
     async def keep_alive(self, lease: Lease) -> None:

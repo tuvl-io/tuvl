@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import re
+import secrets
+import sys
+import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from tuvl.core.dev.project import project_dir
-from tuvl_insight.api.dev.jobs import _cli_argv, _cli_env, _start_job
+from tuvl_insight.api.dev.jobs import _cli_argv, _cli_env, _start_job, project_check
 
 router = APIRouter()
 
@@ -22,7 +28,7 @@ router = APIRouter()
 async def spec_lifecycle() -> dict[str, Any]:
     from tuvl_insight.spec.views import lifecycle_view
 
-    return {"specs": lifecycle_view(project_dir())}
+    return {"specs": await asyncio.to_thread(lifecycle_view, project_dir())}
 
 
 @router.get("/ideas", summary="The project's ideas and the specs drawn from them, and who you are")
@@ -198,8 +204,8 @@ async def audit(
 ) -> dict[str, Any]:
     from tuvl_insight.spec.views import audit_view
 
-    return audit_view(
-        project_dir(), entity=entity, kind=kind, actor=actor, limit=limit, after=after
+    return await asyncio.to_thread(
+        audit_view, project_dir(), entity=entity, kind=kind, actor=actor, limit=limit, after=after
     )
 
 
@@ -209,34 +215,25 @@ async def spec_check(spec: str | None = None) -> dict[str, Any]:
     from tuvl_insight.spec.parse import SpecError
 
     try:
-        return check_report(project_dir(), spec)
+        return await asyncio.to_thread(check_report, project_dir(), spec)
     except SpecError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.get("/specs/verify", summary="tuvl verify spec --json")
 async def spec_verify(
-    spec: str | None = None, run_tests: bool = Query(True, alias="tests")
+    request: Request, spec: str | None = None, run_tests: bool = Query(True, alias="tests")
 ) -> dict[str, Any]:
-    from tuvl_insight.spec.parse import SpecError
-    from tuvl_insight.spec.verify import verify_report
-
-    try:
-        return await verify_report(project_dir(), spec, run_tests=run_tests)
-    except SpecError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    result: dict[str, Any] = await project_check(request, "verify", spec=spec, run_tests=run_tests)
+    return result
 
 
 @router.get("/specs/status", summary="tuvl list tasks --json")
 async def spec_status(
-    spec: str | None = None, run_tests: bool = Query(True, alias="tests")
+    request: Request, spec: str | None = None, run_tests: bool = Query(True, alias="tests")
 ) -> dict[str, Any]:
-    from tuvl_insight.spec.tasks import TaskPlanError, status_report
-
-    try:
-        return await status_report(project_dir(), spec, run_tests=run_tests)
-    except TaskPlanError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    result: dict[str, Any] = await project_check(request, "status", spec=spec, run_tests=run_tests)
+    return result
 
 
 @router.get("/specs/branches", summary="tuvl list branches --json")
@@ -250,7 +247,7 @@ async def spec_branches(spec: str | None = None) -> dict[str, Any]:
 async def spec_task(name: str, task_id: str) -> dict[str, Any]:
     from tuvl_insight.spec.tasks import task_detail
 
-    found = task_detail(project_dir(), task_id, Path(_spec_arg(name)))
+    found = await asyncio.to_thread(task_detail, project_dir(), task_id, Path(_spec_arg(name)))
     if found is None:
         raise HTTPException(status_code=404, detail=f"no task {task_id} in {name}")
     return found
@@ -261,7 +258,7 @@ async def spec_diff(spec: str | None = None) -> dict[str, Any]:
     from tuvl_insight.spec.tasks import TaskPlanError, diff_report
 
     try:
-        return diff_report(project_dir(), spec)
+        return await asyncio.to_thread(diff_report, project_dir(), spec)
     except TaskPlanError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -274,14 +271,10 @@ class BuildTask(BaseModel):
 @router.post(
     "/specs/{name}/tasks/{task_id}/build", summary="tuvl generate code --task (your coding agent)"
 )
-async def build_task(name: str, task_id: str, request: BuildTask) -> dict[str, str]:
+async def build_task(http: Request, name: str, task_id: str, request: BuildTask) -> dict[str, str]:
     from tuvl_insight.coding_agents import read_settings
-    from tuvl_insight.spec.tasks import TaskPlanError, status_report
 
-    try:
-        report = await status_report(project_dir(), _spec_arg(name), run_tests=False)
-    except TaskPlanError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    report = await project_check(http, "status", spec=_spec_arg(name), run_tests=False)
     task = next((t for p in report["plans"] for t in p["tasks"] if t["id"] == task_id), None)
     if task is not None and task["type"] != "agent" and not request.scaffold:
         raise HTTPException(
@@ -334,9 +327,106 @@ class SpecReview(BaseModel):
     reason: str = ""
 
 
-@router.post("/specs/{name}/approve", summary="tuvl approve spec")
-async def approve_spec(name: str) -> dict[str, Any]:
-    return await _spec_command("approve", "spec", _spec_arg(name))
+class SpecApproval(BaseModel):
+    code: str = ""
+
+
+@dataclass
+class _Challenge:
+    code: str
+    body_hash: str
+    expires: float
+
+
+#: Pending approvals by spec file. Codes live in this process only: a reload of the server drops them.
+_challenges: dict[str, _Challenge] = {}
+#: Wrong codes by spec file; a new code does not reset them, so guessing stays at a few tries per window.
+_wrong: dict[str, list[float]] = {}
+CHALLENGE_SECONDS = 120.0
+WRONG_LIMIT = 5
+WRONG_WINDOW_SECONDS = 600.0
+_CONFIRM = "Type the code shown in the terminal running tuvl dev."
+
+
+def _show_in_terminal(spec: str, code: str) -> None:
+    """The server's own terminal (or the engine log of the `tuvl dev` screen), never a logger or a file."""
+    from tuvl_insight.spec.lifecycle import APPROVAL_CODE_MARK
+
+    sys.stderr.write(
+        f"\n{APPROVAL_CODE_MARK} {code}  approves {spec} in Insight (2 minutes, once)\n\n"
+    )
+    sys.stderr.flush()
+
+
+@router.post("/specs/{name}/approve", summary="tuvl approve spec", response_model=None)
+async def approve_spec(
+    name: str, request: SpecApproval | None = None
+) -> dict[str, Any] | JSONResponse:
+    """Two steps: without a code, a one-time code is shown in the terminal running ``tuvl dev`` (202); with it,
+    the spec is approved in-process (the CLI command asks for a terminal, which a request has not).
+
+    The dev key alone does not approve: the code proves someone sees that terminal. The audit entry says
+    ``via: insight``.
+    """
+    from tuvl_insight.cli.commands.spec import SpecApprovalError, blocking_findings
+    from tuvl_insight.cli.commands.spec import approve_spec as approve
+    from tuvl_insight.spec import lifecycle
+
+    project = project_dir()
+    try:
+        file = lifecycle.resolve_spec(project, _spec_arg(name))
+        text = file.read_text()
+        lifecycle.approve(text, by="check")
+    except lifecycle.LifecycleError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    key = str(file.resolve())
+    body = lifecycle.state_of(text).current_hash
+    now = time.monotonic()
+    recent = [t for t in _wrong.get(key, []) if now - t < WRONG_WINDOW_SECONDS]
+    _wrong[key] = recent
+    if len(recent) >= WRONG_LIMIT:
+        _challenges.pop(key, None)
+        raise HTTPException(
+            status_code=429, detail="Too many wrong codes for this spec: wait 10 minutes."
+        )
+    typed = (request.code if request else "").strip()
+    if not typed:
+        errors = await asyncio.to_thread(blocking_findings, project, file)
+        if errors:
+            raise HTTPException(
+                status_code=422,
+                detail=f"{len(errors)} blocking finding(s): run `tuvl lint spec {file.name}`.",
+            )
+        code = f"{secrets.randbelow(1000):03d}-{secrets.randbelow(1000):03d}"
+        _challenges[key] = _Challenge(code, body, now + CHALLENGE_SECONDS)
+        _show_in_terminal(file.name, code)
+        return JSONResponse(status_code=202, content={"confirm": _CONFIRM})
+    challenge = _challenges.get(key)
+    if challenge is None or challenge.expires < now:
+        _challenges.pop(key, None)
+        raise HTTPException(
+            status_code=409, detail="No code is waiting for this spec: ask for a new one."
+        )
+    if challenge.body_hash != body:
+        _challenges.pop(key, None)
+        raise HTTPException(
+            status_code=409, detail="The spec changed since the code was made: ask again."
+        )
+    if not hmac.compare_digest(re.sub(r"\D", "", typed), re.sub(r"\D", "", challenge.code)):
+        recent.append(now)
+        if len(recent) >= WRONG_LIMIT:
+            _challenges.pop(key, None)
+        raise HTTPException(status_code=403, detail="That is not the code shown in the terminal.")
+    _wrong.pop(key, None)
+    _challenges.pop(key, None)
+    try:
+        state = await asyncio.to_thread(approve, project, file, via="insight")
+    except SpecApprovalError as exc:
+        raise HTTPException(status_code=422, detail="\n".join([str(exc), *exc.findings])) from None
+    return {
+        "ok": True,
+        "output": f"Approved {state.id or file.stem} as {state.approved_by} (body {state.approved_hash})",
+    }
 
 
 @router.post("/specs/{name}/reject", summary="tuvl reject spec")

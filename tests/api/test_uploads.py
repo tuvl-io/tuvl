@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import uuid
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ from tuvl.api.runs import router
 from tuvl.api.triggers import mount_triggers, trigger_openapi
 from tuvl.contract.schema import WorkflowDocument
 from tuvl.core.auth.token import mint_token
+from tuvl.core.body_limit import BodyLimitMiddleware
 from tuvl.core.config import settings
 from tuvl.runtime.code import AGENT_REGISTRY
 from tuvl.runtime.host import RuntimeHost, set_host
@@ -268,6 +270,40 @@ async def test_multipart_on_a_route_without_upload_is_refused(
     ) as c:
         res = await c.post("/t/intake", files={"doc": ("a.txt", b"x", "text/plain")})
         assert res.status_code == 415
+    await runtime.stop()
+    set_host(None)
+
+
+async def test_only_an_upload_route_takes_a_body_over_the_general_limit(
+    pg_engine: AsyncEngine, blobs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "tuvl_dev_mode", False)
+    monkeypatch.setitem(AGENT_REGISTRY, "intake", _intake_agent)
+    plain = _intake()
+    assert plain.spec.trigger.http is not None
+    plain.metadata.name = "plain"
+    plain.spec.trigger.http.path = "/t/plain"
+    plain.spec.trigger.http.upload = None
+    workflows = {"intake": _intake(), "plain": plain}
+    runtime = RuntimeHost(pg_engine, workflows=workflows, role="api")
+    set_host(runtime)
+    app = FastAPI()
+    app.include_router(router)
+    mount_triggers(app, workflows)
+    app.add_middleware(BodyLimitMiddleware, limit=128)
+    fits = {"doc": ("a.txt", b"x" * 60, "text/plain")}  # over 128 bytes once it is a multipart body
+    big = {"doc": ("a.txt", b"x" * 4096, "text/plain")}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        assert (await c.post("/t/intake", files=fits)).status_code == 200
+        assert (await c.post("/api/workflows/intake/runs", files=fits)).status_code == 200
+        assert (await c.post("/t/intake", files=big)).status_code == 413  # the upload's own cap
+        assert (await c.post("/t/plain", files=big)).status_code == 415
+        assert (await c.post("/api/workflows/plain/runs", files=big)).status_code == 415
+        # a JSON route: FastAPI reads its body before it asks who is calling
+        assert (await c.post(f"/api/approvals/{uuid.uuid4()}", files=big)).status_code == 413
+    assert len(stored(blobs)) == 2
     await runtime.stop()
     set_host(None)
 

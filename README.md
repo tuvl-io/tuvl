@@ -165,6 +165,14 @@ tuvl generate lock && tuvl ship --tag registry/app:prod    # gates, Dockerfile (
 tuvl serve app --role api        # or: worker — scale HTTP and execution separately
 ```
 
+Or ship one signed, encrypted file and serve it anywhere the engine is installed
+([plugin bundles](https://github.com/tuvl-io/tuvl/blob/main/docs/bundles.md)):
+
+```bash
+tuvl ship --format bundle --sign-key sign.key --encrypt-to host.pub    # dist/<name>-<version>.tuvlpkg
+tuvl serve app --bundle dist/demo-0.1.0.tuvlpkg --verify-key sign.pub --decrypt-key host.key --env-file prod.env
+```
+
 Ed25519-signed JWT auth, default-deny triggers, scoped CRUD, approvals with no self-approval, secure
 fields kept away from models, optional Postgres row-level multi-tenancy.
 
@@ -173,7 +181,7 @@ fields kept away from models, optional Postgres row-level multi-tenancy.
 [tuvl.dev](https://tuvl.dev) · in this repository: [agentic manual](https://github.com/tuvl-io/tuvl/blob/main/docs/tuvl-agentic-manual.md),
 [runtime](https://github.com/tuvl-io/tuvl/blob/main/docs/runtime.md), [engines](https://github.com/tuvl-io/tuvl/blob/main/docs/engines.md), [decide](https://github.com/tuvl-io/tuvl/blob/main/docs/decide.md),
 [loop and tools](https://github.com/tuvl-io/tuvl/blob/main/docs/loop-and-tools.md), [judges](https://github.com/tuvl-io/tuvl/blob/main/docs/judges.md),
-[storage](https://github.com/tuvl-io/tuvl/blob/main/docs/storage.md), [models](https://github.com/tuvl-io/tuvl/blob/main/docs/models.md), [spec-driven](https://github.com/tuvl-io/tuvl/blob/main/docs/spec-driven.md), [Insight](https://github.com/tuvl-io/tuvl/blob/main/docs/insight.md), [API](https://github.com/tuvl-io/tuvl/blob/main/docs/api.md),
+[plugin bundles](https://github.com/tuvl-io/tuvl/blob/main/docs/bundles.md), [storage](https://github.com/tuvl-io/tuvl/blob/main/docs/storage.md), [models](https://github.com/tuvl-io/tuvl/blob/main/docs/models.md), [spec-driven](https://github.com/tuvl-io/tuvl/blob/main/docs/spec-driven.md), [Insight](https://github.com/tuvl-io/tuvl/blob/main/docs/insight.md), [API](https://github.com/tuvl-io/tuvl/blob/main/docs/api.md),
 [CLI](https://github.com/tuvl-io/tuvl/blob/main/docs/cli.md), [security](https://github.com/tuvl-io/tuvl/blob/main/docs/auth.md), [observability](https://github.com/tuvl-io/tuvl/blob/main/docs/observability.md).
 
 ---

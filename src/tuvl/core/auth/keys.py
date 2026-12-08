@@ -23,11 +23,11 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import os
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
+from tuvl.core import env as runtime_env
 from tuvl.core.logger import logger
 
 ENV_VAR = "TUVL_SIGNING_KEY"
@@ -92,7 +92,7 @@ class TuvlKeyManager:
     """
 
     def __init__(self) -> None:
-        raw_hex = os.environ.get(ENV_VAR, "").strip()
+        raw_hex = runtime_env.get(ENV_VAR, "").strip()
         if raw_hex:
             self._private = _private_key(raw_hex, ENV_VAR)
             self.is_ephemeral = False
@@ -119,7 +119,7 @@ class TuvlKeyManager:
         self._raw_public = raw_public
         self.kid = _kid(raw_public)
         self._previous: dict[str, tuple[Ed25519PublicKey, dict[str, str]]] = {}
-        for raw in os.environ.get(PREVIOUS_ENV_VAR, "").split(","):
+        for raw in runtime_env.get(PREVIOUS_ENV_VAR, "").split(","):
             if not raw.strip():
                 continue
             retired = _private_key(raw.strip(), PREVIOUS_ENV_VAR).public_key()
@@ -177,3 +177,10 @@ def __getattr__(name: str) -> TuvlKeyManager:
     if name == "key_manager":
         return get_key_manager()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def swap_key_manager(manager: TuvlKeyManager | None) -> TuvlKeyManager | None:
+    """Put *manager* in place (``None``: read the signing key again on next use); returns the old one."""
+    global _key_manager_singleton
+    previous, _key_manager_singleton = _key_manager_singleton, manager
+    return previous

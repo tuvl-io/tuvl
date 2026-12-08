@@ -4,7 +4,8 @@ tuvl works with the coding agent you already use. Everything that matters lives 
 the same knowledge, the same tools and the same gates:
 
 - **Knowledge:** `tuvl init` and `tuvl update skills` write `AGENTS.md` and the skills (`.agents/skills/`) into the
-  project. Skill `tuvl-agent` routes every request; `tuvl-install` installs and upgrades tuvl.
+  project. Skill `tuvl-agent` routes every request; `tuvl-install` installs and upgrades tuvl;
+  `tuvl-upgrade` moves a project and its deployment to a newer tuvl.
 - **Tools:** the CLI (`--json` on every read command) and the development MCP server, `tuvl serve mcp`.
 - **Gates:** `tuvl approve spec`, `tuvl approve deploy` and `tuvl upgrade self` run only for a person at a terminal;
   `tuvl deploy` from an agent's shell waits (exit 3) for `tuvl approve deploy <digest>`.
@@ -31,12 +32,35 @@ and the deploy goes through. Do not set `CI` in an agent's shell, and check that
 These checks stop an agent acting on its own initiative. They are not a security boundary: an agent runs as your user
 and can forge the signal. Put the stop that must hold on the remote side (a protected environment in CI, approval on
 the deploy target). `tuvl approve spec`
-checks only the shell variables: an agent that sets none of them and that a developer started themselves can approve a
-spec. Keep spec approval in your own terminal, and keep your agent's own prompt for shell commands switched on.
+checks the shell variables and the terminal, like `tuvl approve deploy`: with no terminal it refuses. Insight's
+**Approve** button does not go through that command: the dev server shows a one-time code (six digits, two minutes, one
+use, for that spec as it is now) in the terminal running `tuvl dev` (on its screen, a notice and the engine log), and
+the spec is approved when that code is typed back in Insight; five wrong codes for a spec stop it for ten minutes. The
+code is never in a response, a log or a file, so the dev key alone does not approve; an agent that started `tuvl dev`
+itself sees its terminal, so start it yourself. The ledger entry says `via: insight`. Writing a spec as text in Insight
+(`PUT /dev/text/specs/...`) cannot add or change `status: approved`, `approved_by`, `approved_at` or `approved_hash`;
+keeping them or removing them is allowed. Keep spec approval in your own terminal or Insight, and keep your agent's
+own prompt for shell commands switched on.
+
+### What an agent and a job get in their environment
+
+A coding agent tuvl starts (`tuvl generate code`, `tuvl review code --agent`, Insight's build buttons) gets a chosen
+environment: `PATH`, `HOME`, the user and shell, temporary folders, locale (`LANG`, `LC_*`), terminal, proxies and
+certificate files, `XDG_*` folders, `GIT_CONFIG_GLOBAL`, and its own account and configuration variables
+(`ANTHROPIC_*`, `CLAUDE_*`, `AWS_*` and the Vertex variables for Claude Code; `OPENAI_*` and `CODEX_*` for Codex;
+`GEMINI_*` and `GOOGLE_*` for Gemini and Antigravity; `CURSOR_*`; `COPILOT_*`, `GH_*` and `GITHUB_*` for Copilot;
+`AMP_*`). A `generic` command, whose needs tuvl does not know, gets your environment without what follows. Nothing named `TUVL_*` reaches it but the session marker tuvl sets (`TUVL_AGENT_SESSION`): not the dev key
+(`TUVL_DEV_API_KEY`), the signing key or the IAM passwords; nor the database, Redis or other variables the project's
+`.env` or `tuvl dev` set (a variable from the list above that the project's `.env` set is left out too). A `tuvl`
+command Insight starts (a job, a project check) runs without `TUVL_DEV_*` (except `TUVL_DEV_MODE`), without the named
+server secrets (`TUVL_SIGNING_KEY`, `POSTGRES_PASSWORD`, `DATABASE_URL`, `REDIS_URL`, ...) and without what the
+project's `.env` supplied: it reads that `.env` itself.
 
 ## Connecting `tuvl serve mcp`
 
-The server is read-only unless started with `--allow-write`, and it refuses `TUVL_ENV=production`.
+The server is read-only unless started with `--allow-write`, and it refuses `TUVL_ENV=production`. For
+[plugin bundles](bundles.md) it has `bundle_preview` (what would be packed, nothing signed or written) and
+`verify_bundle` (signature and payload hash, with a public key only). It has no tool that signs or ships.
 
 **Claude Code** — `.mcp.json`
 
@@ -88,11 +112,16 @@ published at [tuvl-io/tuvl-agents](https://github.com/tuvl-io/tuvl-agents) and t
 
 Every agent gets the `tuvl-agent` and `tuvl-install` skills. Claude Code also gets the tuvl agent itself: a main agent
 and three helpers on fixed models (haiku for look-ups, sonnet for building, opus for specs, reviews and plans), a
-capability banner, and a guard that lets read-only checks through, asks before installs, deploys, pushes and
-publishing, and blocks destructive commands.
+capability banner, and a guard that lets version checks through, asks before installs, deploys, bundle signing, pushes and
+publishing, and blocks destructive commands. Checks that load the project's code (`tuvl lint`, `tuvl verify`,
+`tuvl check system`) are left to the person's permission settings; a guard that cannot run blocks the command.
 
 The source is `plugins/tuvl/` in this repository, and tuvl-agents is a one-way copy of it. Every merge to `main`
 that touches the plugin is synced (`.github/workflows/sync-agents.yml`, `scripts/publish_agents.sh`); after a stable
 release reaches PyPI, the release workflow tags tuvl-agents with the plugin as released. To get the plugin that
 matches one release, install that tag. The plugin's two skills are copies of the shipped ones and its versions follow
 `make bump`; `tests/test_agent_plugin.py` checks both.
+
+`plugins/tuvl/claude-directory/` is a second Claude Code edition, for Anthropic's plugin directory: the same agent and
+skills with no hooks or scripts, so it has no start-up banner and no command guard. Its version also follows
+`make bump`.

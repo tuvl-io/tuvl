@@ -17,6 +17,11 @@ on:
 # Publishes from tuvl-io/tuvl only, the public repository: the PyPI trusted publisher, the attestations and the build
 # source are all that repository, so a package can be checked against code anyone can read. A tag pushed to the private
 # repository skips every job. Runs on GitHub-hosted runners there; in the private repository CI_RUNS_ON still applies.
+# A manual run builds and publishes the tag it names, whatever branch it was started from: every checkout below takes
+# that tag. Nothing here restores an Actions cache, and the publishing jobs run only pinned tools.
+permissions:
+  contents: read
+
 concurrency:
   group: pypi-release-${{ github.ref }}
   cancel-in-progress: false
@@ -32,6 +37,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
           fetch-depth: 0 # the tag is checked against main
 
       - name: Tag must be on main
@@ -66,9 +72,10 @@ jobs:
           fi
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.13.10"
+          enable-cache: false
 
       - name: Set up Python
         if: runner.environment != 'self-hosted'
@@ -116,6 +123,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
       - name: Stamp version from tag
         run: |
           # Resolve the tag from whichever trigger fired.  workflow_dispatch
@@ -158,9 +167,10 @@ jobs:
           find . -name '*.bak' -not -path './ui/node_modules/*' -delete
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.13.10"
+          enable-cache: false
 
       - name: Set up Python
         if: runner.environment != 'self-hosted'
@@ -209,6 +219,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
           # UI assets are gitignored and built fresh below (bundle_ui.py) —
           # this job only needs the source tree, not full git history.
           fetch-depth: 1
@@ -229,9 +240,10 @@ jobs:
           find . -name '*.bak' -not -path './ui/node_modules/*' -delete
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.13.10"
+          enable-cache: false
 
       - name: Set up Python
         if: runner.environment != 'self-hosted'
@@ -247,11 +259,9 @@ jobs:
 
       - name: Set up Node.js
         if: runner.environment != 'self-hosted'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: "26"
-          cache: "pnpm"
-          cache-dependency-path: ui/pnpm-lock.yaml
 
       - name: Build UI and copy assets into tuvl-insight wheel
         # scripts/bundle_ui.py runs `pnpm install --frozen-lockfile` + `pnpm
@@ -271,7 +281,8 @@ jobs:
   # ── Stage 3: Publish tuvl first (tuvl-insight depends on it) ────────────────
   publish-tuvl:
     name: Publish tuvl to PyPI
-    needs: build-tuvl
+    # both builds: tuvl[standard] pins the tuvl-insight of the same version, which must exist
+    needs: [build-tuvl, build-insight]
     if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_tuvl) }}
     runs-on: ${{ github.event.repository.private && fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') || 'ubuntu-latest' }}
     environment: pypi
@@ -281,8 +292,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          # only the provenance check script is needed here
-          sparse-checkout: scripts/check_provenance.sh
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          # only the signing requirements and the provenance check are needed here
+          sparse-checkout: |
+            scripts/release-tools.txt
+            scripts/check_provenance.sh
           sparse-checkout-cone-mode: false
 
       - name: Download tuvl artifacts
@@ -292,13 +306,19 @@ jobs:
           path: dist/
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.10"
+          enable-cache: false
       - name: Sign the files (PEP 740 attestations)
         # uv publish uploads attestations that sit next to the files but does not create them;
-        # without them PyPI shows "Loss of provenance" on a project whose earlier releases had them
+        # without them PyPI shows "Loss of provenance" on a project whose earlier releases had them.
+        # This job can obtain an upload token: the signer and everything it needs are installed by hash.
         run: |
           rm -f dist/*.publish.attestation
-          uvx pypi-attestations sign dist/*.whl dist/*.tar.gz
+          uv venv --quiet --python 3.13 "$RUNNER_TEMP/sign"
+          uv pip install --quiet --python "$RUNNER_TEMP/sign/bin/python" --require-hashes -r scripts/release-tools.txt
+          "$RUNNER_TEMP/sign/bin/pypi-attestations" sign dist/*.whl dist/*.tar.gz
 
       - name: Publish tuvl to PyPI
         # uv publish speaks OIDC trusted publishing too; the pypa action is a Docker action a macOS runner cannot run.
@@ -324,8 +344,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          # only the provenance check script is needed here
-          sparse-checkout: scripts/check_provenance.sh
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          # only the signing requirements and the provenance check are needed here
+          sparse-checkout: |
+            scripts/release-tools.txt
+            scripts/check_provenance.sh
           sparse-checkout-cone-mode: false
 
       - name: tuvl must already be on PyPI
@@ -344,13 +367,19 @@ jobs:
           path: dist/
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.10"
+          enable-cache: false
       - name: Sign the files (PEP 740 attestations)
         # uv publish uploads attestations that sit next to the files but does not create them;
-        # without them PyPI shows "Loss of provenance" on a project whose earlier releases had them
+        # without them PyPI shows "Loss of provenance" on a project whose earlier releases had them.
+        # This job can obtain an upload token: the signer and everything it needs are installed by hash.
         run: |
           rm -f dist/*.publish.attestation
-          uvx pypi-attestations sign dist/*.whl dist/*.tar.gz
+          uv venv --quiet --python 3.13 "$RUNNER_TEMP/sign"
+          uv pip install --quiet --python "$RUNNER_TEMP/sign/bin/python" --require-hashes -r scripts/release-tools.txt
+          "$RUNNER_TEMP/sign/bin/pypi-attestations" sign dist/*.whl dist/*.tar.gz
 
       - name: Publish tuvl-insight to PyPI
         # uv publish speaks OIDC trusted publishing too; the pypa action is a Docker action a macOS runner cannot run.
@@ -423,6 +452,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
 
       - name: Create the release from CHANGELOG.md
         env:

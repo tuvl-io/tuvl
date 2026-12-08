@@ -67,7 +67,9 @@ def _refusal(revoked: bool, ended_at_ms: int | None, issued_ms: int) -> str | No
 
 
 def _identity(token: str, claims: Mapping[str, Any] | None) -> tuple[str, float | None]:
-    """``(jti, exp)`` of a token the caller has already verified; the hash of the token when it has no ``jti``."""
+    """``(jti, exp)`` of a token the caller has already verified. A token without a ``jti`` is known by the
+    hash of its signed part, never of its whole text: a signature followed by ``==`` decodes to the same
+    bytes, so one token has more than one text."""
     if claims is None:
         import jwt
 
@@ -76,7 +78,16 @@ def _identity(token: str, claims: Mapping[str, Any] | None) -> tuple[str, float 
         except jwt.PyJWTError:
             claims = {}
     exp = claims.get("exp")
-    return str(claims.get("jti") or _hash_token(token)), (float(exp) if exp is not None else None)
+    ident = str(claims.get("jti") or _hash_token(token.rsplit(".", 1)[0]))
+    return ident, (float(exp) if exp is not None else None)
+
+
+def _identities(token: str, claims: Mapping[str, Any] | None) -> list[str]:
+    """Every key a revocation of *token* may be stored under: its identity, which is what is written, then
+    the hash of its text as sent, with and without padding. Releases before 2.2 kept a revocation under
+    that hash (Redis: always; Postgres: a token without a ``jti``); read so that those still hold."""
+    ident, _ = _identity(token, claims)
+    return list(dict.fromkeys([ident, _hash_token(token), _hash_token(token.rstrip("="))]))
 
 
 def _upsert(
@@ -180,7 +191,7 @@ class TokenBlacklist:
         ident, exp = _identity(token, claims)
         if self._use_redis():
             ttl = max(1, int(exp - time.time())) if exp is not None else ttl_seconds
-            await self._redis().set(f"{_REDIS_KEY_PREFIX}{_hash_token(token)}", "1", ex=ttl)
+            await self._redis().set(f"{_REDIS_KEY_PREFIX}{ident}", "1", ex=ttl)
             return
 
         async def write(s: AsyncSession) -> None:
@@ -255,14 +266,16 @@ class TokenBlacklist:
         sub = str(claims.get("sub", ""))
         issued_ms = int(float(claims.get("iat", 0)) * 1000)
         if self._use_redis():
-            revoked, ended = await self._redis().mget(
-                [f"{_REDIS_KEY_PREFIX}{_hash_token(token)}", f"{_SESSIONS_KEY_PREFIX}{sub}"]
-            )
+            keys = [f"{_REDIS_KEY_PREFIX}{i}" for i in _identities(token, claims)]
+            *revoked, ended = await self._redis().mget([*keys, f"{_SESSIONS_KEY_PREFIX}{sub}"])
             return _refusal(
-                revoked is not None, int(ended) if ended is not None else None, issued_ms
+                any(found is not None for found in revoked),
+                int(ended) if ended is not None else None,
+                issued_ms,
             )
 
-        ident = str(claims.get("jti") or _hash_token(token))
+        idents = _identities(token, claims)
+        ident = idents[0]
         keep = settings.tuvl_session_cache_seconds
         if keep > 0:
             hit = self._cache.get((sub, ident))
@@ -283,7 +296,7 @@ class TokenBlacklist:
                         sa.select(ends.c.ended_at_ms)
                         .where(ends.c.user_id == sub)
                         .scalar_subquery(),
-                        sa.exists().where(revoked.c.jti == ident),
+                        sa.exists().where(revoked.c.jti.in_(idents)),
                     ),
                 )
             ).one()
@@ -299,9 +312,10 @@ class TokenBlacklist:
         return reason  # type: ignore[no-any-return]
 
     async def is_revoked(self, token: str, claims: Mapping[str, Any] | None = None) -> bool:
-        ident, _ = _identity(token, claims)
+        idents = _identities(token, claims)
         if self._use_redis():
-            return await self._redis().get(f"{_REDIS_KEY_PREFIX}{_hash_token(token)}") is not None
+            stored = await self._redis().mget([f"{_REDIS_KEY_PREFIX}{i}" for i in idents])
+            return any(value is not None for value in stored)
 
         async def read(s: AsyncSession) -> bool:
             import sqlalchemy as sa
@@ -309,7 +323,7 @@ class TokenBlacklist:
             from tuvl.core.auth.models import IAMRevokedToken
 
             revoked: Any = IAMRevokedToken.__table__  # type: ignore[attr-defined]
-            found = await _execute(s, sa.select(sa.exists().where(revoked.c.jti == ident)))
+            found = await _execute(s, sa.select(sa.exists().where(revoked.c.jti.in_(idents))))
             return bool(found.scalar())
 
         found = await self._with_session(read, commit=False)

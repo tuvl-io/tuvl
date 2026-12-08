@@ -19,16 +19,20 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from tuvl.core.artifacts.db import ensure_tenant_artifacts
 from tuvl.core.artifacts.kinds import ARTIFACT_TYPES, MAX_ARTIFACT_BYTES, PROSE_TYPES
+from tuvl.core.artifacts.loader import structured_spec_problem
 from tuvl.core.artifacts.registry import (
-    ARTIFACT_REGISTRY,
     content_hash,
+    lookup,
     register_artifact,
+    visible,
 )
 from tuvl.core.auth.access import bind_principal_context, require_scope
 from tuvl.core.auth.schemas import TokenUser
 from tuvl.core.context import current_user_id
 from tuvl.core.datasources.postgres import get_session
+from tuvl.core.models.secure import ADMIN_SCOPE
 
 router = APIRouter(
     prefix="/api/artifacts",
@@ -50,7 +54,9 @@ class ArtifactUpload(BaseModel):
 
 @router.get("")
 async def list_artifacts(_: TokenUser = _READ) -> dict[str, Any]:
-    """List every registered artifact (all sources) with version metadata."""
+    """List every registered artifact (all sources) with version metadata. In multi-tenant mode: the
+    project's artifacts and the caller's tenant's uploads."""
+    await ensure_tenant_artifacts()
     return {
         "artifacts": sorted(
             (
@@ -62,7 +68,7 @@ async def list_artifacts(_: TokenUser = _READ) -> dict[str, Any]:
                     "versions": sorted(e.versions),
                     "latest": e.latest,
                 }
-                for e in ARTIFACT_REGISTRY.values()
+                for e in visible().values()
             ),
             key=lambda a: a["name"],
         )
@@ -75,7 +81,8 @@ async def get_artifact(
 ) -> dict[str, Any]:
     from tuvl.core.artifacts.registry import ArtifactResolutionError, get_version
 
-    entry = ARTIFACT_REGISTRY.get(name)
+    await ensure_tenant_artifacts()
+    entry = lookup(name)
     if entry is None:
         raise HTTPException(status_code=404, detail="Artifact not found.")
     try:
@@ -97,14 +104,24 @@ async def get_artifact(
 async def upload_artifact(
     body: ArtifactUpload,
     session: AsyncSession = Depends(get_session),
-    _: TokenUser = _WRITE,
+    user: TokenUser = _WRITE,
 ) -> dict[str, Any]:
-    """Persist a new artifact version row and register it on this worker."""
+    """Persist a new artifact version row and register it on this worker.
+
+    ``artifacts:write`` uploads prose (a prompt, steering, a skill). A structured artifact decides what
+    the server runs (an ``mcp`` server may be a command) or lets through (a guardrail, a judge, rules),
+    so it takes ``iam:admin``. No upload replaces an artifact of the project's files or of a pinned pack."""
     from tuvl.core.artifacts.models import SystemArtifact
 
     if body.type not in ARTIFACT_TYPES:
         raise HTTPException(
             status_code=422, detail=f"type must be one of {sorted(ARTIFACT_TYPES)}."
+        )
+    if body.type not in PROSE_TYPES and ADMIN_SCOPE not in user.scopes:
+        raise HTTPException(
+            status_code=403,
+            detail=f"uploading a '{body.type}' artifact takes iam:admin; artifacts:write covers "
+            f"{', '.join(sorted(PROSE_TYPES))}.",
         )
     if len(body.content.encode()) > MAX_ARTIFACT_BYTES:
         raise HTTPException(
@@ -125,8 +142,18 @@ async def upload_artifact(
             raise HTTPException(
                 status_code=422, detail="structured artifact content must be a JSON object."
             )
+        problem = structured_spec_problem(body.type, content_obj)
+        if problem:
+            raise HTTPException(status_code=422, detail=f"{body.type} artifact: {problem}")
 
-    entry = ARTIFACT_REGISTRY.get(body.name)
+    await ensure_tenant_artifacts()
+    entry = lookup(body.name)
+    if entry is not None and entry.source != "db":
+        owner = "the project's files" if entry.source == "file" else "a pinned pack"
+        raise HTTPException(
+            status_code=409,
+            detail=f"artifact '{body.name}' comes from {owner}; an upload cannot replace it.",
+        )
     if entry is not None and entry.type != body.type:
         raise HTTPException(
             status_code=409,
