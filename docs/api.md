@@ -177,9 +177,12 @@ Export never replaces the REST route. For coding agents *building* a project, se
 ## `@tuvl/client` (TypeScript)
 
 ```bash
-npm install @tuvl/client
+npm install @tuvl/client          # @tuvl/client@beta for the 2.2 beta
 npx tuvl-client generate --url http://localhost:8885 --out src/tuvl.generated.ts
 ```
+
+`@tuvl/client` 2.1 works with tuvl 2.1 and 2.2 servers; 2.2.0-beta.1 adds the types of the profile `getMe()` returns
+from tuvl 2.2.
 
 ```ts
 import { RunHandle, TuvlClient } from "@tuvl/client";
