@@ -172,8 +172,10 @@ function NotAuthorizedBanner() {
         <p className="mt-0.5 text-xs text-amber-400/70">
           Your token is missing the{' '}
           <code className="rounded bg-slate-800 px-1 text-amber-200">iam:admin</code> scope.
-          In dev mode this should not appear — ensure{' '}
-          <code className="rounded bg-slate-800 px-1 text-amber-200">tuvl_dev_mode</code> is set.
+          In dev mode this should not appear: start the engine with{' '}
+          <code className="rounded bg-slate-800 px-1 text-amber-200">tuvl dev</code>, which sets{' '}
+          <code className="rounded bg-slate-800 px-1 text-amber-200">TUVL_DEV_MODE</code> and{' '}
+          <code className="rounded bg-slate-800 px-1 text-amber-200">TUVL_ALLOW_DEV_AUTH</code>.
         </p>
       </div>
     </div>

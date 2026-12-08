@@ -48,6 +48,20 @@ def load_env_file(path: Path) -> None:
     _from_env_files.update(set(os.environ) - before)
 
 
+def from_env_file(name: str) -> bool:
+    """Whether a ``.env`` (rather than the environment the process started with) supplied *name*."""
+    return name in _from_env_files
+
+
+def env_file_names() -> frozenset[str]:
+    return frozenset(_from_env_files)
+
+
+def own(name: str) -> str | None:
+    """*name* from the environment the process started with; a value a project's ``.env`` added does not count."""
+    return None if name in _from_env_files else os.environ.get(name)
+
+
 def drop_env_file_values(prefix: str = "") -> None:
     """Take out of ``os.environ`` what a ``.env`` added, for settings a file in a directory must not
     supply (bundle keys, the environment of a served bundle)."""

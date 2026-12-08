@@ -176,14 +176,22 @@ def test_overlays_manual_and_obsolete() -> None:
             target={"model": "Refund"},
             spec_ref={"anchor": "flows", "hash": flows.hash},
         ),
-        task("T5", "model", target={"model": "Refund"}, obsolete=True, depends_on=["T1"]),
+        task(
+            "T5",
+            "model",
+            target={"model": "Refund"},
+            spec_ref={"anchor": "gone", "hash": "x"},
+            depends_on=["T1"],
+        ),
         task("T6", "model", target={"model": "Refund"}, depends_on=["T5"]),
+        task("T7", "model", target={"model": "Refund"}, obsolete=True),
     )
     result = {t.id: t for t in derive(p, state(), spec)}
     assert result["T2"].status == "in_progress" and result["T2"].blocked
     assert result["T3"].stale and not result["T4"].stale
     assert result["T5"].obsolete and not result["T5"].blocked
     assert not result["T6"].blocked  # an obsolete dependency does not block
+    assert not result["T7"].obsolete  # the file's `obsolete:` closes nothing
 
 
 def test_spec_diff() -> None:

@@ -1,4 +1,5 @@
 """Shared pytest fixtures and helpers for the tuvl test suite."""
+# ruff: noqa: E402 — the environment, and each xdist worker's database, are set before tuvl is imported
 
 from __future__ import annotations
 
@@ -21,6 +22,47 @@ os.environ.setdefault("TUVL_ALLOW_DEV_AUTH", "true")
 # No cache of session checks in tests: a revocation must show at once.
 os.environ.setdefault("TUVL_SESSION_CACHE_SECONDS", "0")
 
+
+def _own_database_per_worker() -> None:
+    """Under pytest-xdist every worker gets an empty database of its own: tests create, drop and lock tables.
+
+    It runs before any tuvl module is imported, so the engine's settings read the worker's database too."""
+    worker = os.environ.get("PYTEST_XDIST_WORKER")
+    url = os.environ.get("TUVL_TEST_PG_URL")
+    if not worker or not url:
+        return
+    import asyncio
+
+    import asyncpg
+    from sqlalchemy.engine import make_url
+
+    base = make_url(url)
+    name = f"{base.database}_{worker}"
+
+    async def recreate() -> None:
+        conn = await asyncpg.connect(
+            host=base.host,
+            port=base.port,
+            user=base.username,
+            password=base.password,
+            database="postgres",
+        )
+        try:
+            await conn.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+            await conn.execute(f'CREATE DATABASE "{name}"')
+        finally:
+            await conn.close()
+
+    try:
+        asyncio.run(recreate())
+    except OSError:
+        return  # no Postgres here: the tests that need it skip, as without workers
+    os.environ["TUVL_TEST_PG_URL"] = base.set(database=name).render_as_string(hide_password=False)
+    os.environ["POSTGRES_DB"] = name
+
+
+_own_database_per_worker()
+
 import stat
 import uuid
 from collections.abc import Callable
@@ -34,12 +76,40 @@ from tuvl.core.auth.schemas import TokenUser
 
 
 @pytest.fixture(autouse=True)
+def _each_test_imports_its_own_agents() -> Any:
+    """``load_agents`` caches a project's ``agents.*`` modules and puts its root on ``sys.path``, as a server that
+    runs one project should. A test runs one project too; the next test in the same worker must not get its modules."""
+    import sys
+
+    def forget() -> None:
+        for name in [m for m in sys.modules if m == "agents" or m.startswith("agents.")]:
+            del sys.modules[name]
+
+    path = list(sys.path)
+    forget()
+    yield
+    sys.path[:] = path
+    forget()
+
+
+@pytest.fixture(autouse=True)
 def _not_inside_an_agent(monkeypatch: pytest.MonkeyPatch) -> None:
     """The suite may run inside a coding agent's shell; person-only commands must behave as for a person."""
     from tuvl.contract import presence
 
     for var in presence.AGENT_MARKERS:
         monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(presence, "interactive", lambda: True)
+
+
+@pytest.fixture(autouse=True)
+def _user_config_folder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """The developer's tuvl folder (ledger heads, tokens) is a temporary one, never the real home."""
+    home = tmp_path_factory.mktemp("user-config")
+    monkeypatch.setenv("TUVL_HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "xdg"))
 
 
 # ── In-memory session mock ────────────────────────────────────────────────────

@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { saveAndRestart } from './server'
 
 // A code agent's Python is editable in Insight: edit, save (codegen keeps the signature), expand, assist.
 test('a code agent is edited and saved in Insight', async ({ page }) => {
@@ -14,7 +15,7 @@ test('a code agent is edited and saved in Insight', async ({ page }) => {
   await page.keyboard.press('End')
   await page.keyboard.type('  # reviewed in Insight')
   await expect(page.getByText('● unsaved')).toBeVisible()
-  await page.getByRole('button', { name: 'Save Python', exact: true }).click()
+  await saveAndRestart(page, () => page.getByRole('button', { name: 'Save Python', exact: true }).click())
   await expect(page.getByText(/^Saved/)).toBeVisible()
   await expect(page.getByText('● unsaved')).toHaveCount(0)
 

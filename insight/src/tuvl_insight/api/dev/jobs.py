@@ -61,7 +61,9 @@ async def project_check(request: Request, op: str, **args: Any) -> Any:
 
 
 def _cli_env() -> dict[str, str]:
-    return {**os.environ, "NO_COLOR": "1", "COLUMNS": "100"}
+    from tuvl_insight import childenv
+
+    return childenv.for_command(project_dir(), NO_COLOR="1", COLUMNS="100")
 
 
 class _Job:

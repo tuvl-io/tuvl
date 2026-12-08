@@ -72,7 +72,7 @@ def test_an_encrypted_bundle_ships_and_verifies(demo: Path, keys: dict[str, Path
         "--json",
     )
     assert done.exit_code == 0, done.output
-    out = json.loads(done.stdout.strip().splitlines()[-1])
+    out = json.loads(done.stdout)
     assert set(out) == JSON_KEYS
     assert out["encrypted"] and out["recipient_key_id"] == "cloud-2026-q4"
     assert out["output_path"].endswith("dist/demo-0.1.0.tuvlpkg") and out["has_code_agents"]
@@ -97,7 +97,7 @@ def test_an_encrypted_bundle_ships_and_verifies(demo: Path, keys: dict[str, Path
 def test_without_a_signing_key_nothing_is_written(demo: Path) -> None:
     done = ship(demo, "--no-encrypt", "--json")
     assert done.exit_code == 1
-    assert json.loads(done.stdout.strip())["error"]["code"] == "sign_key_missing"
+    assert json.loads(done.stdout)["error"]["code"] == "sign_key_missing"
     assert not (demo / "dist").exists()
 
 
@@ -117,13 +117,11 @@ def test_keys_from_the_environment_and_an_unencrypted_bundle(
     out_path = demo / "out" / "plain.tuvlpkg"
     done = ship(demo, "--no-encrypt", "--output", str(out_path), "--json")
     assert done.exit_code == 0, done.output
-    out = json.loads(done.stdout.strip().splitlines()[-1])
+    out = json.loads(done.stdout)
     assert not out["encrypted"] and out["recipient_key_id"] is None
     assert out["output_path"] == str(out_path)
     again = ship(demo, "--no-encrypt", "--output", str(out_path), "--json")
-    assert (
-        json.loads(again.stdout.strip().splitlines()[-1])["content_sha256"] == out["content_sha256"]
-    )
+    assert json.loads(again.stdout)["content_sha256"] == out["content_sha256"]
 
 
 def test_a_hardcoded_secret_aborts_the_ship(demo: Path, keys: dict[str, Path]) -> None:
@@ -132,7 +130,7 @@ def test_a_hardcoded_secret_aborts_the_ship(demo: Path, keys: dict[str, Path]) -
     )
     done = ship(demo, "--sign-key", str(keys["sign"]), "--no-encrypt", "--json")
     assert done.exit_code == 1
-    assert json.loads(done.stdout.strip().splitlines()[-1])["error"]["code"] == "secret_found"
+    assert json.loads(done.stdout)["error"]["code"] == "secret_found"
 
 
 def test_a_skipped_nested_directory_is_named(demo: Path, keys: dict[str, Path]) -> None:
@@ -146,6 +144,8 @@ def test_a_skipped_nested_directory_is_named(demo: Path, keys: dict[str, Path]) 
 def test_the_other_formats_are_unchanged(demo: Path) -> None:
     done = runner.invoke(app, ["ship", "-d", str(demo), "--format", "nope"])
     assert done.exit_code == 2 and "bundle" in done.output
+    done = runner.invoke(app, ["ship", "-d", str(demo), "--format", "image", "--json"])
+    assert done.exit_code == 2 and done.stdout == "" and "--format bundle" in done.stderr
 
 
 def test_a_project_env_file_chooses_no_bundle_key(demo: Path, keys: dict[str, Path]) -> None:
@@ -154,4 +154,4 @@ def test_a_project_env_file_chooses_no_bundle_key(demo: Path, keys: dict[str, Pa
         env.write(f"TUVL_BUNDLE_ENCRYPT_TO={keys['enc_pub'].read_text()}\n")
     done = ship(demo, "--json")
     assert done.exit_code == 1
-    assert json.loads(done.stdout.strip().splitlines()[-1])["error"]["code"] == "sign_key_missing"
+    assert json.loads(done.stdout)["error"]["code"] == "sign_key_missing"

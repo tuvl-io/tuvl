@@ -57,6 +57,15 @@ def refuse_agent(action: str, run_yourself: str) -> None:
         )
 
 
+def require_person(action: str, run_yourself: str) -> None:
+    """Raise :class:`PersonRequiredError` unless a person at a terminal runs this command."""
+    refuse_agent(action, run_yourself)
+    if not interactive():
+        raise PersonRequiredError(
+            f"{action} needs a person at a terminal. Run it yourself: {run_yourself}"
+        )
+
+
 def confirm(
     action: str,
     code: str,
@@ -65,11 +74,7 @@ def confirm(
     ask: Callable[[str], str] = input,
 ) -> None:
     """A person confirms by typing *code* back. Raises :class:`PersonRequiredError` otherwise."""
-    refuse_agent(action, run_yourself)
-    if not interactive():
-        raise PersonRequiredError(
-            f"{action} needs a person at a terminal to confirm. Run it yourself: {run_yourself}"
-        )
+    require_person(action, run_yourself)
     typed = ask(f"Type {code} to confirm {action}: ").strip()
     if typed != code:
         raise PersonRequiredError(f"{action} cancelled: the confirmation did not match.")

@@ -68,6 +68,52 @@ pip install "tuvl==2.2.0"                         # the production engine only
   `.tuvl/dev-telemetry.yaml`; without it the token is not used and the events wait in the queue. `token_env` in that
   file and `tuvl set dev-telemetry --token-env` are gone: the variable is always `TUVL_DEV_TELEMETRY_TOKEN`. Developers
   who registered (`tuvl register developer`) change nothing.
+- **Approve your specs again before the next `tuvl ship`.** An approval now covers the front matter's
+  `workflow:` as well as the body. A spec approved with 2.1.1 stays approved for `tuvl generate tasks` and the task
+  list (`tuvl lint spec` warns, S017), but `tuvl ship` refuses it until `tuvl approve spec` records the new hash.
+  The ship gate is stricter for approved specs as well: a missing task list, a step or example without a task, an
+  agent or a workflow that no spec lists, and a missing workflow or model (unless `--allow-incomplete`) now stop it,
+  and `obsolete: true` in a task list no longer closes a task whose step is still in the spec.
+- **`tuvl verify spec` reports more differences.** A workflow with an HTTP trigger, a schedule, `public: true` or
+  `trigger.mcp.enabled` its spec's `Trigger:` line does not declare is now R001 (add `schedule <cron>`, `public`
+  or the new `mcp` part to the line), a decide step whose rules go on past the spec's (or whose last `true` rule
+  differs from its `otherwise`) is R007, and a code block inside `# Data` or `# Flows` is S001. Each is an error
+  for `tuvl ship`.
+- **Documents under the top-level `deploy/` folder are no longer loaded** by `tuvl dev` or `tuvl serve app` (lint
+  never read them and no package held them). Keep workflows and models in the project's own folders.
+- **`tuvl ship` refuses a few layouts it used to pack.** Delete `deploy/Dockerfile.dockerignore` (the root
+  `.dockerignore` is the one ignore file), replace symbolic links in the shipped folders with the files, and move a
+  local store whose `root` is in a shipped folder (`./storage/uploads`) under `./data/`. Where `uv` is not installed
+  or `uv lock --check` fails, `--format archive` and `--format bundle` now stop (the image warns) instead of taking
+  `uv.lock` as current. A `.dockerignore` pattern such as `agents/*.py` no longer matches files in subfolders.
+- **`tuvl generate code --review agent --review-blocking <level>`:** a task whose agent review fails (an error, a
+  timeout, an answer that is not JSON) now fails instead of being committed. Without `--review-blocking` nothing
+  changes.
+- **`tuvl approve spec` needs a terminal.** A script or a CI job that approved specs now gets "needs a person at a
+  terminal"; approve in your own terminal or in Insight.
+- **Deploy approvals need an audit ledger that verifies.** If `tuvl verify audit` fails on a project, `tuvl approve
+  deploy` refuses and a waiting `tuvl deploy` is not released; look at what changed, and if the ledger is what you
+  expect, remove the file the message names under `ledger-heads/` so the next command adopts the ledger again.
+  Approvals recorded by 2.1.1 do not count; approve again.
+- **A `parallel` step's branches are linted.** A workflow that passed `tuvl lint project` can now fail it on a
+  branch: give an `llm` branch `budget.max_tokens` and `budget.timeout`, and keep `secure` fields out of its inputs
+  (or set `policy.allow_secure_to_llm`).
+- **Approving a spec in Insight asks for a code.** After **Approve**, type the six-digit code that the terminal running
+  `tuvl dev` shows (on its screen: a notice and the engine log). A script that approved through `POST
+  /dev/specs/<file>/approve` alone now gets `202` and no approval, and a spec written as text with approval fields
+  added is refused (`422`).
+- **Coding agents and Insight jobs no longer inherit the dev server's environment.** An agent that relied on a variable
+  outside the documented list (`docs/coding-agents.md`) no longer sees it; set it in your own shell
+  profile under one of the listed prefixes, or use the `generic` agent, which keeps the rest of your environment.
+- `tuvl ship --json` is refused unless `--format bundle`; a script that passed it with `image` or `archive`
+  drops it.
+- A Test that expects `decisions.<id>.source: shadow` is now refused when it loads (it could never pass): expect the
+  rule's `rule#<n>`.
+- **Tables with a `bigint` or `numeric` model field keep their old column type until you alter them.** The server
+  does not change an existing column; it logs `models.column_type.differs` for each one at startup. Alter each in a
+  maintenance window: `ALTER TABLE "<table>" ALTER COLUMN "<column>" TYPE BIGINT;` and
+  `ALTER TABLE "<table>" ALTER COLUMN "<column>" TYPE NUMERIC;` (both rewrite the table under an exclusive lock;
+  Postgres converts a `double precision` value to its 15 significant digits, so `0.1` becomes exactly `0.1`).
 
 ### Security
 
@@ -210,6 +256,54 @@ pip install "tuvl==2.2.0"                         # the production engine only
   headers is `destination_refused`. A url that began with a `${VAR}` (`${BASE_URL}/x/{{ id }}`) now counts as a host
   the author wrote, as the expanded text names it, so it is no longer held to the public-address check. A query
   value that held `&`, `=` or `#` used to split into more parameters and is now one value.
+- **An agent review that could not be completed fails the task when blocking is on.** With `tuvl generate code
+  --review agent --review-blocking <level>`, a reviewer that errored, timed out or answered something other than the
+  JSON asked for counted as no finding, and the task was committed and its pull request opened. The code under review
+  is in the reviewer's prompt and can cause exactly that. Such a review now fails the attempt, and the reason goes back
+  to the coding agent like a finding; with `--review-blocking off` it stays advisory.
+- **`tuvl approve spec` asks for a terminal, as `tuvl approve deploy` does.** It refused a coding agent only by the
+  variable the agent sets in its shell, so an agent that sets none (Codex, Cursor, Copilot, a script) approved a spec
+  under the developer's git identity. With no terminal on standard input and output the command now refuses. Insight's
+  **Approve** button, which ran the command with no terminal, now approves in the dev server itself, with the same
+  checks and the same recorded person; the `spec.approved` ledger entry says `via: cli` or `via: insight`.
+- **A deploy approval counts only where the audit ledger holds up to the head recorded outside the project.**
+  `tuvl deploy` took any `action.approved` line in `.tuvl/audit/` as a person's approval without checking the chain,
+  so a line added by hand approved a deploy; and the chain had no key and no recorded head, so cutting the last line
+  (the `action.consumed` of a used approval) made the approval usable again, and a rewritten chain verified too.
+  Every append now records the ledger's head (event count and last line's digest) in your own tuvl folder
+  (`ledger-heads/` under `$TUVL_HOME` or `~/.config/tuvl`; `TUVL_HOME` and `XDG_CONFIG_HOME` from the project's
+  `.env` are not used for it). `tuvl verify audit` fails on a cut tail or a rewritten chain, and an approval is
+  found only when the ledger verifies and ends at that head; `tuvl approve deploy` refuses on a ledger that does not
+  verify. A ledger from before this release has no head: the next append adopts the head it has then (trust on
+  first use). The chain has no key, and the ledger's text now says so: it detects accidental edits and edits made
+  inside the project folder, not a process running as you that rewrites both; the firm stop stays at the cloud.
+- **`tuvl lint project` checks a branch of a `parallel` step like an agent.** The per-agent rules walked the
+  workflow's agents only: a model branch with no token limit and no timeout (V011), a `secure` field in its prompt
+  (V020), its artifacts and types, and a `compensate` that names no agent (V003) linted clean with `--strict`, and the
+  worst-case token profile counted such a branch as zero. The rules that did look at a branch (memory, `db` and
+  storage results, V039) asked for a location that was never recorded, so lint ended with a `KeyError` and no report.
+  Each branch is now checked and every finding names its place under `parallel.branches`.
+- **A deploy approval covers the plan, the host name and the administrator.** The digest a person approved was the
+  archive (and the web UI) and the cloud's address, and the approval named the project only. An agent could have one
+  archive approved, then run the approved command with `--plan standard` (paid from the wallet), another
+  `--hostname`, or an `--admin-email` of its choosing, and the new application's administrator password was printed
+  to whoever ran it. `--plan`, `--hostname` and `--admin-email` are now part of the digest and of the text `tuvl
+  approve deploy` shows, and the command to run after approval repeats them. The archive is read once: the bytes
+  that are hashed are the ones kept and uploaded, instead of a second read of the file from the project.
+- **The dev key alone no longer approves a spec, and children of the dev server get a chosen environment.** `tuvl dev`
+  puts the dev key (`TUVL_DEV_API_KEY`, a superuser on the API in dev and the key to every `/dev` route) in the
+  server's environment; every job Insight started, and every coding agent a job started, ran with a copy of it next to
+  everything the project's `.env` loaded (`POSTGRES_PASSWORD`, `TUVL_SIGNING_KEY`, provider keys). With the key,
+  `POST /dev/specs/<file>/approve` approved a spec under the developer's git identity, and `PUT /dev/text/specs/<file>`
+  could write the approval into the front matter directly. Now a coding agent starts with a chosen environment (system,
+  user, locale, proxies, certificates and its own account variables; nothing named `TUVL_*` but tuvl's session
+  marker, no database or store credentials; a `generic` command gets the environment without those); a job or project check Insight starts gets neither `TUVL_DEV_*` (but
+  `TUVL_DEV_MODE`) nor the named server secrets nor what the project's `.env` supplied (the command reads that file
+  itself). Insight's **Approve** asks for a one-time code that the dev server shows in its own terminal (and on the
+  `tuvl dev` screen): six digits, two minutes, one use, bound to the spec as it is; five wrong codes for a spec stop it
+  for ten minutes; the code is never in a response, a log or a file. Writing a spec as text refuses a change that adds
+  or alters `status: approved`, `approved_by`, `approved_at` or `approved_hash`. Sending a spec back and reopening it
+  need no code.
 
 ### Added
 
@@ -420,6 +514,80 @@ pip install "tuvl==2.2.0"                         # the production engine only
     person could be decided later and run its writes); an abort now reaches every run under the run, and a child
     started after it ends before its first agent;
   - a step whose request was cancelled now ends the run `aborted` instead of waiting again.
+- **`tuvl ship` passes an approved spec only when what it describes is built.** The spec gate counted a task
+  marked `obsolete: true` in the task list as closed, had nothing to count when the task list was deleted, took a
+  missing workflow or model as a warning, and let a spec leave approval when its `status:` line was deleted; the
+  approval hash covered the body only, so the front matter's `workflow:` could send every example to another
+  workflow after the approval. A task is now obsolete only when the spec no longer has what it points at (the flag
+  in the file is a record); for a spec under approval a missing task list or task, an agent the spec does not name
+  and (unless `--allow-incomplete`) a missing workflow or model are errors, as is a workflow no spec lists; a spec
+  that was approved once (its front matter or the audit ledger says so) is a draft without its `status:` line; and
+  the approval hash covers `workflow:` too.
+- **`tuvl lint spec` and `tuvl verify spec` read the spec as a reviewer sees it, and compare every trigger and
+  every decide rule.** Both parsers opened a code fence on any line that started with three backticks, which
+  CommonMark does not do when the rest of the line holds a backtick: the lines between two such lines were on the
+  rendered page and gone for check and verify (a field's `secure` flag, for one). Verify compared only the decide
+  rules the spec wrote out and dropped `otherwise`, compared the HTTP trigger and `public` only when the spec named
+  an HTTP trigger, and never looked at `trigger.mcp`. One fence scanner that follows CommonMark now serves both
+  parsers, and a code block inside `# Data` or `# Flows` is an S001 finding; the whole rule list is compared, with
+  `otherwise` as a final `when: "true"`; and an HTTP trigger, a schedule, a public trigger or an MCP export the
+  spec does not declare is R001. A flow declares the MCP export with `· mcp` on its `Trigger:` line.
+- **`tuvl lint project` fails on an agent file that exits, and the engine no longer loads what lint skips.**
+  Lint imports every `agents/*.py` and caught `Exception` only, so a module whose top level called `sys.exit(0)`
+  ended the command with status 0 and nothing printed, whatever else was wrong. Lint skipped `deploy/` (at any
+  depth) and the engine's loader did not, so a workflow there was registered by `tuvl dev` and a server started on a
+  checkout without ever being linted, while no image, archive or bundle held it. An agent that exits or raises
+  anything on import is now a lint error, and the engine and lint walk the same files: the top-level `deploy/` is
+  skipped by both, a `deploy/` folder deeper in the project is read by both.
+- **What `tuvl ship` checks is what it packs.** docker reads `deploy/Dockerfile.dockerignore` instead of the root
+  `.dockerignore`, which is the only one tuvl read, so with that file present V027 was green and the build context
+  was the whole folder, `.env` and `specs/` included. The archive read through a symbolic link that the check judged
+  by its name (`agents/settings.txt -> ../.env` shipped the secrets); a local store rooted in an allowlisted folder
+  (`./storage/uploads`) shipped callers' files; `uv.lock` counted as current when `uv` was missing, failed or timed
+  out; the walk left out `deploy`, `.venv`, `node_modules` and `.git` at every depth, and a pattern's `*` crossed
+  `/`. Ship now refuses `deploy/Dockerfile.dockerignore`, any symbolic link in what ships (the archive never reads
+  through one) and a local store root inside a packed folder; a lock nobody could check is reported as such (an
+  error for the archive and the bundle); the names are skipped only at the top of the project, and patterns match
+  as docker's do.
+- **`tuvl ship --format bundle --json` prints only the JSON object on stdout.** The validation step's progress lines
+  ("Discovering project files…", "Checking models…") and, on a failed validation, its report went to stdout ahead of
+  the object, so a script that parsed stdout failed. They now go to stderr with the rest of the log. `--json` with
+  `--format image`, `archive` or `both` was ignored; it is now refused with exit 2.
+- **The OpenID provider's variables are known to Insight and `tuvl ship`.** `TUVL_OIDC_ISSUER`, `TUVL_OIDC_RSA_KEY`
+  and the session and token lifetimes were missing from the engine's built-in variables, so the Environment page did
+  not describe them, and `tuvl ship` did not list the RSA key among the secrets to provide. They are now built in,
+  with `TUVL_OIDC_RSA_KEY` marked secret.
+- **The webhook guide gives the retry schedule the dispatcher follows.** It listed a last wait of 6 h, but a
+  notification is marked dead after its eighth attempt, so that wait was never used; the dispatcher's table no
+  longer has it. The guide now gives the seven waits (10 s to 3 h, about 4 h 45 min in all), the eight attempts and
+  the 30 s limit on one send beside the 10 s limit on each read.
+- **A Test can no longer expect a decision `source` of `shadow`.** The decide engine journals `rule#<n>`, `model` or
+  `rules`; in shadow mode the source is the rule's and the model's proposal is under a `shadow` key, so such a Test
+  could never pass. It is now refused when it loads, with a message that says what to expect instead; `rules` (no rule
+  matched) is now accepted. `docs/decide.md` lists the real values and the `shadow` key.
+- **Insight names commands and settings that exist.** The Settings page said to restart with `tuvl run` (it runs a
+  workflow; the engine restarts with `tuvl dev`, or `tuvl serve app` in production) and to fix a malformed project id
+  with `tuvl project init --new-id` (it is `tuvl upgrade project --new-id`). Its Redis panel said that without Redis
+  OAuth state and token revocations live in each worker's memory, so Redis was required for more than one worker;
+  since 2.1 they are in Postgres, shared by every worker. The IAM page named a `tuvl_dev_mode` setting; it now says to
+  start with `tuvl dev`, which sets `TUVL_DEV_MODE` and `TUVL_ALLOW_DEV_AUTH`. The `TUVL_REQUIRE_REDIS` description
+  no longer speaks of per-process state.
+- **A model's `bigint` field is a `BIGINT` column and a `numeric` field an exact `NUMERIC` one.** They were made as
+  `integer` (a value past 2,147,483,647 failed to save) and `double precision` (`0.1` was stored as its binary
+  approximation, and sums drifted). Python code that reads a `numeric` value gets a `Decimal`; the API, the OpenAPI
+  schema, a workflow's context and the journal still carry it as a JSON number, as before. `tuvl generate code` types
+  such a field `JsonDecimal`.
+- **`tuvl lint project` reads a file with several YAML documents.** The engine loads every document of such a file,
+  but lint reported it as a parse error and checked none of them. Each document is now checked as the engine reads
+  it; a finding names the document (`workflows/all.yaml#2`) and gives the file's line number.
+- **A federation provider's unknown `spec` fields are reported.** The engine ignored them without a word, so a
+  misspelt `allowed_domain` or an old `role_mapping` looked as if it applied. The provider still loads;
+  `auth.federation.unknown_fields` is logged with the field names, and `tuvl lint project` warns about them.
+- **Insight's Federation form has the issuer, default role, allowed users and PKCE.** A `provider: tuvl` provider
+  could not be made from the form, which had no issuer, and the other three could be set only in the YAML box. The
+  issuer is shown for `tuvl`, allowed users for GitHub, and PKCE says what the provider's default is; a save the
+  server would refuse (an issuer missing or not https://, allowed users for a provider other than GitHub) stops
+  with the reason.
 
 ---
 

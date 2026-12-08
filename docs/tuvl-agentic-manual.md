@@ -50,9 +50,10 @@ my-project/
 └── .tuvl/                        # system.yaml, layout/, dev session, judge cache (managed)
 ```
 
-Folder names are conventions: discovery is recursive and dispatched by `kind:`. Two folders at the top of the project are
-never read: `idea/` (the briefs `tuvl import idea` copied in) and `data/` (local stores, where callers' files land). Hidden
-directories are not read either. A local store's `root` has to be under `./data/`, hidden, or outside the project.
+Folder names are conventions: discovery is recursive and dispatched by `kind:`. Three folders at the top of the project
+are never read, by the engine or by `tuvl lint project`: `idea/` (the briefs `tuvl import idea` copied in), `data/` (local
+stores, where callers' files land) and `deploy/` (what `tuvl ship` writes). Hidden directories are not read either. A local
+store's `root` has to be under `./data/`, hidden, or outside the project.
 
 ### Document kinds (closed set)
 
@@ -110,6 +111,13 @@ Used in `inputs`, `outputs`, trigger input, end types, human forms and tests.
 | `Order.create` / `.update` / `.read` / `.expanded` | A specific model variant |
 | `T?` | Optional (absent or null; defaults to `null`) |
 | `{ type: T, description: str, default: any }` | Long form |
+
+A model field's column type decides its type here: `integer`, `smallint` and `bigint` (a `BIGINT` column) are `int`;
+`float` (a `double precision` column) and `numeric` are `float`. A `numeric` column is an exact `NUMERIC`: Python code
+that reads the row gets a `Decimal`, a float written to it is stored as the decimal it prints as (`0.1`, not its binary
+expansion), and the API, a workflow's context and the journal carry it as a JSON number (a whole value exactly, a
+fraction to 15 significant digits). Tables made before 2.2 keep their `integer` / `double precision` column until it
+is altered (the server logs `models.column_type.differs` with the `ALTER TABLE` to run).
 
 YAML pitfalls: inside a flow mapping, quote anything with a comma or `?` —
 `outputs: { verdict: "enum[strong, weak]", note: "str?" }`. Avoid bare `on`/`off`/`yes`/`no` as keys
@@ -472,7 +480,7 @@ Severity: **E** error, **W** warning (error under `--strict`). `tuvl lint projec
 | V024 | E (ship) | `tuvl.lock` missing or stale |
 | V025 | E | `code` agent `run` not registered, or its signature doesn't match the generated schema |
 | V026 | E | Decision provider not installed, or unpinned hosted decision model (W) |
-| V027 | E (ship) | The image build context isn't the tuvl allowlist, or would contain development files |
+| V027 | E (ship) | The image build context isn't the tuvl allowlist, or would contain development files, a symbolic link or a local store's root; or `deploy/Dockerfile.dockerignore` exists (docker would read it instead of the root `.dockerignore`) |
 | V028 | E | A model reference (`llm`, `loop`, `decide.model.ref`) is not a defined AgentModel or a provider/model id |
 | V029 | W / E (ship) | A model's credentials aren't declared: literal `api_key`, or an unknown provider without `api_key` |
 | V030 | E | A `tool: storage` agent names a store that no `kind: Storage` file declares |

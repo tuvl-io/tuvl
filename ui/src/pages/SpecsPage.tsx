@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { TopBar } from '../components/TopBar'
 import { approveSpec, deriveTasks, listText, newSpec, rejectSpec, reopenSpec, specCheck, specDiff, specLifecycle, specStatus, specVerify } from '../devApi'
+import { codeComplete, needsCode, typedCode } from '../specs/approval'
 import type { SpecCheck, SpecLifecycle, TaskStatus } from '../devApi'
 import { PipelineStrip, StatusBadge } from '../specs/LifecycleViews'
 import { FindingsView } from '../specs/FindingsView'
@@ -135,6 +136,16 @@ export function SpecsPage() {
   })
 
   const [reason, setReason] = useState<string | null>(null)
+  const [approval, setApproval] = useState<{ name: string; prompt: string; code: string } | null>(null)
+  const approve = useMutation({
+    mutationFn: ({ name, code }: { name: string; code?: string }) => approveSpec(name, code ? typedCode(code) : undefined),
+    onSuccess: async (answer, { name }) => {
+      if (needsCode(answer)) { setApproval({ name, prompt: answer.confirm, code: '' }); setError(null); return }
+      setApproval(null)
+      await done()
+    },
+    onError: (e: Error) => setError(e.message),
+  })
   const review = useMutation({
     mutationFn: (run: () => Promise<unknown>) => run(),
     onSuccess: async () => { setReason(null); await done() },
@@ -214,9 +225,21 @@ export function SpecsPage() {
               <>
                 <span className="mx-1 h-4 w-px bg-slate-700" />
                 {lifeFor(selected)?.effective !== 'approved' ? (
-                  <button className={`${btn} bg-emerald-700 hover:bg-emerald-600`} disabled={review.isPending}
-                    title="Record who, when and a hash of the body (tuvl approve spec)"
-                    onClick={() => review.mutate(() => approveSpec(selected))}>Approve</button>
+                  approval?.name !== selected ? (
+                    <button className={`${btn} bg-emerald-700 hover:bg-emerald-600`} disabled={review.isPending || approve.isPending}
+                      title="Record who, when and a hash of the body; asks for a code shown in the terminal running tuvl dev"
+                      onClick={() => approve.mutate({ name: selected })}>Approve</button>
+                  ) : (
+                    <form className="flex items-center gap-1" onSubmit={(e) => { e.preventDefault(); if (codeComplete(approval.code)) approve.mutate({ name: selected, code: approval.code }) }}>
+                      <input autoFocus value={approval.code} onChange={(e) => setApproval({ ...approval, code: e.target.value })}
+                        placeholder="123-456" aria-label="Approval code" title={approval.prompt} inputMode="numeric" autoComplete="off"
+                        onKeyDown={(e) => { if (e.key === 'Escape') setApproval(null) }}
+                        className="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs w-24 font-mono" />
+                      <button type="submit" className={`${btn} bg-emerald-700 hover:bg-emerald-600`} disabled={approve.isPending || !codeComplete(approval.code)}>Approve</button>
+                      <button type="button" className={btn} onClick={() => setApproval(null)}>Cancel</button>
+                      <span className="text-slate-400">{approval.prompt}</span>
+                    </form>
+                  )
                 ) : (
                   <>
                     <button className={btn} disabled={review.isPending} title="Write the task list from the approved spec (tuvl generate tasks)"

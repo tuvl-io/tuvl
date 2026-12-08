@@ -108,6 +108,13 @@ def _is_endpoint(url: Any) -> bool:
     return parts.scheme == "https" or (parts.scheme == "http" and host in _LOCAL_HOSTS)
 
 
+def unknown_spec_fields(data: Any) -> list[str]:
+    """The ``spec`` keys of a provider document that the engine does not read (a typo, or a field an older
+    release had, such as ``role_mapping``)."""
+    spec = data.get("spec") if isinstance(data, dict) else None
+    return sorted(set(spec) - _SPEC_FIELDS) if isinstance(spec, dict) else []
+
+
 def provider_problems(data: Any, *, name: str | None = None, strict: bool = False) -> list[str]:
     """What is wrong with a federation provider document, one sentence each (empty: usable).
 
@@ -151,7 +158,7 @@ def provider_problems(data: Any, *, name: str | None = None, strict: bool = Fals
     if not isinstance(spec, dict):
         problems.append("spec must be a mapping")
         return problems
-    unknown = sorted(set(spec) - _SPEC_FIELDS)
+    unknown = unknown_spec_fields(data)
     if unknown:
         problems.append(f"unknown spec field(s): {', '.join(unknown)}")
     if spec.get("provider") not in PROVIDER_TYPES:
@@ -234,6 +241,14 @@ def _register_federation_from_dict(data: dict[str, Any], filename: str = "<unkno
         return
 
     name: str = resolved["metadata"]["name"]
+    if unknown := unknown_spec_fields(resolved):
+        logger.warning(
+            "auth.federation.unknown_fields",
+            provider=name,
+            file=filename,
+            fields=unknown,
+            hint="the engine ignores these fields; remove them or correct their names",
+        )
     first = FEDERATION_SOURCES.get(name)
     if name in FEDERATION_REGISTRY and first != filename:
         # last-one-wins made a stale copy (from an old `name.yaml.yaml` save) silently decide the client id

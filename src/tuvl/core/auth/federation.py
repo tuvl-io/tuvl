@@ -513,10 +513,9 @@ async def oauth_callback(
     tuvl_token = await iam_service.build_token_for_user(session, user, idp=idp, max_ttl=max_ttl)
     logger.info("auth.federation.login", user_id=str(user.id), provider=provider)
 
-    # If a UI redirect URL is configured, send the browser back with the token
-    # as a query param; otherwise the callback returns JSON.
+    # If a UI redirect URL is configured, send the browser back with the token in the URL fragment
+    # (never sent to a server or written to access logs); otherwise the callback returns JSON.
     if settings.tuvl_oauth_ui_redirect_url:
-        # a fragment is never sent to a server or written to access logs
         redirect_url = f"{settings.tuvl_oauth_ui_redirect_url}#{urlencode({'token': tuvl_token})}"
         redirect = RedirectResponse(url=redirect_url, status_code=302)
         redirect.delete_cookie(STATE_COOKIE, path=_STATE_COOKIE_PATH)

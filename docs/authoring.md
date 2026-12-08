@@ -119,7 +119,7 @@ Whatever the agent is, tuvl then enforces what it cannot be trusted with:
 
 `tuvl review code` checks the Python of code agents with rules C001–C012 and `ruff`, free. Errors fail;
 `--strict` makes warnings fail. `tuvl review code --agent` asks an agent that cannot change anything for a
-second opinion as JSON findings; it is advisory unless you pass `--blocking high`. `generate code --spec`
+second opinion as JSON findings; it is advisory unless you pass `--blocking high`, and then a review that could not be completed fails as well. `generate code --spec`
 reviews every task before committing it (`--review static` by default).
 
 ## Building the UI

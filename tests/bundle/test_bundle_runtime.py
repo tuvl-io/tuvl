@@ -210,6 +210,7 @@ def test_an_encrypted_bundle_needs_its_key(bundle_file: Path) -> None:
         (crypto.generate_sign_keypair()[1], DECRYPT, "bad_signature"),
         (VERIFY, crypto.generate_encrypt_keypair()[0], "decrypt_failed"),
     ],
+    ids=["wrong-verify-key", "wrong-decrypt-key"],
 )
 def test_wrong_keys_fail_before_extraction_or_import(
     bundle_file: Path, tmp_path: Path, verify: bytes, decrypt: bytes, code: str

@@ -123,6 +123,8 @@ def build(
     entries: dict[str, tuple[bytes, int]] = {}
     for rel in files:
         path = root / rel
+        if any(p.is_symlink() for p in (path, *path.parents) if p.is_relative_to(root)):
+            raise ValueError(f"{rel}: a symbolic link is never packed")
         if path.is_file():
             entries[rel] = (path.read_bytes(), 0o755 if path.stat().st_mode & 0o111 else 0o644)
     for rel, text in generated.items():

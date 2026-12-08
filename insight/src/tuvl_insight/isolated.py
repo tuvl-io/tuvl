@@ -109,11 +109,12 @@ def _timeout(op: str, args: dict[str, Any]) -> float:
     return _TIMEOUT_S.get(key, _DEFAULT_TIMEOUT_S)
 
 
-def _child_env() -> dict[str, str]:
-    env = {**os.environ, "NO_COLOR": "1"}
-    # a child that ran the app's lifespan with this set would stop the dev server's reloader
-    env.pop("TUVL_DEV_RELOADER", None)
-    return env
+def _child_env(project: Path) -> dict[str, str]:
+    from tuvl_insight import childenv
+
+    # TUVL_DEV_RELOADER goes with the rest of TUVL_DEV_*: a child that ran the app's lifespan with it set would
+    # stop the dev server's reloader
+    return childenv.for_command(project, NO_COLOR="1")
 
 
 def _detach() -> dict[str, Any]:
@@ -143,7 +144,12 @@ def _spawn(
 ) -> subprocess.Popen[bytes]:
     argv = [sys.executable, "-m", "tuvl_insight.isolated", op, json.dumps(args), str(result_file)]
     return subprocess.Popen(  # noqa: S603 - this interpreter and this module
-        argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=_child_env(), **_detach()
+        argv,
+        stdin=subprocess.DEVNULL,
+        stdout=log,
+        stderr=log,
+        env=_child_env(Path(args["project"])),
+        **_detach(),
     )
 
 

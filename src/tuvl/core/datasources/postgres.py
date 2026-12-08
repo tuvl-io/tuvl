@@ -650,6 +650,58 @@ async def _has_column(conn: AsyncConnection, table: str, column: str) -> bool:
     return found.first() is not None
 
 
+def _expected_pg_type(column: Any) -> str | None:
+    """The catalog's ``data_type`` for a model column whose type changed in 2.2, or ``None``."""
+    kind = column.type
+    kind = getattr(kind, "impl", kind) if isinstance(kind, sa.TypeDecorator) else kind
+    if isinstance(kind, sa.BigInteger):
+        return "bigint"
+    if isinstance(kind, sa.Numeric) and not isinstance(kind, sa.Float):
+        return "numeric"
+    return None
+
+
+async def warn_column_type_drift(engine: AsyncEngine, tables: list[Any]) -> None:
+    """Log each ``bigint`` / ``numeric`` model column that an existing table holds with another type.
+
+    ``create_all`` never alters a column: a table made before 2.2 keeps ``integer`` / ``double precision``
+    until it is altered by hand (CHANGELOG, "Read before upgrading").
+    """
+    wanted = {
+        (t.name, c.name): pg
+        for t in tables
+        for c in t.columns
+        if (pg := _expected_pg_type(c)) is not None
+    }
+    if not wanted:
+        return
+    try:
+        async with engine.connect() as conn:
+            rows = (
+                await conn.execute(
+                    text(
+                        "SELECT table_name, column_name, data_type FROM information_schema.columns "
+                        "WHERE table_schema = current_schema() AND table_name = ANY(:t)"
+                    ),
+                    {"t": sorted({t for t, _ in wanted})},
+                )
+            ).all()
+    except SQLAlchemyError as exc:
+        logger.warning("models.column_types.unchecked", error=str(exc))
+        return
+    for table, column, found in rows:
+        expected = wanted.get((table, column))
+        if expected is not None and found != expected:
+            logger.warning(
+                "models.column_type.differs",
+                table=table,
+                column=column,
+                found=found,
+                expected=expected,
+                hint=f'ALTER TABLE "{table}" ALTER COLUMN "{column}" TYPE {expected.upper()}',
+            )
+
+
 async def ensure_iam_indexes(engine: AsyncEngine) -> None:
     """Make an email one identity whatever its case: a unique index on ``lower(email)``.
 
@@ -761,6 +813,7 @@ async def init_db() -> None:
             "Creating tables on datasource", datasource=ds_name, pid=pid, tables=table_names
         )
         await ensure_schema(engine, tables)
+        await warn_column_type_drift(engine, tables)
         logger.info("Schema ready", datasource=ds_name, pid=pid)
 
     # Always create IAM tables on the primary datasource when it exists.

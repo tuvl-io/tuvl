@@ -428,6 +428,10 @@ one route, one place in the journal.
 - **Branches only read (V040).** A branch is a `tool` (db `read`/`list`, http `GET`/`HEAD`, storage reads), an `llm`, or a
   `code` agent with `effect: read`. Writes, destructive tools and MCP tools (their effect is unknown until listed) belong
   in a step of their own; so do `loop`, `human`, `decide`, `map` and a nested `parallel`.
+- **A branch is checked like an agent.** `tuvl lint project` applies the per-agent rules to each branch and reports
+  them at the branch: an `llm` branch sets `budget.max_tokens` and `budget.timeout` (V011), a `secure` field does not
+  reach its model (V020), its artifacts, types, memory and streaming are checked, and a `compensate` on a branch is
+  an error when it names no agent and ignored otherwise (V003; a branch only reads, so nothing compensates it).
 - **A session of its own.** Each branch runs in its own database session with the idempotency key
   `<step key>:<branch id>`; `transaction: per_run` is refused (V042).
 - **Outputs.** The step's outputs are all branches' outputs together; no name twice, nothing left over (V041). A branch

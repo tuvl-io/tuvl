@@ -42,9 +42,13 @@ Rules are TEL conditions over the agent's inputs, type-checked by `tuvl lint pro
 must equal the set of normal route keys, and every `then` must be one of its values (V012). A rule
 `{ when: "true", then: x }` at the end is the usual default.
 
-Every invocation journals a `decision` event: `{ decision, source: rule#n | model | shadow,
-confidence?, model_ref?, latency_ms }`. Tests assert on it with
-`expect.decisions: { triage_refund: { source: "rule#1" } }`; Insight shows it on the run timeline.
+Every invocation journals a `decision` event: `{ decision, source, confidence?, model_ref?, shadow?,
+latency_ms }`. `source` is `rule#<n>` (rule n matched), `model` (the model decided, or answered below
+`min_confidence` or failed: then `decision` is null) or `rules` (no rule matched and no model decides,
+with none or in shadow mode: `decision` is null). With `shadow: true` the source is still the rule's; the model's proposal (`value`,
+`confidence`, `model_ref`, or `error`) is under the `shadow` key. Tests assert on it with
+`expect.decisions: { triage_refund: { source: "rule#1" } }`, which accepts `rule#<n>`, `model` or `rules`;
+Insight shows it on the run timeline.
 
 ## Decision models
 

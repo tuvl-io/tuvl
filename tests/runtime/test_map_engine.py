@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from typing import Any
 
 import httpx
@@ -87,13 +88,21 @@ class Api:
         self.calls: list[str] = []
         self.in_flight = 0
         self.peak = 0
+        #: requests are held until this many are in flight at once (or 10 s pass)
+        self.together = 0
+        self._gathered = asyncio.Event()
 
     async def handle(self, request: httpx.Request) -> httpx.Response:
         item = request.url.path.rsplit("/", 1)[-1]
         self.calls.append(item)
         self.in_flight += 1
         self.peak = max(self.peak, self.in_flight)
+        if self.in_flight >= self.together:
+            self._gathered.set()
         try:
+            if self.together:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._gathered.wait(), 10)
             await asyncio.sleep(0.05)
         finally:
             self.in_flight -= 1
@@ -163,6 +172,7 @@ async def test_maps_a_child_over_every_item(pg_engine: AsyncEngine, api: Api) ->
 
 
 async def test_concurrency_is_bounded(pg_engine: AsyncEngine, api: Api) -> None:
+    api.together = 2  # a slow runner may start the second item long after the first
     run, _ = await run_parent(pg_engine, parent_doc(concurrency=2), [str(i) for i in range(1, 7)])
     assert run.status == "completed"
     assert run.output is not None and run.output["body"] == [10, 20, 30, 40, 50, 60]

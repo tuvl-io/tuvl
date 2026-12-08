@@ -48,8 +48,8 @@ logger = structlog.get_logger(__name__)
 _TABLE = SystemWebhookDelivery.__table__  # type: ignore[attr-defined]
 
 MAX_ATTEMPTS = 8
-#: Seconds to wait after attempt 1, 2, … (about eleven hours in all).
-BACKOFF = (10, 30, 120, 600, 1800, 3600, 10_800, 21_600)
+#: Seconds to wait after attempt 1, 2, … 7 (about 4 h 45 min in all); attempt 8 is the last.
+BACKOFF = (10, 30, 120, 600, 1800, 3600, 10_800)
 LEASE_SECONDS = 60
 BATCH = 16
 CONCURRENCY = 8
@@ -273,7 +273,7 @@ async def _finish(engine: AsyncEngine, row: Any, outcome: Outcome) -> None:
         elif outcome.dead or attempts >= MAX_ATTEMPTS:
             values["status"] = "dead"
         else:
-            values["next_attempt_at"] = _later(session, BACKOFF[min(attempts, len(BACKOFF)) - 1])
+            values["next_attempt_at"] = _later(session, BACKOFF[attempts - 1])
         await session.execute(sa.update(_TABLE).where(_TABLE.c.id == row.id).values(**values))
         await session.commit()
 

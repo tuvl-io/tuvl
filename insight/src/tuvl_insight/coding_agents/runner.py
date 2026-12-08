@@ -93,6 +93,109 @@ class Adapter(Protocol):
     def parse(self, stdout: str, stderr: str, returncode: int) -> RunResult: ...
 
 
+#: What any agent's process needs to run: the system, the user, locale, terminal, proxies and certificates.
+_BASE_ENV = frozenset(
+    {
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "TMPDIR",
+        "TMP",
+        "TEMP",
+        "LANG",
+        "LANGUAGE",
+        "TERM",
+        "COLORTERM",
+        "NO_COLOR",
+        "TZ",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_STATE_HOME",
+        "XDG_RUNTIME_DIR",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "no_proxy",
+        "all_proxy",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "REQUESTS_CA_BUNDLE",
+        "CURL_CA_BUNDLE",
+        "NODE_EXTRA_CA_CERTS",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_NOSYSTEM",
+        # Windows
+        "SYSTEMROOT",
+        "SystemRoot",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "PROGRAMDATA",
+    }
+)
+_BASE_PREFIXES = ("LC_",)
+#: Each agent's own account, model and configuration variables, by adapter id.
+_AGENT_PREFIXES: dict[str, tuple[str, ...]] = {
+    "claude": (
+        "ANTHROPIC_",
+        "CLAUDE_",
+        "DISABLE_",
+        "MCP_",
+        "AWS_",
+        "CLOUD_ML_REGION",
+        "VERTEX_",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "GOOGLE_CLOUD_",
+    ),
+    "codex": ("OPENAI_", "CODEX_", "AZURE_OPENAI_"),
+    "gemini": ("GEMINI_", "GOOGLE_"),
+    "antigravity": ("GEMINI_", "GOOGLE_", "ANTIGRAVITY_"),
+    "cursor": ("CURSOR_",),
+    "copilot": ("COPILOT_", "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "GITHUB_"),
+    "amp": ("AMP_",),
+}
+
+
+def agent_environment(adapter_id: str) -> dict[str, str]:
+    """The environment a coding agent starts with: chosen, never the dev server's or the project's.
+
+    Left out: the dev key and port (``TUVL_DEV_*``), the signing key, database, store and Redis
+    credentials, and whatever else ``tuvl dev`` or the project's ``.env`` put in this process. The
+    developer's own command (``generic``) is not one tuvl knows the needs of: it gets this process's
+    environment without anything named ``TUVL_*``, the named server secrets and what a ``.env`` added.
+    """
+    from tuvl.core import env as runtime_env
+    from tuvl_insight.childenv import SECRET_NAMES
+
+    from_dotenv = runtime_env.env_file_names()
+    if adapter_id not in _AGENT_PREFIXES:
+        return {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith("TUVL_") and k not in SECRET_NAMES and k not in from_dotenv
+        }
+    prefixes = _AGENT_PREFIXES[adapter_id]
+    chosen: dict[str, str] = {}
+    for name, value in os.environ.items():
+        if name.startswith("TUVL_"):
+            continue
+        if name in _BASE_ENV or name.startswith(_BASE_PREFIXES):
+            if name not in from_dotenv:
+                chosen[name] = value
+        elif name.startswith(prefixes):
+            chosen[name] = value
+    return chosen
+
+
 class ClaudeAdapter:
     """Claude Code: ``claude -p`` with the prompt on stdin.
 
@@ -389,7 +492,11 @@ def run_agent(
             text=True,
             cwd=workdir,
             timeout=limits.timeout,
-            env={**os.environ, presence.SESSION_ENV: _session_id(), **(env or {})},
+            env={
+                **agent_environment(adapter.id),
+                presence.SESSION_ENV: _session_id(),
+                **(env or {}),
+            },
             check=False,
             **stdio,
         )

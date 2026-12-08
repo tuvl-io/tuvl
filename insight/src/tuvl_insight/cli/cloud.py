@@ -214,30 +214,33 @@ class Cloud:
 
     def start(
         self,
-        archive: Path,
+        archive: Path | bytes,
         *,
         plan: str,
         hostname: str = "",
         admin_email: str = "",
         admin_envelope: str = "",
+        filename: str = "",
     ) -> dict:
-        with open(archive, "rb") as handle:
-            data = {
-                "plan": plan,
-                **({"hostname": hostname} if hostname else {}),
-                **(
-                    {"admin_email": admin_email, "admin_envelope": admin_envelope}
-                    if admin_email
-                    else {}
-                ),
-            }
-            return self._call(
-                "POST",
-                "/deployments",
-                data=data,
-                files={"archive": (archive.name, handle, "application/gzip")},
-                timeout=600.0,
-            )
+        """Upload an archive; given as bytes, exactly those bytes are sent (the ones that were approved)."""
+        if isinstance(archive, Path):
+            filename, archive = filename or archive.name, archive.read_bytes()
+        data = {
+            "plan": plan,
+            **({"hostname": hostname} if hostname else {}),
+            **(
+                {"admin_email": admin_email, "admin_envelope": admin_envelope}
+                if admin_email
+                else {}
+            ),
+        }
+        return self._call(
+            "POST",
+            "/deployments",
+            data=data,
+            files={"archive": (filename or "archive.tar.gz", archive, "application/gzip")},
+            timeout=600.0,
+        )
 
     def start_ui(self, slug: str, data: bytes) -> dict:
         """Upload a project's web UI (a .tar.gz of static files). A deployment job, followed like any other."""
