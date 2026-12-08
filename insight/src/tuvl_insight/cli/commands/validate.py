@@ -62,12 +62,73 @@ _V1_TEST_KIND = "test"
 _KNOWN_KINDS: frozenset[str] = frozenset(_RUNTIME_KINDS) | frozenset(_RUNTIME_SKIP_KINDS)
 
 
-def _label(project_dir: Path, path: Path) -> str:
-    """Render *path* relative to the project root for report display."""
+class _Document(type(Path())):  # type: ignore[misc]
+    """One document of a YAML file that holds several, handed to the validators like a file of its own.
+
+    ``text`` is the file with every other document blanked, so a line found in it is the file's line.
+    """
+
+    def __init__(self, *args: Any, index: int, data: Any, text: str) -> None:
+        super().__init__(*args)
+        self.index = index
+        self.data = data
+        self.text = text
+
+    def with_segments(self, *segments: Any) -> Path:
+        return Path(*segments)
+
+    def __eq__(self, other: object) -> bool:
+        return (
+            isinstance(other, _Document) and str(self) == str(other) and self.index == other.index
+        )
+
+    def __hash__(self) -> int:
+        return hash((str(self), self.index))
+
+
+def _documents(path: Path) -> tuple[list[_Document], str | None]:
+    """Every non-empty document of *path*, as the engine's loader reads them (``yaml.safe_load_all``)."""
     try:
-        return str(path.relative_to(project_dir))
+        text = path.read_text()
+    except OSError as exc:
+        return [], f"Cannot read file: {exc}"
+    loader = yaml.SafeLoader(text)
+    found: list[tuple[int, int, Any]] = []
+    try:
+        while loader.check_node():
+            node = loader.get_node()
+            if node is None:
+                continue
+            data = loader.construct_document(node)
+            if data is not None:
+                end = node.end_mark.line + (1 if node.end_mark.column else 0)
+                found.append((node.start_mark.line, end, data))
+    except yaml.YAMLError as exc:
+        from tuvl.contract.registry import yaml_error_hint
+
+        hint = yaml_error_hint(exc)
+        return [], f"YAML parse error: {exc}" + (f"\n  hint: {hint}" if hint else "")
+    finally:
+        loader.dispose()
+    lines = text.splitlines(keepends=True)
+    return [
+        _Document(path, index=i, data=data, text="\n" * start + "".join(lines[start:end]))
+        for i, (start, end, data) in enumerate(found)
+    ], None
+
+
+def _label(project_dir: Path, path: Path) -> str:
+    """Render *path* relative to the project root for report display; ``#n`` names the document of a
+    file that holds several."""
+    try:
+        label = str(path.relative_to(project_dir))
     except ValueError:
-        return str(path)
+        label = str(path)
+    return f"{label}#{path.index + 1}" if isinstance(path, _Document) else label
+
+
+def _text(path: Path) -> str:
+    return path.text if isinstance(path, _Document) else path.read_text()
 
 
 def _discover_by_kind(
@@ -88,19 +149,22 @@ def _discover_by_kind(
     unrecognized: list[tuple[Path, str]] = []
     unparsable: list[tuple[Path, str]] = []
     for yaml_path in walk_yaml_files(project_dir):  # lint reads what the engine loads
-        data, err = _load_yaml(yaml_path)
+        docs, err = _documents(yaml_path)
         if err:
             unparsable.append((yaml_path, err))
             continue
-        if not isinstance(data, dict):
-            continue
-        kind = data.get("kind")
-        if not kind:
-            continue
-        if kind not in _KNOWN_KINDS:
-            unrecognized.append((yaml_path, str(kind)))
-            continue
-        by_kind[kind].append(yaml_path)
+        for doc in docs:
+            data = doc.data
+            if not isinstance(data, dict):
+                continue
+            kind = data.get("kind")
+            if not kind:
+                continue
+            item: Path = doc if len(docs) > 1 else yaml_path
+            if kind not in _KNOWN_KINDS:
+                unrecognized.append((item, str(kind)))
+                continue
+            by_kind[kind].append(item)
     for paths in by_kind.values():
         paths.sort()
     return dict(by_kind), unrecognized, unparsable
@@ -149,6 +213,8 @@ class ValidateResult:
 
 def _load_yaml(path: Path) -> tuple[dict | None, str | None]:
     """Return (parsed_dict, error_string). One of them will be None."""
+    if isinstance(path, _Document):
+        return path.data, None
     try:
         with path.open() as f:
             data = yaml.safe_load(f)
@@ -1136,7 +1202,7 @@ def _validate_v2_documents(
             )
             continue
         names[key] = label
-        parsed.append((label, path.read_text(), doc))
+        parsed.append((label, _text(path), doc))
 
     catalog = Catalog(
         artifacts=dict(known_artifacts or {}),

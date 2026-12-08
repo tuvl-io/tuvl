@@ -219,3 +219,31 @@ def test_an_agent_file_that_exits_is_a_lint_error(tmp_path: Path) -> None:
     done = cli_runner.invoke(app, ["lint", "project", "-d", str(tmp_path)])
     assert done.exit_code == 1, done.output
     assert "zz_helper.py" in done.output and "exit" in done.output.lower()
+
+
+# ── multi-document files ─────────────────────────────────────────────────────
+
+
+def test_a_file_with_several_documents_is_validated_document_by_document(tmp_path: Path) -> None:
+    broken = _minimal_workflow("second_wf", "/api/second")
+    broken["spec"]["agents"][0]["routes"]["default"] = "nowhere"
+    model = {
+        "kind": "ModelDefinition",
+        "metadata": {"name": "Thing"},
+        "spec": {"fields": [{"name": "id", "type": "money", "primary_key": True}]},
+    }
+    first = yaml.safe_dump(_minimal_workflow("first_wf", "/api/first"))
+    path = tmp_path / "workflows" / "all.yaml"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        first + "---\n" + yaml.safe_dump(broken) + "---\n" + yaml.safe_dump(model) + "---\n"
+    )
+    result, models, *_ = run_validation(tmp_path, echo=False)
+
+    assert "first_wf" in result.profiles and "Thing" in models
+    assert not any("parse error" in i.message for i in result.errors)
+    route = [i for i in result.errors if "nowhere" in i.message]
+    assert route and all(i.file.startswith("workflows/all.yaml#2") for i in route)
+    lines = path.read_text().splitlines()
+    assert any(i.line and "nowhere" in lines[i.line - 1] for i in route)
+    assert any(i.file == "workflows/all.yaml#3" and "money" in i.message for i in result.errors)

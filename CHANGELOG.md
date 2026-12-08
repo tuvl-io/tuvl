@@ -577,6 +577,9 @@ pip install "tuvl==2.2.0"                         # the production engine only
   approximation, and sums drifted). Python code that reads a `numeric` value gets a `Decimal`; the API, the OpenAPI
   schema, a workflow's context and the journal still carry it as a JSON number, as before. `tuvl generate code` types
   such a field `JsonDecimal`.
+- **`tuvl lint project` reads a file with several YAML documents.** The engine loads every document of such a file,
+  but lint reported it as a parse error and checked none of them. Each document is now checked as the engine reads
+  it; a finding names the document (`workflows/all.yaml#2`) and gives the file's line number.
 
 ---
 
