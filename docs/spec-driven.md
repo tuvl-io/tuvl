@@ -254,7 +254,8 @@ tuvl show drift              # stale tasks and spec sections no task covers
 ref's version and sha256, judge and decision-model versions, and each allowed MCP tool's input-schema
 hash (listed live; `--no-mcp` compares by name only). `tuvl verify lock` verifies it; `tuvl ship`
 requires it (V024) and pins the locked tuvl version in the image. A structured artifact's sha256 is taken over the canonical
-JSON of its content; from 2.2.0 it differs from what earlier releases recorded, so run `tuvl generate lock` once after the upgrade.
+JSON of its content; from 2.2.0 it differs from what earlier releases recorded. The lock also records the tuvl version, so
+run `tuvl generate lock` once after any engine upgrade.
 
 ## 7. The CI gate
 
@@ -271,7 +272,7 @@ tuvl lint spec && tuvl lint project --strict && tuvl generate code --check && tu
   `explain_error`, `get_run`, `get_run_events`, `codegen`, `test`, `bundle_preview`, `verify_bundle`; with `--allow-write` also
   `codegen_write`, `run_workflow`, `pin_fixture`. It refuses `TUVL_ENV=production`.
 - `.agents/skills/` (refreshed by `tuvl update skills [--diff]`, mirrored to `.claude/skills/`; `CLAUDE.md` and
-  `GEMINI.md` import `AGENTS.md`, see [coding agents](coding-agents.md)): `tuvl-agent`, `tuvl-install`, `tuvl-spec`, `tuvl-plan`, `tuvl-task-loop`, `agent-code`, `agent-tool`, `agent-llm`, `agent-loop`,
+  `GEMINI.md` import `AGENTS.md`, see [coding agents](coding-agents.md)): `tuvl-agent`, `tuvl-install`, `tuvl-upgrade`, `tuvl-spec`, `tuvl-plan`, `tuvl-task-loop`, `agent-code`, `agent-tool`, `agent-llm`, `agent-loop`,
   `agent-decide`, `agent-human`, `agent-map`, `agent-parallel`, `tuvl-workflow`, `tuvl-data`, `tuvl-test`, `tuvl-review`, `tuvl-harden`,
   `tuvl-ship`, `tuvl-ui`, `ui-auth`, `ui-data`, `ui-run`, `ui-approve`, plus a root
   `AGENTS.md` with the non-negotiable rules.

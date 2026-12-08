@@ -211,6 +211,7 @@ def register(app: typer.Typer) -> None:
             spec,
             test,
             ui,
+            upgrade,
             validate,
         )
 
@@ -230,6 +231,7 @@ def register(app: typer.Typer) -> None:
             spec=spec,
             test=test,
             ui=ui,
+            upgrade=upgrade,
             validate=validate,
         )
 
@@ -245,7 +247,7 @@ def register(app: typer.Typer) -> None:
     g["use"].add("agent", fn("agent", "use_cmd"))
     g["set"].add("project", fn("project", "set_cmd"))
     g["set"].add("dev-telemetry", fn("devtelemetry", "set_cmd"))
-    g["upgrade"].add("project", fn("project", "init_cmd"))
+    g["upgrade"].add("project", fn("upgrade", "upgrade_project_cmd"))
     g["upgrade"].add("self", selfupgrade.upgrade_self_cmd, toolchain=False)
     g["register"].add("project", fn("project", "register_cmd"))
     g["register"].add("developer", fn("devtelemetry", "register_cmd"))

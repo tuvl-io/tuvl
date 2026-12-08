@@ -13,7 +13,7 @@ description: "Prepare a tuvl project for production: lock, the CI gate, tuvl shi
 3. `tuvl ship [--no-image] [--format image|archive|both|bundle] [--push] [--extra NAME] [--force] [--allow-incomplete] [--allow-dirty]` validates, refuses a missing or stale lock
    (V024), writes `deploy/Dockerfile` and a Helm chart, then builds the image.
 
-After upgrading to 2.2.0, run `tuvl generate lock` once if the project has structured artifacts (their hash changed).
+After any engine upgrade, run `tuvl generate lock` once: the lock records the tuvl version (and from 2.2.0 structured artifacts hash differently).
 Developer telemetry in CI needs both `TUVL_DEV_TELEMETRY_TOKEN` and `TUVL_DEV_TELEMETRY_SERVER` (the address in
 `.tuvl/dev-telemetry.yaml`) in the job's own environment.
 

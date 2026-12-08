@@ -4,7 +4,8 @@ tuvl works with the coding agent you already use. Everything that matters lives 
 the same knowledge, the same tools and the same gates:
 
 - **Knowledge:** `tuvl init` and `tuvl update skills` write `AGENTS.md` and the skills (`.agents/skills/`) into the
-  project. Skill `tuvl-agent` routes every request; `tuvl-install` installs and upgrades tuvl.
+  project. Skill `tuvl-agent` routes every request; `tuvl-install` installs and upgrades tuvl;
+  `tuvl-upgrade` moves a project and its deployment to a newer tuvl.
 - **Tools:** the CLI (`--json` on every read command) and the development MCP server, `tuvl serve mcp`.
 - **Gates:** `tuvl approve spec`, `tuvl approve deploy` and `tuvl upgrade self` run only for a person at a terminal;
   `tuvl deploy` from an agent's shell waits (exit 3) for `tuvl approve deploy <digest>`.

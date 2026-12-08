@@ -10,7 +10,12 @@ release below is the current one.
 
 ---
 
-## [2.2.0] — 2026-12-06
+## [2.2.0-beta.1] — 2026-12-08
+
+**A beta of 2.2.0, to try on real projects before the release.** `tuvl` and `tuvl-insight` release together as
+`2.2.0b1`. Install it by pinning both packages (a plain `pip install tuvl` keeps 2.1.1). To bring a project from 2.0.x or
+2.1.x, read the lists below for every version you pass, or let the `tuvl-upgrade` skill guide your coding agent
+(`tuvl update skills` adds it to a project).
 
 **One tuvl application can be the sign-in for all the others.** With `TUVL_OIDC_ISSUER` set it is an OpenID
 provider: applications built with tuvl (and other OpenID Connect clients) sign their users in through it, publish their
@@ -21,12 +26,16 @@ roles to it, and receive at every sign-in the roles its administrators gave each
 directory-mode `tuvl dev` / `tuvl serve app` work as before. `tuvl` and `tuvl-insight` are released together.
 
 ```bash
-uv tool install "tuvl[standard]==2.2.0"           # the CLI and Insight
-pip install "tuvl[standard]==2.2.0"               # or into an environment
-pip install "tuvl==2.2.0"                         # the production engine only
+uv tool install "tuvl[standard]==2.2.0b1"         # the CLI and Insight
+pip install "tuvl[standard]==2.2.0b1"             # or into an environment
+pip install "tuvl==2.2.0b1"                       # the production engine only
 ```
 
-**Read before upgrading from 2.1.1** (nothing in your YAML has to change):
+**Read before upgrading from 2.1.1** (most projects change no YAML; the points below say where one has to):
+
+`tuvl upgrade project --to 2.2.0b1 --check` reports which of these points apply to a project, with the file and line
+(run it with the new tuvl: `uvx --from "tuvl[standard]==2.2.0b1" tuvl upgrade project --to 2.2.0b1 --check`).
+
 
 - **Connection settings that were ignored now apply.** If a `DataSource` or Redis `connection` already has a `url`,
   it is now used instead of `host`, `port` and the other parts. The same goes for `statement_cache_size` and `ssl`
@@ -42,9 +51,10 @@ pip install "tuvl==2.2.0"                         # the production engine only
   superuser nor `BYPASSRLS`.** A production server now refuses to start when a tenant table has no policy or its
   role bypasses them. After a release that adds a model, the first start creates the table and stops: apply the
   generated SQL again and start again.
-- **Run `tuvl generate lock` once if your project has structured artifacts.** Their content hash is computed
-  differently (see Fixed), so the hashes `tuvl.lock` holds for guardrails, judges, rules, hooks and MCP servers
-  change; prose artifacts keep theirs.
+- **Run `tuvl generate lock` once after the upgrade.** `tuvl.lock` records the tuvl version, so every project's lock
+  is out of date (V024 stops `tuvl ship` until it is regenerated). Structured artifacts change too: their content hash
+  is computed differently (see Fixed), so the hashes for guardrails, judges, rules, hooks and MCP servers change;
+  prose artifacts keep theirs.
 - **A guardrail that used a JSON-Schema keyword the engine does not apply now stops the load.** Until now such a
   keyword was ignored. `additionalProperties`, the length, range and item limits, `pattern` and `const` are now
   applied, so a guardrail that had them becomes stricter; `oneOf`, `anyOf`, `format`, `$ref` and the rest are
@@ -109,6 +119,11 @@ pip install "tuvl==2.2.0"                         # the production engine only
   drops it.
 - A Test that expects `decisions.<id>.source: shadow` is now refused when it loads (it could never pass): expect the
   rule's `rule#<n>`.
+- **An http tool's `url` takes a value only in the part it was written in.** A URL that is a value as a whole
+  (`url: "{{ url }}"`) is refused when the step runs; a value in the path is one segment (a `/` in it is encoded), a
+  value in the query one value. Lint does not report it: `tuvl upgrade project --check` does.
+- **A `deploy/Dockerfile` kept from an earlier `tuvl ship` still installs the old tuvl.** Regenerate it with
+  `tuvl ship --no-image --force`.
 - **Tables with a `bigint` or `numeric` model field keep their old column type until you alter them.** The server
   does not change an existing column; it logs `models.column_type.differs` for each one at startup. Alter each in a
   maintenance window: `ALTER TABLE "<table>" ALTER COLUMN "<column>" TYPE BIGINT;` and
@@ -307,6 +322,12 @@ pip install "tuvl==2.2.0"                         # the production engine only
 
 ### Added
 
+- **`tuvl upgrade project --to VERSION`** brings a project to a newer tuvl: it reads the engine the project
+  pins (not the CLI's version), checks every "Read before upgrading" item between the two with the file and line,
+  applies only the safe file changes (pins, `uv lock`, `project.yaml`, skills, `tuvl.lock`), verifies with the
+  project's own tuvl, prints what a person has to do (database, approvals), and with `--agent` hands the remaining
+  file edits to the coding agent. `--check` reports only; `--json`. See
+  [docs/project.md](docs/project.md#upgrading-a-project).
 - **Central IAM: tuvl as an OpenID provider** ([docs/sso.md](docs/sso.md)). `TUVL_OIDC_ISSUER` turns an
   application into an OpenID Connect provider (authorization code flow with PKCE, discovery, userinfo,
   RP-initiated logout) with a built-in sign-in page in the tuvl theme and single sign-on across applications.
@@ -369,6 +390,11 @@ pip install "tuvl==2.2.0"                         # the production engine only
 - **An edition of the agent plugin for Anthropic's directory** (`plugins/tuvl/claude-directory/`): the Claude Code
   agent, its helpers and the two skills, without hooks or scripts, which the directory takes only from verified
   organisations.
+- **The `tuvl-upgrade` skill** brings a project and its deployment from 2.0.x, 2.1.0 or 2.1.1 to 2.2: the commands
+  that find what the project uses, the pins for both packages, the changes of every version passed with how to tell
+  and what to do, the database steps that wait for a person (tenant policies, column types) and the checks and
+  rollback at the end. `tuvl init` and `tuvl update skills` install it; the `tuvl-agent` route "upgrade project"
+  points to it. See [project](docs/project.md#upgrading-a-project-to-22).
 - **Coding agents know about bundles.** The dev MCP server has `bundle_preview` and `verify_bundle` (no signing, no
   private keys); the `tuvl-agent`, `tuvl-ship`, `agent-code` and `tuvl-data` skills cover bundles and connection
   URLs; the agent plugin's guard asks before `tuvl ship --format bundle`.

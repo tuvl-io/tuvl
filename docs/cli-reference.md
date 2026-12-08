@@ -203,13 +203,21 @@ Arguments: `<field>` `<value>`
 
 ### `tuvl upgrade project` *(toolchain)*
 
-Create project.yaml for a project that predates it. Never changes an existing id.
+Bring an older project up to date.
 
 | Option | Value | Default | What it does |
 |---|---|---|---|
 | `--project-dir`, `-d` | DIRECTORY | `.` | Project directory. |
-| `--name` | TEXT |  | Defaults to the directory name. |
-| `--new-id` |  |  | Replace the id (copied project) and clear its registration. |
+| `--to` | TEXT |  | Upgrade the project to this tuvl version (for example 2.2.0b1). |
+| `--check` |  |  | Report only; change nothing. Exit 1 when manual steps remain. |
+| `--json` |  |  | One JSON document on stdout (messages go to stderr). |
+| `--yes`, `-y` |  |  | Apply without asking. |
+| `--agent` |  |  | Hand the remaining file edits to your coding agent (`tuvl use agent`). |
+| `--consent` |  |  | Agree that project files are sent to your coding agent. |
+| `--allow-dirty` |  |  | Apply although the git working tree has changes. |
+| `--no-verify` |  |  | Skip lint, lock and test runs after applying. |
+| `--name` | TEXT |  | Without --to: the project name (defaults to the directory). |
+| `--new-id` |  |  | Without --to: replace the id (copied project) and clear its registration. |
 
 
 ### `tuvl upgrade self`
