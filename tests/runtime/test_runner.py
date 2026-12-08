@@ -664,10 +664,7 @@ async def test_a_pending_steer_does_not_stop_the_run(db: AsyncEngine, dev_mode: 
         await s.commit()
     await drive(db, doc)
     final = await get(db, run_id)
-    assert final.status == "completed" and final.control == {
-        "action": "steer",
-        "message": "be brief",
-    }
+    assert final.status == "completed" and final.control is None  # cleared when the run ended
     await assert_gap_free(db, run_id)
 
 

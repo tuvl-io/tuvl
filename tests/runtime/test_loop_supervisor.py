@@ -112,7 +112,7 @@ class Operator(Script):
     [
         ({"action": "steer", "message": "check o-2 instead"}, "completed", "default"),
         ({"action": "pause"}, "paused", None),
-        ({"action": "abort"}, "completed", "failed"),
+        ({"action": "abort"}, "aborted", None),  # not a signal the workflow can route
     ],
 )
 async def test_operator_control_mid_loop(
@@ -132,7 +132,8 @@ async def test_operator_control_mid_loop(
     if request_["action"] == "steer":
         assert {"role": "user", "content": "[operator] check o-2 instead"} in op.seen[-1]
     if request_["action"] == "abort":
-        assert (await events(pg_engine, run.id, "agent_completed"))[0]["signal"] == "aborted"
+        assert await events(pg_engine, run.id, "run_aborted")
+        assert not await events(pg_engine, run.id, "agent_completed")
 
 
 async def _abort_then(db: AsyncEngine, run_id: Any, control: dict[str, Any]) -> None:
@@ -175,9 +176,9 @@ async def test_a_cancelled_tool_approval_runs_nothing(
 
     final = await get(pg_engine, run.id)
     assert await ledger(pg_engine) == [] and len(script.seen) == 1  # no call, no further turn
-    assert final.end_name == "failed" and final.tokens_used == 100
-    done = (await events(pg_engine, run.id, "agent_completed"))[0]
-    assert done["signal"] == "aborted" and "cancelled" in done["message"]
+    assert final.status == "aborted" and final.end_name is None
+    [aborted] = await events(pg_engine, run.id, "run_aborted")
+    assert "cancelled" in aborted["message"]
     async with AsyncSession(pg_engine) as s:
         assert (await s.get(SystemApproval, request.id)).status == "cancelled"  # type: ignore[union-attr]
         with pytest.raises(human.ApprovalClosedError):
@@ -198,8 +199,8 @@ async def test_a_cancelled_pause_does_not_continue_the_loop(
     await drive(pg_engine, wfs, owner="w2")
 
     final = await get(pg_engine, run.id)
-    assert final.end_name == "failed" and final.tokens_used == 300  # not the queued `finish`
-    assert (await events(pg_engine, run.id, "agent_completed"))[0]["signal"] == "aborted"
+    assert final.status == "aborted" and final.end_name is None  # not the queued `finish`
+    assert await events(pg_engine, run.id, "run_aborted")
 
 
 async def test_a_tool_request_closed_without_a_decision_runs_nothing(

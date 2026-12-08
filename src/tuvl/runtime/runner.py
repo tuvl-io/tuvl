@@ -40,8 +40,13 @@ from tuvl.core import env as runtime_env
 from tuvl.core.engine.hooks import emit_hooks
 from tuvl.runtime import code as _code  # noqa: F401 — registers the code engine
 from tuvl.runtime import decide as _decide  # noqa: F401 — registers the decide engine
-from tuvl.runtime import deltas, journal, queue, wakeup
-from tuvl.runtime import human as _human  # noqa: F401 — registers the human engine
+from tuvl.runtime import (
+    deltas,
+    human,  # also registers the human engine
+    journal,
+    queue,
+    wakeup,
+)
 from tuvl.runtime import llm as _llm  # noqa: F401 — registers the llm engine
 from tuvl.runtime import loop as _loop  # noqa: F401 — registers the loop engine
 from tuvl.runtime import map as _map  # noqa: F401 — registers the map engine
@@ -292,6 +297,18 @@ class Runner:
             attempt += 1
             state.attempts = attempt
             result, session = await self.call_engine(state, agent, view, str(state.step))
+            if result.abort:
+                state.last = result
+                await self.discard(state, session)
+                await self.end_with_error(
+                    state,
+                    lease,
+                    "aborted",
+                    result.message or "aborted by an operator",
+                    agent_id=agent.id,
+                    status="aborted",
+                )
+                return "stop"
             kind = _retry_kind(result)
             if retry is not None and kind in retry.errors and attempt < retry.attempts:
                 await self.discard(state, session)
@@ -413,6 +430,17 @@ class Runner:
         state.last = result
         async with session:
             if result.suspend:
+                if await self._abort_pending(session, run_id):
+                    await session.rollback()  # the request it was about to open goes too
+                    await self.end_with_error(
+                        state,
+                        lease,
+                        "aborted",
+                        "aborted by an operator",
+                        agent_id=agent.id,
+                        status="aborted",
+                    )
+                    return "stop"
                 # Keep the engine's writes (the approval request) with the checkpoint.
                 await journal.write_checkpoint(
                     session,
@@ -554,6 +582,16 @@ class Runner:
 
     # ── control, ends, failure ───────────────────────────────────────────────
 
+    async def _abort_pending(self, session: AsyncSession, run_id: uuid.UUID) -> bool:
+        """Whether an abort waits on the run; holds the run's row lock (the abort route takes it too)."""
+        control = (
+            await queue._execute(
+                session,
+                sa.select(_RUNS.c.control).where(_RUNS.c.id == run_id).with_for_update(),
+            )
+        ).scalar_one_or_none()
+        return bool(control) and control.get("action") == "abort"
+
     def dev_pause_possible(self, state: RunState) -> bool:
         """Whether :meth:`dev_pause` could pause before the next agent. When it cannot,
         the operator-control check is folded into :meth:`start_agent`."""
@@ -565,7 +603,8 @@ class Runner:
         async with AsyncSession(self.engine) as s:
             row = (
                 await queue._execute(
-                    s, sa.select(_RUNS.c.control).where(_RUNS.c.id == state.run.id)
+                    s,
+                    sa.select(_RUNS.c.control).where(_RUNS.c.id == state.run.id).with_for_update(),
                 )
             ).first()
             control = row[0] if row else None
@@ -574,6 +613,12 @@ class Runner:
             action = control.get("action")
             if action == "steer":
                 return False  # for the next loop agent to pick up
+            if action == "abort":
+                await s.commit()  # left in place: the release that ends the run clears it
+                await self.end_with_error(
+                    state, lease, "aborted", "aborted by an operator", status="aborted"
+                )
+                return True
             await queue._execute(
                 s, sa.update(_RUNS).where(_RUNS.c.id == state.run.id).values(control=None)
             )
@@ -590,11 +635,6 @@ class Runner:
                 await s.commit()
                 return True
             await s.commit()
-        if action == "abort":
-            await self.end_with_error(
-                state, lease, "aborted", "aborted by an operator", status="aborted"
-            )
-            return True
         return False
 
     async def dev_pause(self, state: RunState, lease: Lease) -> bool:
@@ -700,6 +740,8 @@ class Runner:
                 s, state.run.id, lease.owner, final, error=error, current_agent=agent_id
             ):
                 kind = "run_aborted" if status == "aborted" else "run_failed"
+                if status == "aborted":
+                    await human.abort_run(s, state.run.id, descendants_only=True)
                 await journal.append_event(
                     s,
                     state.run.id,
@@ -886,6 +928,11 @@ class Runner:
                 principal=principal,
                 parent_run_id=parent,
             )
+            if existing is None and await self._abort_pending(s, parent):
+                # the parent's abort reaches what it starts after it: the child ends before its first agent
+                await queue._execute(
+                    s, sa.update(_RUNS).where(_RUNS.c.id == child).values(control=human.ABORT)
+                )
             await s.commit()
         worker = queue.Worker(
             self.engine, self, owner=f"child:{uuid.uuid4().hex[:8]}", concurrency=1

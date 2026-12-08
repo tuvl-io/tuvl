@@ -373,6 +373,20 @@ pip install "tuvl==2.2.0"                         # the production engine only
   in a thread. The Specs page derives task status without tests (**Status with tests** runs them); the Workflows page and the
   spec editor show "Loading" until a file arrives instead of a false YAML error and an empty editor whose save
   overwrote the file. `tuvl dev` also reloads on `*.yml` and stops in-flight checks after 5 s on a reload.
+- **An abort always aborts.** `POST /api/runs/{id}/abort` answered `200` and could still leave the run going:
+  - a steer or pause sent before a worker read the abort replaced it (the run completed, or a run that waited for a
+    person was left waiting with no request anyone could decide); a pause or steer is now refused with `409` while
+    an abort is pending, and the abort stays on the run until the transaction that ends it;
+  - inside a loop it became the routable signal `aborted` (the run went on to that route and ended `completed`, or
+    failed with `unrouted_signal`); it now ends the run `aborted` with `run_aborted`, and the reserved signal stays
+    the supervisor's;
+  - a run that was about to wait for a person or an approval suspended without looking, and its request could still
+    be decided; the route and the suspending step now take the run's row lock, so the run is either seen waiting
+    and ended, or sees the abort and does not wait;
+  - child runs went on after their parent was aborted (a map step waited for every item, and a child waiting for a
+    person could be decided later and run its writes); an abort now reaches every run under the run, and a child
+    started after it ends before its first agent;
+  - a step whose request was cancelled now ends the run `aborted` instead of waiting again.
 
 ---
 

@@ -577,10 +577,10 @@ async def _loop_engine(agent: Any, view: dict[str, Any], ctx: EngineContext) -> 
                 return AgentResult("default", suspend="paused")
             return AgentResult("default", suspend="waiting_approval")
         if resumed is not None and resumed.status != "decided":
-            # An abort cancels the request, and a steer or pause can replace that abort before
-            # a worker reads it. A closed request nobody decided approves nothing.
+            # Only an abort closes a request nobody decided, and such a request approves nothing.
             return AgentResult(
                 "aborted",
+                abort=True,
                 tokens=LoopState(**resumed.payload["loop_state"]).tokens,
                 message=f"this step's {resumed.kind} request was {resumed.status}",
             )
@@ -643,9 +643,11 @@ async def _loop_engine(agent: Any, view: dict[str, Any], ctx: EngineContext) -> 
             if control is not None:
                 action = control.get("action")
                 await ctx.emit("supervisor", payload={"source": "operator", "action": action})
-                if action == "abort":
+                if (
+                    action == "abort"
+                ):  # the run ends aborted; the supervisor's `aborted` is a signal
                     return AgentResult(
-                        "aborted", tokens=state.tokens, message="aborted by an operator"
+                        "aborted", abort=True, tokens=state.tokens, message="aborted by an operator"
                     )
                 if action == "pause":
                     return await _pause(agent, ctx, state, "paused by an operator")
@@ -985,7 +987,8 @@ def _observe(state: LoopState, call: dict[str, Any], ok: bool, value: Any) -> No
 
 
 async def _take_control(ctx: EngineContext) -> dict[str, Any] | None:
-    """Consume an operator request (pause / abort / steer) left on the run."""
+    """Consume an operator pause or steer left on the run; an abort is read and left in place, for
+    the transaction that ends the run to clear."""
     from tuvl.runtime.models import SystemRun
 
     runs = SystemRun.__table__  # type: ignore[attr-defined]
@@ -996,7 +999,7 @@ async def _take_control(ctx: EngineContext) -> dict[str, Any] | None:
             )
         ).first()
         control = row[0] if row else None
-        if control:
+        if control and control.get("action") != "abort":
             await queue._execute(
                 s, sa.update(runs).where(runs.c.id == ctx.run_id).values(control=None)
             )

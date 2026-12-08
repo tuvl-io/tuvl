@@ -258,6 +258,7 @@ async def release(
     }
     if status in TERMINAL_STATUSES:
         values["finished_at"] = _now(session)
+        values["control"] = None  # an abort is cleared by the transaction that ends the run
     result = await _execute(
         session,
         sa.update(_RUNS)

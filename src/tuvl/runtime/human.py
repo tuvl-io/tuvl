@@ -34,7 +34,7 @@ from tuvl.contract.tel import compile_template
 from tuvl.contract.types import ModelResolver, build_model, format_type, registry_resolver
 from tuvl.runtime import journal, queue
 from tuvl.runtime.engines import AgentResult, EngineContext, register_engine
-from tuvl.runtime.models import SystemApproval, SystemRun
+from tuvl.runtime.models import TERMINAL_STATUSES, SystemApproval, SystemRun
 
 _APPROVALS = SystemApproval.__table__  # type: ignore[attr-defined]
 ADMIN_SCOPE = "iam:admin"
@@ -130,6 +130,8 @@ async def human_engine(agent: Any, view: dict[str, Any], ctx: EngineContext) -> 
             )
         if approval.status == "expired":
             return AgentResult("expired", message=f"no decision within {agent.human.expires}")
+        if approval.status == "cancelled":  # only an abort cancels a request
+            return AgentResult("default", abort=True, message="the request was cancelled")
         return AgentResult("default", suspend="waiting_human")  # still pending
 
     params = agent.human
@@ -336,6 +338,42 @@ async def cancel_pending(session: AsyncSession, run_id: uuid.UUID) -> int:
         .values(status="cancelled"),
     )
     return int(result.rowcount or 0)
+
+
+ABORT: dict[str, Any] = {"action": "abort"}
+
+
+async def abort_run(
+    session: AsyncSession, run_id: uuid.UUID, *, descendants_only: bool = False
+) -> None:
+    """Leave an abort on *run_id* and on every run under it that has not ended (child runs of map
+    steps and ``workflow:`` tools, at any depth). A run waiting for a person, or paused, gets its open
+    requests cancelled and goes back to the queue, so a worker ends it. The caller holds the row lock
+    of *run_id* (or is ending it) and commits."""
+    runs = SystemRun.__table__  # type: ignore[attr-defined]
+    tree = sa.select(runs.c.id).where(runs.c.parent_run_id == run_id).cte("tree", recursive=True)
+    tree = tree.union_all(sa.select(runs.c.id).where(runs.c.parent_run_id == tree.c.id))
+    rows = (
+        await queue._execute(
+            session,
+            sa.select(runs.c.id, runs.c.status)
+            .where(
+                runs.c.id.in_(sa.select(tree.c.id)),
+                runs.c.status.not_in(TERMINAL_STATUSES),
+            )
+            .with_for_update(of=runs),
+        )
+    ).all()
+    if not descendants_only:
+        status = (
+            await queue._execute(session, sa.select(runs.c.status).where(runs.c.id == run_id))
+        ).scalar_one()
+        rows = [(run_id, status), *rows]
+    for rid, status in rows:
+        await queue._execute(session, sa.update(runs).where(runs.c.id == rid).values(control=ABORT))
+        if status.startswith("waiting_") or status == "paused":
+            await cancel_pending(session, rid)
+            await queue.requeue(session, rid)
 
 
 async def expire_due(session: AsyncSession) -> int:
