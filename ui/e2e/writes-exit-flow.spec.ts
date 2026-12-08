@@ -4,6 +4,7 @@ import { expect, test } from '@playwright/test'
 // breakpoint, continue, pin the run as a fixture, change the agent's rules and
 // check the change against the fixture.
 test('author → breakpoint run → pin → change → check', async ({ page }) => {
+  test.setTimeout(60_000) // every save here restarts the server
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
   const name = `exit_${Date.now().toString(36)}`
@@ -28,11 +29,9 @@ test('author → breakpoint run → pin → change → check', async ({ page }) 
   await expect(page.getByLabel('Remove breakpoint on first_step')).toBeVisible()
   await page.getByRole('button', { name: '▶ Run' }).click()
   await page.getByLabel('Run input').fill('{"text": "hello"}')
-  // the save above restarts tuvl dev: a Start that lands during the restart fails and leaves the form open
-  await expect(async () => {
-    if (!/\/runs\?run=/.test(page.url())) await page.getByRole('button', { name: 'Start' }).click({ timeout: 2000 })
-    await expect(page).toHaveURL(/\/runs\?run=/, { timeout: 4000 })
-  }).toPass({ timeout: 20_000 })
+  await page.getByRole('button', { name: 'Start' }).click()
+  // the save above restarts tuvl dev, so the answer can take several seconds
+  await expect(page).toHaveURL(/\/runs\?run=/, { timeout: 20_000 })
   await expect(page.getByRole('button', { name: '▶ Continue' })).toBeVisible({ timeout: 15_000 })
   await page.getByRole('button', { name: '▶ Continue' }).click()
   await expect(page.getByRole('button', { name: '📌 Pin as fixture' })).toBeVisible({ timeout: 15_000 }) // shown once the run ends
