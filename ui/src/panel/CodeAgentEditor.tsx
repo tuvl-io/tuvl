@@ -65,7 +65,7 @@ function Assistant({ run, code, agent, onCode }: { run: string; code: string; ag
       </div>
       <div className="flex-1 min-h-0 overflow-auto p-2 space-y-2">
         {usable.length === 0 && models.isSuccess && (
-          <p className="text-amber-400">No configured LLM in llms/ — set its key in .env (see <code>tuvl doctor</code>).</p>
+          <p className="text-amber-400">No configured LLM in llms/ — set its key in .env (see <code>tuvl check system</code>).</p>
         )}
         {messages.length === 0 && usable.length > 0 && (
           <p className="text-slate-500">
@@ -246,7 +246,7 @@ export function CodeAgentEditor({ run, agent }: { run: string; agent?: Record<st
   }
   return (
     <div className="space-y-1">
-      <p className="text-[11px] text-slate-400">Python — the body is yours; <span className="font-mono">tuvl codegen</span> keeps the decorator and signature.</p>
+      <p className="text-[11px] text-slate-400">Python — the body is yours; <span className="font-mono">tuvl generate code</span> keeps the decorator and signature.</p>
       {toolbar}
       {fresh}
       {note}

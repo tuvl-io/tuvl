@@ -17,7 +17,7 @@ export function ChangeCheck({ file, text, agent, saved }: { file: string; text: 
         </button>
         {agent.engine === 'code' && (
           <button className="px-2 py-1 rounded bg-slate-700 hover:bg-slate-600 disabled:opacity-40" disabled={!saved || stub.isPending}
-            title={saved ? 'tuvl codegen: create or update the agent stub' : 'Save first'} onClick={() => stub.mutate()}>
+            title={saved ? 'tuvl generate code: create or update the agent stub' : 'Save first'} onClick={() => stub.mutate()}>
             {stub.isPending ? 'Generating…' : '⌘ Generate stub'}
           </button>
         )}
