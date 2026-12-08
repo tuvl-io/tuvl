@@ -76,8 +76,14 @@ export function SpecEditorWindow() {
         </button>
       </header>
       <div className="flex-1 min-h-0">
-        {text.isError ? (
-          <p className="p-6 text-sm text-rose-400">Could not open specs/{name}.</p>
+        {text.isError && draft === null ? (
+          <div role="alert" className="p-6 text-sm space-y-2">
+            <p className="text-rose-400">Could not open specs/{name}: {(text.error as Error).message}</p>
+            <button className="px-2.5 py-1 rounded bg-slate-700 hover:bg-slate-600 text-xs" onClick={() => void text.refetch()}>Retry</button>
+          </div>
+        ) : draft === null && text.data === undefined ? (
+          // an editor shown before the file arrives would let an empty draft be saved over it
+          <p role="status" className="p-6 text-sm text-slate-500">Loading specs/{name}…</p>
         ) : (
           <CodeEditor value={value} language="markdown" issues={issues} onChange={setDraft} />
         )}

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { jobState, stopJob } from '../devApi'
 import type { JobState } from '../devApi'
+import { refreshDev } from '../lib/devRefresh'
 
 /** Follows a command started from Insight (`/dev/jobs/<id>`): its output so far, and Stop while it runs. */
 export function JobOutput({ job, label = 'Output', failedHint = 'see the output below', lostHint = 'check again in a moment', onDone }: {
@@ -32,7 +33,7 @@ export function JobOutput({ job, label = 'Output', failedHint = 'see the output 
         if (s.lines.length > 0) setLines((old) => [...old, ...s.lines])
         if (s.status !== 'running') {
           setState(s.status)
-          void qc.invalidateQueries({ queryKey: ['dev'] })
+          void refreshDev(qc)
           onDone?.(s.status)
         }
       } catch (e) {

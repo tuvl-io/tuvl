@@ -149,7 +149,8 @@ export const validateProject = () => request<ValidationResult>('/dev/validate', 
 export const runCodegen = (write: boolean) => request<CodegenResult>('/dev/codegen', { method: 'POST', ...body({ write }) })
 export const runTests = (only?: string) => request<TestReport>('/dev/tests/run', { method: 'POST', ...body({ only }) })
 
-export const specStatus = (spec?: string, tests = true) =>
+/** `tests`: also run the offline tests (minutes on a large project); without them a task stops at implemented. */
+export const specStatus = (spec?: string, tests = false) =>
   request<SpecStatusReport>(`/dev/specs/status?tests=${tests}${spec ? `&spec=${encodeURIComponent(spec)}` : ''}`)
 export interface SpecFinding {
   code: string
