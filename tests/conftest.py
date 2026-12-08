@@ -76,6 +76,23 @@ from tuvl.core.auth.schemas import TokenUser
 
 
 @pytest.fixture(autouse=True)
+def _each_test_imports_its_own_agents() -> Any:
+    """``load_agents`` caches a project's ``agents.*`` modules and puts its root on ``sys.path``, as a server that
+    runs one project should. A test runs one project too; the next test in the same worker must not get its modules."""
+    import sys
+
+    def forget() -> None:
+        for name in [m for m in sys.modules if m == "agents" or m.startswith("agents.")]:
+            del sys.modules[name]
+
+    path = list(sys.path)
+    forget()
+    yield
+    sys.path[:] = path
+    forget()
+
+
+@pytest.fixture(autouse=True)
 def _not_inside_an_agent(monkeypatch: pytest.MonkeyPatch) -> None:
     """The suite may run inside a coding agent's shell; person-only commands must behave as for a person."""
     from tuvl.contract import presence

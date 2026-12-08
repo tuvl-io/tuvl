@@ -129,7 +129,7 @@ async def test_a_compensating_run_keeps_its_lease(
     robbing = asyncio.create_task(thief())
     await worker.drain()
     await robbing
-    assert stolen == []
+    assert run_id not in stolen  # other tests' runs in this database are fair game
     assert (await fetch(pg_engine, run_id)).status == "compensated"
     assert [STARTED.count(n) for n in ("ship", "refund", "release")] == [1, 1, 1]
 
