@@ -232,6 +232,42 @@ ENGINE_CATALOG: dict[str, EnvVar] = dict(
             "Where the browser goes after an OAuth2 login, with `?token=` appended.",
             group="federation",
         ),
+        _v(
+            "TUVL_OIDC_ISSUER",
+            "This application's public https address as an OpenID provider (central IAM); unset: not a provider.",
+            group="iam",
+        ),
+        _v(
+            "TUVL_OIDC_RSA_KEY",
+            "PEM RSA private key that signs the provider's RS256 ID tokens; required in production with "
+            "`TUVL_OIDC_ISSUER`. Make one with `tuvl generate key --type oidc-rsa`.",
+            secret=True,
+            group="iam",
+        ),
+        _v(
+            "TUVL_OIDC_SESSION_HOURS",
+            "How long a browser stays signed in at the provider.",
+            default="12",
+            group="iam",
+        ),
+        _v(
+            "TUVL_OIDC_SESSION_IDLE_MINUTES",
+            "Idle minutes after which a provider session ends; 0: no idle limit.",
+            default="120",
+            group="iam",
+        ),
+        _v(
+            "TUVL_OIDC_ACCESS_TOKEN_SECONDS",
+            "Lifetime in seconds of the access and ID tokens a client receives.",
+            default="600",
+            group="iam",
+        ),
+        _v(
+            "TUVL_OIDC_REFRESH_TOKEN_DAYS",
+            "Most days a refresh token lives; it also ends with the provider session.",
+            default="14",
+            group="iam",
+        ),
     ]
 )
 

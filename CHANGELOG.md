@@ -546,6 +546,10 @@ pip install "tuvl==2.2.0"                         # the production engine only
   ("Discovering project files…", "Checking models…") and, on a failed validation, its report went to stdout ahead of
   the object, so a script that parsed stdout failed. They now go to stderr with the rest of the log. `--json` with
   `--format image`, `archive` or `both` was ignored; it is now refused with exit 2.
+- **The OpenID provider's variables are known to Insight and `tuvl ship`.** `TUVL_OIDC_ISSUER`, `TUVL_OIDC_RSA_KEY`
+  and the session and token lifetimes were missing from the engine's built-in variables, so the Environment page did
+  not describe them, and `tuvl ship` did not list the RSA key among the secrets to provide. They are now built in,
+  with `TUVL_OIDC_RSA_KEY` marked secret.
 
 ---
 
