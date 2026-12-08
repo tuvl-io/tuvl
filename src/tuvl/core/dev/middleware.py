@@ -26,6 +26,26 @@ def _json_response(send: Send, status: int, body: dict) -> Awaitable[None]:
     return _send()
 
 
+def _route_path(scope: Scope) -> str:
+    """The path the router matches: without the root path the server puts in front of it."""
+    path: str = scope.get("path", "")
+    root: str = scope.get("root_path", "")
+    if root and path.startswith(root) and path[len(root) : len(root) + 1] in ("", "/"):
+        return path[len(root) :]
+    return path
+
+
+def _is_dev(path: str) -> bool:
+    return path == "/dev" or path.startswith("/dev/")
+
+
+async def _deny(scope: Scope, send: Send, status: int, detail: str) -> None:
+    if scope["type"] == "websocket":
+        await send({"type": "websocket.close", "code": 1008})
+    else:
+        await _json_response(send, status, {"detail": detail})
+
+
 class DevMiddleware:
     """Pure-ASGI middleware for /dev route authentication.
 
@@ -38,12 +58,7 @@ class DevMiddleware:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
-            await self.app(scope, receive, send)
-            return
-
-        path = scope.get("path", "")
-        if not path.startswith("/dev"):
+        if scope["type"] not in ("http", "websocket") or not _is_dev(_route_path(scope)):
             await self.app(scope, receive, send)
             return
 
@@ -51,13 +66,13 @@ class DevMiddleware:
         client = scope.get("client")
         client_host = client[0] if client else ""
         if not host_is_permitted(client_host):
-            await _json_response(send, 403, {"detail": "forbidden"})
+            await _deny(scope, send, 403, "forbidden")
             return
 
         headers = {k.lower(): v for k, v in scope.get("headers", [])}
         auth = headers.get(b"authorization", b"").decode("ascii", errors="ignore")
         if not auth.lower().startswith("bearer "):
-            await _json_response(send, 401, {"detail": "unauthorized"})
+            await _deny(scope, send, 401, "unauthorized")
             return
         incoming = auth[len("Bearer ") :]
         # Fail closed when no dev key is configured: an empty key must never
@@ -65,7 +80,7 @@ class DevMiddleware:
         if not (
             settings.tuvl_dev_api_key and hmac.compare_digest(incoming, settings.tuvl_dev_api_key)
         ):
-            await _json_response(send, 401, {"detail": "unauthorized"})
+            await _deny(scope, send, 401, "unauthorized")
             return
 
         await self.app(scope, receive, send)
