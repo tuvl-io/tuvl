@@ -86,6 +86,9 @@ pip install "tuvl==2.2.0"                         # the production engine only
   local store whose `root` is in a shipped folder (`./storage/uploads`) under `./data/`. Where `uv` is not installed
   or `uv lock --check` fails, `--format archive` and `--format bundle` now stop (the image warns) instead of taking
   `uv.lock` as current. A `.dockerignore` pattern such as `agents/*.py` no longer matches files in subfolders.
+- **`tuvl generate code --review agent --review-blocking <level>`:** a task whose agent review fails (an error, a
+  timeout, an answer that is not JSON) now fails instead of being committed. Without `--review-blocking` nothing
+  changes.
 
 ### Security
 
@@ -228,6 +231,11 @@ pip install "tuvl==2.2.0"                         # the production engine only
   headers is `destination_refused`. A url that began with a `${VAR}` (`${BASE_URL}/x/{{ id }}`) now counts as a host
   the author wrote, as the expanded text names it, so it is no longer held to the public-address check. A query
   value that held `&`, `=` or `#` used to split into more parameters and is now one value.
+- **An agent review that could not be completed fails the task when blocking is on.** With `tuvl generate code
+  --review agent --review-blocking <level>`, a reviewer that errored, timed out or answered something other than the
+  JSON asked for counted as no finding, and the task was committed and its pull request opened. The code under review
+  is in the reviewer's prompt and can cause exactly that. Such a review now fails the attempt, and the reason goes back
+  to the coding agent like a finding; with `--review-blocking off` it stays advisory.
 
 ### Added
 

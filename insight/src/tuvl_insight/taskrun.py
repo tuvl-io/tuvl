@@ -865,5 +865,11 @@ def _review(
         detail=outcome.verdict or outcome.error[:120],
         refs={"findings": len(outcome.findings), "cost_usd": outcome.cost_usd},
     )
-    result["blocking"] = [f.text() for f in outcome.at_least(plan.blocking)] if outcome.ok else []
+    if outcome.ok:
+        result["blocking"] = [f.text() for f in outcome.at_least(plan.blocking)]
+    elif plan.blocking != "off":
+        # The code under review is in the reviewer's prompt and can make it fail: no answer is not a pass.
+        result["blocking"] = [
+            f"the agent review ({plan.label}) could not be completed: {outcome.error or 'no answer'}"
+        ]
     return result, agent_review.markdown(outcome, reviewer=plan.label)
