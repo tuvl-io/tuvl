@@ -6,7 +6,6 @@ import logging
 import sys
 import warnings
 from collections import defaultdict
-from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -62,23 +61,6 @@ _V1_TEST_KIND = "test"
 # *discovery* below identical to the runtime's.
 _KNOWN_KINDS: frozenset[str] = frozenset(_RUNTIME_KINDS) | frozenset(_RUNTIME_SKIP_KINDS)
 
-# tuvl-ship-generated output (Dockerfile + Helm chart under deploy/). Helm
-# templates carry literal Kubernetes `kind:` fields (Deployment, Service) that
-# collide with tuvl's own kind namespace, and use Go template `{{ }}` syntax
-# that yaml.safe_load cannot parse. deploy/ is already excluded from the built
-# image via .dockerignore, so it is not part of the project's loaded config
-# surface — validate must not treat it as one either (a re-run of `tuvl ship`
-# against an already-shipped project would otherwise flag its own output).
-_EXTRA_EXCLUDE_DIRS: frozenset[str] = frozenset({"deploy"})
-
-
-def _walk_project_yaml(project_dir: Path) -> Iterator[Path]:
-    """The runtime's recursive YAML walk, minus tuvl-ship's own output dir."""
-    for path in walk_yaml_files(project_dir):
-        rel_parts = path.relative_to(project_dir).parts[:-1]
-        if _EXTRA_EXCLUDE_DIRS.isdisjoint(rel_parts):
-            yield path
-
 
 def _label(project_dir: Path, path: Path) -> str:
     """Render *path* relative to the project root for report display."""
@@ -105,7 +87,7 @@ def _discover_by_kind(
     by_kind: dict[str, list[Path]] = defaultdict(list)
     unrecognized: list[tuple[Path, str]] = []
     unparsable: list[tuple[Path, str]] = []
-    for yaml_path in _walk_project_yaml(project_dir):
+    for yaml_path in walk_yaml_files(project_dir):  # lint reads what the engine loads
         data, err = _load_yaml(yaml_path)
         if err:
             unparsable.append((yaml_path, err))
@@ -916,7 +898,13 @@ def _validate_agents(dirs: dict[str, Path], result: ValidateResult) -> set[str]:
                         spec.loader.exec_module(module)
                     finally:
                         logging.disable(saved)
-            except Exception as exc:
+            except KeyboardInterrupt:
+                raise
+            except SystemExit as exc:
+                result.error(
+                    label, f"Import error: the module exits when imported (code {exc.code})"
+                )
+            except BaseException as exc:
                 result.error(label, f"Import error: {exc}")
             finally:
                 sys.modules.pop(module_name, None)

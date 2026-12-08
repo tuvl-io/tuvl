@@ -197,3 +197,25 @@ def test_previously_shipped_deploy_dir_does_not_break_revalidation(tmp_path: Pat
     )
     result, *_ = run_validation(tmp_path, echo=False)
     assert not result.errors
+
+
+def test_lint_reads_what_the_engine_loads_outside_the_top_level_deploy_folder(
+    tmp_path: Path,
+) -> None:
+    _write(tmp_path / "workflows" / "wf.yaml", _minimal_workflow("wf", "/api/wf"))
+    _write(tmp_path / "deploy" / "w.yaml", {"kind": "Workflow", "spec": "not a workflow"})
+    nested = _minimal_workflow("nested", "/api/nested")
+    nested["spec"]["agents"][0]["routes"] = {"default": "nowhere"}
+    _write(tmp_path / "workflows" / "deploy" / "nested.yaml", nested)
+    result, *_ = run_validation(tmp_path, echo=False)
+    labels = {i.file.split(":")[0] for i in result.errors}
+    assert labels == {"workflows/deploy/nested.yaml"}, [(i.file, i.message) for i in result.errors]
+
+
+def test_an_agent_file_that_exits_is_a_lint_error(tmp_path: Path) -> None:
+    _write(tmp_path / "workflows" / "wf.yaml", _minimal_workflow("wf", "/api/wf"))
+    (tmp_path / "agents").mkdir()
+    (tmp_path / "agents" / "zz_helper.py").write_text("import sys\nsys.exit(0)\n")
+    done = cli_runner.invoke(app, ["lint", "project", "-d", str(tmp_path)])
+    assert done.exit_code == 1, done.output
+    assert "zz_helper.py" in done.output and "exit" in done.output.lower()

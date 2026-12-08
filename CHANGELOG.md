@@ -79,6 +79,8 @@ pip install "tuvl==2.2.0"                         # the production engine only
   or the new `mcp` part to the line), a decide step whose rules go on past the spec's (or whose last `true` rule
   differs from its `otherwise`) is R007, and a code block inside `# Data` or `# Flows` is S001. Each is an error
   for `tuvl ship`.
+- **Documents under the top-level `deploy/` folder are no longer loaded** by `tuvl dev` or `tuvl serve app` (lint
+  never read them and no package held them). Keep workflows and models in the project's own folders.
 
 ### Security
 
@@ -449,6 +451,13 @@ pip install "tuvl==2.2.0"                         # the production engine only
   parsers, and a code block inside `# Data` or `# Flows` is an S001 finding; the whole rule list is compared, with
   `otherwise` as a final `when: "true"`; and an HTTP trigger, a schedule, a public trigger or an MCP export the
   spec does not declare is R001. A flow declares the MCP export with `· mcp` on its `Trigger:` line.
+- **`tuvl lint project` fails on an agent file that exits, and the engine no longer loads what lint skips.**
+  Lint imports every `agents/*.py` and caught `Exception` only, so a module whose top level called `sys.exit(0)`
+  ended the command with status 0 and nothing printed, whatever else was wrong. Lint skipped `deploy/` (at any
+  depth) and the engine's loader did not, so a workflow there was registered by `tuvl dev` and a server started on a
+  checkout without ever being linted, while no image, archive or bundle held it. An agent that exits or raises
+  anything on import is now a lint error, and the engine and lint walk the same files: the top-level `deploy/` is
+  skipped by both, a `deploy/` folder deeper in the project is read by both.
 
 ---
 

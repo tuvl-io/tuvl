@@ -181,3 +181,18 @@ async def test_a_file_a_caller_uploads_is_never_a_project_document(tmp_path, mon
     load_all_configs(tmp_path, include_dev_documents=False)  # the next start
     assert "planted" not in WORKFLOW_REGISTRY and "planted-tools" not in ARTIFACT_REGISTRY
     await storage.close_all()
+
+
+def test_nothing_under_the_top_level_deploy_folder_is_a_project_document(tmp_path):
+    """``tuvl ship`` writes ``deploy/``, lint skips it and no package holds it: the engine skips it too."""
+    (tmp_path / "deploy").mkdir()
+    (tmp_path / "deploy" / "w.yaml").write_text(_wf("hidden", "/api/hidden"))
+    nested = tmp_path / "workflows" / "deploy"
+    nested.mkdir(parents=True)
+    (nested / "wf.yaml").write_text(_wf("wf_nested", "/api/nested"))
+
+    assert [p.relative_to(tmp_path).as_posix() for p in walk_yaml_files(tmp_path)] == [
+        "workflows/deploy/wf.yaml"
+    ]
+    load_all_configs(tmp_path)
+    assert set(WORKFLOW_REGISTRY) == {"wf_nested"}
