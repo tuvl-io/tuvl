@@ -550,6 +550,10 @@ pip install "tuvl==2.2.0"                         # the production engine only
   and the session and token lifetimes were missing from the engine's built-in variables, so the Environment page did
   not describe them, and `tuvl ship` did not list the RSA key among the secrets to provide. They are now built in,
   with `TUVL_OIDC_RSA_KEY` marked secret.
+- **The webhook guide gives the retry schedule the dispatcher follows.** It listed a last wait of 6 h, but a
+  notification is marked dead after its eighth attempt, so that wait was never used; the dispatcher's table no
+  longer has it. The guide now gives the seven waits (10 s to 3 h, about 4 h 45 min in all), the eight attempts and
+  the 30 s limit on one send beside the 10 s limit on each read.
 
 ---
 
