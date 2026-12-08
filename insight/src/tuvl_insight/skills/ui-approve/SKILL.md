@@ -41,6 +41,8 @@ const output = await handle.wait();
 ## Who may decide
 - The token needs scope `approvals:decide` and the agent's `required_group` and/or `required_scope`. When either is set, the person who started the run
   is not allowed to decide it (separation of duties): a `403` is expected, not a bug. Show a no-access state.
-- A decision the server refuses (already decided, expired, not yours to decide) rejects `TuvlApiError` with the server's status and message: show it and refresh the list.
+- An `approval_id` decides that request only. A workflow that returns to the same step makes a new request with a new id,
+  so never reuse a stored id: take it from the current list.
+- A decision the server refuses (already decided, cancelled, expired, not yours to decide) rejects `TuvlApiError` with the server's status and message: show it and refresh the list.
 - `approvals.list()` is per token: build an inbox screen from it and refresh it on `approval_requested` events or when the screen gets focus.
 - `kind: "pause"` is not a form: a loop agent suspended itself and gives a `reason`. Show it; `handle.resume()` (scope `runs:control`) continues the run.

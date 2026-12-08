@@ -16,7 +16,8 @@ await tickets.delete(id);
 ```
 - `limit` is 1–1000 (default 100). Filters are `field: value` strings, never built into the URL by hand.
 - Scopes: `{model}:read` (list, get), `{model}:write` (create, update), `{model}:delete`; a model can also require groups (`403` otherwise).
-- The create form sends only fields marked "Sent on create"; the server sets the rest. Fields marked `secure` are PII: never log, echo, cache or put them in analytics.
+- The create form sends only fields marked "Sent on create"; the server sets the rest. Send every required one, ids and dates
+  included: a missing one is `422`, not a generated value. Fields marked `secure` are PII: never log, echo, cache or put them in analytics.
 - Changes that must be journaled or contract-checked go through a **workflow**, not CRUD. Use CRUD to show and lightly edit rows.
 - Refused calls reject `TuvlApiError` (`status`, `detail`).
 

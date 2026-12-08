@@ -279,7 +279,9 @@ pip install "tuvl==2.2.0"                         # the production engine only
   private keys); the `tuvl-agent`, `tuvl-ship`, `agent-code` and `tuvl-data` skills cover bundles and connection
   URLs; the agent plugin's guard asks before `tuvl ship --format bundle`.
 - **Documentation:** [Plugin bundles](docs/bundles.md) is new; the environment, runtime, engines, observability,
-  coding-agents and CLI pages cover bundles.
+  coding-agents and CLI pages cover bundles. The pages and the project skills also cover the behaviour changes listed
+  under "Read before upgrading": what a project loads, local store roots, guardrails, CRUD required fields, approvals,
+  what stops a production start and developer telemetry.
 
 ### Changed
 
