@@ -4,6 +4,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
+from tuvl.contract.exact import JsonDecimal
+
 _TYPE_MAP: dict[str, Any] = {
     "string": str,
     "text": str,
@@ -11,7 +13,7 @@ _TYPE_MAP: dict[str, Any] = {
     "integer": int,
     "bigint": int,
     "smallint": int,
-    "numeric": float,
+    "numeric": JsonDecimal,
     "float": float,
     "boolean": bool,
     "uuid": _uuid.UUID,

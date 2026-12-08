@@ -23,7 +23,7 @@ def test_approval_records_who_when_and_the_body_hash() -> None:
     f = front(approved)
     assert f["status"] == "approved" and f["approved_by"] == "Ada <a@b.c>"
     assert f["approved_at"] == "2026-10-19T12:00:00Z"
-    assert f["approved_hash"] == lc.body_hash(SPEC)
+    assert f["approved_hash"] == lc.approval_hash(SPEC)
     assert f["owner"] == "ops"  # other front matter is kept
     assert lc.state_of(approved).effective == "approved"
 
@@ -32,6 +32,29 @@ def test_the_front_matter_is_not_part_of_the_approved_hash() -> None:
     approved = lc.approve(SPEC, by="a")
     edited = lc.with_front(approved, {"owner": "someone else"})
     assert lc.state_of(edited).effective == "approved"
+
+
+def test_the_front_matters_workflow_is_part_of_the_approved_hash() -> None:
+    approved = lc.approve(lc.with_front(SPEC, {"workflow": "refund"}), by="a")
+    for moved in (
+        lc.with_front(approved, {"workflow": "another"}),
+        lc.with_front(approved, {}, remove=("workflow",)),
+    ):
+        state = lc.state_of(moved)
+        assert state.stale and state.effective == "draft"
+
+
+def test_an_approval_from_before_2_2_is_kept_until_approved_again() -> None:
+    old = lc.with_front(
+        SPEC, {"status": "approved", "approved_by": "a", "approved_hash": lc.body_hash(SPEC)}
+    )
+    state = lc.state_of(old)
+    assert state.legacy and not state.stale and state.effective == "approved"
+    renewed = lc.approve(old, by="b")
+    assert not lc.state_of(renewed).legacy
+    assert front(renewed)["approved_hash"].startswith("v2-")
+    edited = old.replace("Refund customers.", "Refund customers quickly.")
+    assert lc.state_of(edited).stale and not lc.state_of(edited).legacy
 
 
 def test_editing_the_body_makes_the_approval_stale() -> None:

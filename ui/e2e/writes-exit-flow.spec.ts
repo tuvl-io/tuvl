@@ -1,9 +1,11 @@
 import { expect, test } from '@playwright/test'
+import { saveAndRestart } from './server'
 
 // The P4 exit flow, offline: author a workflow in Insight, run it with a
 // breakpoint, continue, pin the run as a fixture, change the agent's rules and
 // check the change against the fixture.
 test('author → breakpoint run → pin → change → check', async ({ page }) => {
+  test.setTimeout(90_000) // two saves, and each restarts the server
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
   const name = `exit_${Date.now().toString(36)}`
@@ -12,7 +14,7 @@ test('author → breakpoint run → pin → change → check', async ({ page }) 
   await page.getByTitle('Browse workflows (⌘K)').click()
   await page.getByRole('button', { name: '+ New workflow' }).click()
   await page.getByLabel('New workflow name').fill(name)
-  await page.getByLabel('New workflow name').press('Enter')
+  await saveAndRestart(page, () => page.getByLabel('New workflow name').press('Enter'))
   const canvas = page.locator('.react-flow')
   await expect(canvas.getByText('first_step', { exact: true })).toBeVisible()
 
@@ -20,7 +22,7 @@ test('author → breakpoint run → pin → change → check', async ({ page }) 
   await canvas.getByText('first_step', { exact: true }).click()
   await page.getByLabel('Change engine').selectOption('decide')
   await expect(page.getByText('✓ valid (draft)')).toBeVisible()
-  await page.getByRole('button', { name: 'Save' }).click()
+  await saveAndRestart(page, () => page.getByRole('button', { name: 'Save' }).click())
   await expect(page.getByText('✓ valid', { exact: true })).toBeVisible()
 
   // breakpoint, run, continue

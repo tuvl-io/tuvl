@@ -70,6 +70,10 @@ _SCAN_EXCLUDE: frozenset[str] = frozenset(
 # idea/ as it came. Nothing under them is a project document, whatever its `kind` says.
 OUTSIDE_TEXT_DIRS: frozenset[str] = frozenset({"idea"})
 
+# Top-level folders `tuvl ship` writes (the Dockerfile and the Helm chart, whose templates are not YAML).
+# No image, archive or bundle holds them, and lint does not read them: neither does the engine.
+SHIP_OUTPUT_DIRS: frozenset[str] = frozenset({"deploy"})
+
 # Development-only kinds a production server never loads.
 _DEV_KINDS: frozenset[str] = frozenset({"Test", "TaskPlan"})
 
@@ -131,7 +135,9 @@ def walk_yaml_files(root: pathlib.Path) -> Iterator[pathlib.Path]:
             and pathlib.Path(dirpath, d) != data_dir
         )
         if pathlib.Path(dirpath) == pathlib.Path(root):
-            dirnames[:] = [d for d in dirnames if d not in OUTSIDE_TEXT_DIRS]
+            dirnames[:] = [
+                d for d in dirnames if d not in OUTSIDE_TEXT_DIRS and d not in SHIP_OUTPUT_DIRS
+            ]
         for fname in sorted(filenames):
             if fname.endswith(".yaml") or fname.endswith(".yml"):
                 yield pathlib.Path(dirpath) / fname

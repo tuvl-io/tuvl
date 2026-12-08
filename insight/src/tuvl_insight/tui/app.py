@@ -35,6 +35,7 @@ from textual.widgets import (
 from tuvl.cli import logo
 from tuvl_insight.audit import ledger
 from tuvl_insight.coding_agents import read_settings
+from tuvl_insight.spec import lifecycle
 from tuvl_insight.tui import clipboard, commands
 from tuvl_insight.tui.actions import Action, actions_for
 from tuvl_insight.tui.engine import Engine
@@ -467,11 +468,17 @@ class TuvlDevApp(App[None]):
             f"{mark} {str(e.get('ts', ''))[11:19]} {who:<3} {e.get('kind', '')}  {' '.join(e.get('entities', []))}  {e.get('detail', '')}".rstrip(),
         )
 
+    def _engine_line(self, line: str) -> None:
+        self.write_log("engine", line)
+        # the person approving in Insight needs the code whatever tab is open
+        if line.startswith(lifecycle.APPROVAL_CODE_MARK):
+            self.notify(line, title="Approve in Insight", severity="warning", timeout=120)
+
     async def _pump_engine(self) -> None:
         assert self.engine is not None
         if self.engine.proc is None:
             await self.engine.start()
-        await self.engine.pump(lambda ln: self.write_log("engine", ln))
+        await self.engine.pump(self._engine_line)
         self.write_log("engine", "— the engine stopped —")
 
     # ── quit ──

@@ -308,6 +308,22 @@ async def test_allowed_users_is_refused_where_it_cannot_work() -> None:
     FEDERATION_REGISTRY.pop("p", None)
 
 
+async def test_unknown_spec_fields_are_logged_and_the_provider_loads() -> None:
+    FEDERATION_REGISTRY.pop("p", None)
+    with structlog.testing.capture_logs() as logs:
+        _register_federation_from_dict(
+            entry("google", role_mapping={"a": "b"}, allowed_domain="x.com"), "p.yaml"
+        )
+    assert "p" in FEDERATION_REGISTRY
+    warned = [e for e in logs if e["event"] == "auth.federation.unknown_fields"]
+    assert len(warned) == 1 and warned[0]["fields"] == ["allowed_domain", "role_mapping"]
+    FEDERATION_REGISTRY.pop("p", None)
+    with structlog.testing.capture_logs() as logs:
+        _register_federation_from_dict(entry("google"), "p.yaml")
+    assert not [e for e in logs if e["event"] == "auth.federation.unknown_fields"]
+    FEDERATION_REGISTRY.pop("p", None)
+
+
 async def test_the_log_names_the_user_not_the_email(api) -> None:
     client, _, _ = api
     with structlog.testing.capture_logs() as logs:

@@ -146,10 +146,26 @@ def test_blocking_findings_fail_the_task_with_what_to_fix(wt: Path, tmp_path: Pa
     assert found["blocking"] == []
 
 
-def test_a_review_that_could_not_be_done_does_not_block(wt: Path, tmp_path: Path) -> None:
-    broken = lambda *a, **k: runner.RunResult(False, error="boom")  # noqa: E731
+def test_a_review_that_could_not_be_done_blocks_when_blocking_is_on(
+    wt: Path, tmp_path: Path
+) -> None:
+    broken = lambda *a, **k: runner.RunResult(False, error="the reviewer timed out")  # noqa: E731
     found, md = call(wt, tmp_path / "proj", agent_plan("high"), run=broken)
-    assert found["blocking"] == [] and "could not be completed" in md
+    assert "could not be completed" in md
+    assert len(found["blocking"]) == 1
+    assert found["blocking"][0].startswith(
+        "the agent review (Claude Code 2) could not be completed"
+    )
+    assert "the reviewer timed out" in found["blocking"][0]
+    found, _ = call(wt, tmp_path / "proj", agent_plan("off"), run=broken)
+    assert found["blocking"] == []
+
+
+def test_an_answer_that_is_not_json_blocks_when_blocking_is_on(wt: Path, tmp_path: Path) -> None:
+    prose = "Looks fine to me, ship it."
+    talk = lambda *a, **k: runner.RunResult(True, text=prose, stdout=prose)  # noqa: E731
+    found, _ = call(wt, tmp_path / "proj", agent_plan("low"), run=talk)
+    assert len(found["blocking"]) == 1 and "could not be completed" in found["blocking"][0]
 
 
 def test_the_review_prompt_holds_the_diff_the_files_and_the_spec(wt: Path, tmp_path: Path) -> None:

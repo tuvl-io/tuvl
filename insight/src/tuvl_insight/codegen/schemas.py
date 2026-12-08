@@ -11,6 +11,7 @@ more columns than the contract names still validates.
 from __future__ import annotations
 
 import datetime as dt
+import decimal
 import json
 import keyword
 import re
@@ -286,7 +287,9 @@ def _model(r: _Render, name: str, variant: str) -> None:
 
 def _annotation(r: _Render, ann: Any) -> str:
     text = _annotation_text(r, ann)
-    r.used.update(re.findall(r"\b(?:date|datetime|UUID|Any|JsonValue|Literal|FileRef)\b", text))
+    r.used.update(
+        re.findall(r"\b(?:date|datetime|UUID|Any|JsonValue|Literal|FileRef|JsonDecimal)\b", text)
+    )
     return text
 
 
@@ -305,7 +308,10 @@ def _annotation_text(r: _Render, ann: Any) -> str:
         uuid.UUID: "UUID",
         typing.Any: "Any",
         dict: "dict[str, Any]",
+        decimal.Decimal: "JsonDecimal",
     }
+    if typing.get_origin(ann) is typing.Annotated:
+        return _annotation_text(r, typing.get_args(ann)[0])
     if ann in simple:
         return simple[ann]
     origin = typing.get_origin(ann)
@@ -338,6 +344,11 @@ def _imports(used: set[str]) -> list[str]:
         out.append("from uuid import UUID")
     pydantic = ["BaseModel", "ConfigDict", *(n for n in ("Field", "JsonValue") if n in used)]
     imports = [*out, "", f"from pydantic import {', '.join(pydantic)}"]
-    if "FileRef" in used:
-        imports += ["", "from tuvl.contract.files import FileRef"]
+    tuvl = [
+        f"from tuvl.contract.{module} import {name}"
+        for module, name in (("exact", "JsonDecimal"), ("files", "FileRef"))
+        if name in used
+    ]
+    if tuvl:
+        imports += ["", *tuvl]
     return imports

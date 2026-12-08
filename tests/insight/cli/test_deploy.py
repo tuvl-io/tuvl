@@ -1300,3 +1300,52 @@ def test_no_follow_says_the_ui_was_not_deployed_and_how_to_deploy_it(fake, tmp_p
     assert (
         res.exit_code == 0 and "--ui-only" in " ".join(res.output.split()) and fake.ui_uploads == []
     )
+
+
+def test_an_approval_covers_the_plan_the_host_name_and_the_administrator(
+    fake, tmp_path, monkeypatch
+):
+    from tuvl_insight import approvals
+
+    archive = make_archive(tmp_path)
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    env = {cloud.TOKEN_ENV: TOKEN}
+    common = ["--archive", str(archive), "--url", URL, "-d", str(proj)]
+    approved = [*common, "--plan", "hobby", "--no-admin"]
+    monkeypatch.setenv("CLAUDECODE", "1")
+    waiting = run(*approved, env=env)
+    assert waiting.exit_code == deploy_mod.WAITING, waiting.output
+    record = next((proj / deploy_mod.KEEP_DIR).glob("*.json"))
+    held = json.loads(record.read_text())
+    assert "plan hobby, host name the default, administrator none" in held["what"]
+    assert (
+        proj / deploy_mod.KEEP_DIR / f"{record.stem}.tar.gz"
+    ).read_bytes() == archive.read_bytes()
+    approvals.record(
+        proj, "deploy", held["digest"], URL, by="Pat"
+    )  # what `tuvl approve deploy` does
+    for changed in (
+        ["--plan", "standard", "--no-admin"],
+        ["--plan", "hobby", "--hostname", "elsewhere.example", "--no-admin"],
+        ["--plan", "hobby", "--admin-email", "agent@elsewhere.example"],
+    ):
+        again = run(*common, *changed, env=env)
+        assert again.exit_code == deploy_mod.WAITING, (changed, again.output)
+    assert not any(r.method == "POST" for r in fake.requests)
+    done = run(*approved, env=env)
+    assert done.exit_code == 0, done.output
+    assert sum(r.method == "POST" for r in fake.requests) == 1
+
+
+def test_the_deploy_digest_names_every_choice():
+    one = deploy_mod.deploy_digest(b"a", None, plan="hobby", hostname="", admin_email="")
+    assert one != deploy_mod.deploy_digest(b"a", None, plan="standard", hostname="", admin_email="")
+    assert one != deploy_mod.deploy_digest(
+        b"a", None, plan="hobby", hostname="x.example", admin_email=""
+    )
+    assert one != deploy_mod.deploy_digest(
+        b"a", None, plan="hobby", hostname="", admin_email="a@b.c"
+    )
+    assert one != deploy_mod.deploy_digest(b"a", b"ui", plan="hobby", hostname="", admin_email="")
+    assert one != deploy_mod.deploy_digest(b"b", None, plan="hobby", hostname="", admin_email="")

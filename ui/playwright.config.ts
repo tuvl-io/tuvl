@@ -12,7 +12,7 @@ export default defineConfig({
   },
   projects: [
     { name: 'chromium', use: { ...devices['Desktop Chrome'] }, testIgnore: /code-source|writes-/ },
-    // saving Python reloads the dev server, which would cut a run another test has open: these go last
-    { name: 'writes-files', use: { ...devices['Desktop Chrome'] }, testMatch: /code-source|writes-/, dependencies: ['chromium'] },
+    // saving a file reloads the dev server, which would cut a run another test has open: these go last, one at a time
+    { name: 'writes-files', use: { ...devices['Desktop Chrome'] }, testMatch: /code-source|writes-/, dependencies: ['chromium'], workers: 1 },
   ],
 })

@@ -82,6 +82,17 @@ def _not_inside_an_agent(monkeypatch: pytest.MonkeyPatch) -> None:
 
     for var in presence.AGENT_MARKERS:
         monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(presence, "interactive", lambda: True)
+
+
+@pytest.fixture(autouse=True)
+def _user_config_folder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """The developer's tuvl folder (ledger heads, tokens) is a temporary one, never the real home."""
+    home = tmp_path_factory.mktemp("user-config")
+    monkeypatch.setenv("TUVL_HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "xdg"))
 
 
 # ── In-memory session mock ────────────────────────────────────────────────────

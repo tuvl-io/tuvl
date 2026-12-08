@@ -1,5 +1,6 @@
 import asyncio
 import os
+import time
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from importlib.metadata import version as pkg_version
@@ -325,6 +326,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     logger.info("Shutdown complete.")
 
 
+#: When this process loaded the app (dev mode reports it on /health).
+_STARTED = time.time()
+
+
 def create_app(*, bundle: Any = None) -> FastAPI:
     """A new engine application from the current ``settings``.
 
@@ -474,6 +479,9 @@ def _meta_routes(app: FastAPI, system_in_docs: bool) -> None:
         from tuvl.runtime.decision import health as decision_health
 
         report: dict[str, Any] = {"status": "healthy", "version": pkg_version("tuvl")}
+        if settings.tuvl_dev_mode:
+            # which process answers: tuvl dev restarts on a saved file, and a client can wait for the new one
+            report["started"] = _STARTED
         host = host_module._HOST
         if host is not None:
             state = host.worker_state(settings.tuvl_worker_stall_seconds)

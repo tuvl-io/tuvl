@@ -30,7 +30,8 @@ literal (public keys), or `env:NAME`. The `TUVL_BUNDLE_*` variables are never ta
   `uv.lock` (`--allow-unlocked-deps` lets a missing or stale one through).
 
 `--recipient-key-id` names the recipient key in the envelope (default: its fingerprint).
-`--json` prints one object on stdout:
+`--json` prints one object on stdout and nothing else; progress, the validation report and errors go to
+stderr. `--json` is for bundles only: with `--format image` or `archive` it is refused (exit 2).
 
 | Field | |
 |---|---|

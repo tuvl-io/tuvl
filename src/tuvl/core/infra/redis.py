@@ -46,9 +46,8 @@ _redis_available: bool = False
 class RedisRequiredButUnavailableError(RuntimeError):
     """Raised at startup when Redis is configured + required but unreachable.
 
-    Fail-closed is the safe production default — without Redis, token
-    revocation and OAuth state degrade to per-process memory which silently
-    breaks logout / refresh / login flows across workers.
+    Without it the process would keep token revocation, session ends and
+    OAuth state in Postgres, which the deployment chose not to rely on.
     """
 
 
@@ -92,12 +91,12 @@ async def init_redis() -> None:
 
     Behaviour
     ---------
-    - No Redis datasource configured → log info, continue with in-memory fallback.
+    - No Redis datasource configured → log info, continue with Postgres.
     - Redis configured + reachable    → connect, ready.
     - Redis configured + unreachable + ``settings.tuvl_require_redis`` is True
       → raise ``RedisRequiredButUnavailableError`` so the process refuses to boot.
     - Redis configured + unreachable + ``tuvl_require_redis`` is False
-      → log warning and fall back to Postgres (revocation and session end; OAuth state stays in memory).
+      → log warning and fall back to Postgres (revocation, session end and OAuth state).
     """
     global _redis_client, _redis_available
 

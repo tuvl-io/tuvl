@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { keepUnshown } from '../../lib/keepUnshown'
 import type { DatasourceConfig, FederationProviderConfig, ModelConfig } from '../../types'
 import { buildYaml as buildDatasource, dsToForm, yamlToDatasourceForm } from './datasource'
-import { configToForm as federationForm, formToConfig } from './federation'
+import { DEFAULT_FEDERATION_FORM, configToForm as federationForm, formProblems, formToConfig } from './federation'
 import { buildYaml as buildModel, configToForm as modelForm, modelFileName } from './model'
 import { buildRedisYaml, yamlToRedisForm } from './redis'
 
@@ -48,6 +48,33 @@ describe('federation form', () => {
     const saved = formToConfig({ ...federationForm(every), allowedDomains: [], scope: '' })
     expect(saved.spec).not.toHaveProperty('allowed_domains')
     expect(saved.spec).not.toHaveProperty('scope')
+  })
+
+  it('shows issuer, default role, allowed users and pkce, and edits them', () => {
+    const form = federationForm(every)
+    expect(form).toMatchObject({
+      issuer: 'https://id.example', defaultRole: 'staff', allowedUsers: ['alice', 'bob'], pkce: 'on',
+    })
+    const saved = formToConfig({ ...form, defaultRole: 'viewer', allowedUsers: ['carol'], pkce: 'off' })
+    expect(saved.spec).toMatchObject({ default_role: 'viewer', allowed_users: ['carol'], pkce: false })
+    const cleared = formToConfig({ ...form, defaultRole: '', allowedUsers: [], pkce: '', issuer: '' })
+    for (const key of ['default_role', 'allowed_users', 'pkce', 'issuer']) expect(cleared.spec).not.toHaveProperty(key)
+  })
+
+  it('refuses what the server refuses', () => {
+    const base = { ...DEFAULT_FEDERATION_FORM, name: 'p', clientId: 'a', clientSecret: 'b' }
+    expect(formProblems({ ...base, provider: 'tuvl' })).toEqual([
+      "Issuer (the central IAM's https:// address) is required.",
+    ])
+    expect(formProblems({ ...base, provider: 'tuvl', issuer: 'http://iam.example' })).toHaveLength(1)
+    expect(formProblems({ ...base, provider: 'tuvl', issuer: 'https://iam.example' })).toEqual([])
+    expect(formProblems({ ...base, provider: 'tuvl', issuer: 'http://localhost:8000' })).toEqual([])
+    expect(formProblems({ ...base, provider: 'tuvl', issuer: '${CENTRAL_IAM}' })).toEqual([])
+    expect(formProblems({ ...base, provider: 'google', issuer: 'https://iam.example' })).toEqual([
+      'Issuer is for provider type tuvl only.',
+    ])
+    expect(formProblems({ ...base, provider: 'google', allowedUsers: ['x'] })).toHaveLength(1)
+    expect(formProblems({ ...base, provider: 'github', allowedUsers: ['x'] })).toEqual([])
   })
 })
 

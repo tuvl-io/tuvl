@@ -72,7 +72,7 @@ expect: { end: default }
 | Model | `- **Name** (new\|existing) — fields`; a bullet may wrap onto indented lines |
 | Field | `` `name` (type; flags) `` — types `string text integer numeric boolean uuid date timestamptz jsonb`, `enum: a \| b`, `uuid → Model`; flags `required unique secure`, `default <v>` |
 | Flow | `## Flow: <workflow_name>` under `# Flows` |
-| Trigger | `Trigger: POST /path · signed-in` — or `group <g>` / `public`; `schedule <cron>`; `tool` (only called as a loop's workflow tool) |
+| Trigger | `Trigger: POST /path · signed-in` — or `group <g>` / `public`; `schedule <cron>`; `tool` (only called as a loop's workflow tool); `mcp` (also an MCP tool, `trigger.mcp.enabled`) |
 | Input / Ends | `` Input: `f` (type), `g`? (type), … `` (`` `g`? `` is optional, read as `type?`) · `Ends: default 201 · <name> <status> · failed 500` (`default` and `failed` are required) |
 | Step | ``N. `id` — <engine …> · in `a`, `b`? · out `x` (type) · budget 800 tok, 20s, retry 2 · effect write · expires 24h · guardrails `g@1` `` — a trailing `` `b`? `` marks an optional input; long steps continue on an indented `· …` line |
 | Engines | `code` · `tool db read\|list\|create\|update\|upsert\|delete <Model>` · `tool http <METHOD> <name>` · `tool mcp <server>` · `llm <model>` · `loop <model>` (with `` tools: `t1`, workflow `w` (approval <group> when `expr`; max 1 call) ``) · `decide rules` · `decide model <ref> ≥ 0.8` · `decide rules + model <ref> ≥ 0.7` · `human group <g>` |
@@ -91,7 +91,7 @@ tokens, deterministic. It reports every finding with its line; blocking findings
 
 | Rule | | Finding |
 |---|---|---|
-| S001 | ✗ | A line in `# Data` / `# Flows` doesn't parse — never skipped silently |
+| S001 | ✗ | A line in `# Data` / `# Flows` doesn't parse, or they hold a code block — never skipped silently. Code blocks are found as CommonMark finds them: a line starting with three backticks whose rest holds a backtick is text, not a fence |
 | S002 | ✗ | A route targets an end not in `Ends:`, an unknown step or a loop tool |
 | S003 | ✗ | A listed end is unreachable from the trigger |
 | S004 | ✗ | An engine-implied signal is neither routed nor waived (db read/delete → `not_found`, create/update/upsert → `conflict`, llm → `parse_error timeout budget_exceeded`, loop → `max_iterations budget_exceeded timeout aborted`, `decide model` → `low_confidence`, `human … expires` → `expired`, guardrails → `guardrail_violation`, each enum value of a decide/human output) — or a routed signal the engine never emits |
@@ -107,7 +107,7 @@ tokens, deterministic. It reports every finding with its line; blocking findings
 | S014 | ! | A free-text acceptance bullet — listed, not checked |
 | S015 | ✗ | A `decide` rule doesn't compile or type-check against the step's inputs, reads a non-input, or yields a value outside the output enum |
 | S016 | ✗ | A loop tool isn't a `T` step of the flow (or a `## Flow:`/project workflow), an approval condition doesn't compile, or an off-spine step is never used |
-| S017 | ✗ | The spec is `approved` but its body changed since: approve it again (`tuvl approve spec`) or reopen it |
+| S017 | ✗ | The spec is `approved` but its body or `workflow:` changed since: approve it again (`tuvl approve spec`) or reopen it; a warning for an approval recorded before 2.2.0 (approve it again before `tuvl ship`) |
 | S018 | ✗ | `ideas:` names an idea that is not in `idea/` |
 | S019 | ! | The spec `id` is malformed, differs from the file name, or its idea is missing from `ideas:` |
 | S020 | ! | An idea the spec comes from was superseded by a newer one |
@@ -126,13 +126,13 @@ agent, an untested step), which `--strict` — the CI gate — also fails.
 
 | Rule | Checks |
 |---|---|
-| R001 | The flow has a workflow of that name; trigger method, path, schedule, access (`public` ↔ `trigger.http.public`, `group <g>` ↔ `metadata.required_scope`) and input names and types match |
+| R001 | The flow has a workflow of that name; trigger method, path, schedule, access (`public` ↔ `trigger.http.public`, `group <g>` ↔ `metadata.required_scope`), `mcp` ↔ `trigger.mcp.enabled` and input names and types match; an HTTP trigger, a schedule, a public trigger or an MCP export the spec does not declare is reported |
 | R002 | Each step is an agent with the same id and engine family (`tool db read Order` ↔ `use: db, op: read, model: Order`; `decide rules + model` ↔ both); `pending` is reported as not implemented; agents the spec doesn't name are reported |
 | R003 | Inputs and outputs match the step's contract |
 | R004 | Every spec route (including the implicit `default` and waivers) is in the workflow with the same target; a workflow route to an end the spec doesn't have is reported |
 | R005 | Ends and their HTTP statuses match the workflow's `outputs` |
 | R006 | Data fields exist in the `ModelDefinition` with a compatible type, the same enum values and the same `required`/`unique`/`secure`/`default` |
-| R007 | Model steps use the spec's model, threshold and budget (tokens, time, iterations, tool calls); decide rules match in order; loop tools, approvals and `max_calls` match |
+| R007 | Model steps use the spec's model, threshold and budget (tokens, time, iterations, tool calls); decide rules match in order, the whole list (`otherwise` is a final `when: "true"`); loop tools, approvals and `max_calls` match |
 | R008 | Human steps use the spec's group and expiry |
 | R009 | Each `tuvl-example` has its generated test, and it **passed** (stubbed doesn't count) |
 | R010 | Each step is run by a passing test; deterministic steps must run for real (mocked-only is reported), model, external and human steps count through their mocks |
@@ -156,9 +156,14 @@ The coding agent (skill `tuvl-plan`) adds only what cannot be derived, such as a
 policy or credentials. tuvl checks the list as part of `tuvl lint spec` and derives each task's status.
 
 A spec is a **draft** until someone runs `tuvl approve spec`, which records who, when and a hash of the
-body in the front matter (`status`, `approved_by`, `approved_at`, `approved_hash`). Editing the body
-afterwards makes the approval stale (S017) and the spec a draft again; the front matter is not hashed.
-`tuvl reject spec --reason` and `tuvl reopen spec` send it back. Anyone on the project may approve; the
+body and of the front matter's `workflow:` (which workflow the examples run against) in the front matter
+(`status`, `approved_by`, `approved_at`, `approved_hash`). Editing either afterwards makes the approval
+stale (S017) and the spec a draft again; the rest of the front matter is not hashed. An approval recorded
+before 2.2.0 covers the body only: it stays valid for development, S017 warns, and `tuvl ship` refuses the
+spec until it is approved again.
+The command needs a person at a terminal (no agent marker, a terminal on standard input and output);
+Insight's **Approve** does the same approval in the dev server once you type the one-time code shown in the terminal running `tuvl dev`, and the `spec.approved` ledger entry records
+`via: cli` or `via: insight`. `tuvl reject spec --reason` and `tuvl reopen spec` send it back. Anyone on the project may approve; the
 review of the commit that records it is the control. `tuvl list specs` shows each spec's state.
 
 ```yaml
@@ -187,7 +192,9 @@ spec:
 
 One task per new model, per step, per example, and a `manual` task per external integration
 (`tool http`/`mcp`); dependencies follow the flow. No estimates. After a spec change the agent adds
-tasks for new steps and marks removed ones `obsolete: true` (never deletes them).
+tasks for new steps and marks removed ones `obsolete: true` (never deletes them). The flag is a record:
+tuvl treats a task as obsolete only when the spec no longer has what it points at (its model, step or
+example, or for other tasks its section), so marking a task `obsolete` does not close it.
 
 | Rule | | Finding |
 |---|---|---|
@@ -211,6 +218,14 @@ tasks for new steps and marks removed ones `obsolete: true` (never deletes them)
 
 Only `type: manual` tasks take a manual status. Models and artifacts skip `tested`. A task tuvl can't
 measure is `untracked`.
+
+**The ship gate.** `tuvl ship` refuses a spec under approval that is a draft, stale, or approved before
+2.2.0. A spec is under approval while it has a `status:`; one that was approved once (its front matter still
+holds the approval, or the local audit ledger has its `spec.approved`) stays under approval with the line
+removed, as a draft. For a spec under approval the gate also turns these warnings into errors: no task list,
+or a model, step, example or integration without a task (P003); an agent in the workflow the spec does not
+name (R002); and, unless `--allow-incomplete`, a missing workflow, agent or model (R001, R002, R006). While any spec is
+under approval, a workflow that no spec's `## Flow:` lists is an error too.
 
 ```bash
 tuvl list tasks --json     # derived statuses (runs the tests offline; --no-tests caps at implemented)

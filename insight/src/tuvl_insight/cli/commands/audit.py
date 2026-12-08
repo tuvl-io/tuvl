@@ -120,7 +120,7 @@ def show_cmd(
 
 @audit_app.command("verify")
 def verify_cmd(project_dir: ProjectOpt = Path(".")) -> None:
-    """Check the ledger's hash chain, schema and order. Exit 1 if it was altered."""
+    """Check the ledger's hash chain, schema, order and recorded head. Exit 1 if it was altered."""
     result = ledger.verify(project_dir.resolve())
     if result.ok:
         console.print(f"[green]✓[/green] {result.events} event(s), chain intact")

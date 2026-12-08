@@ -254,6 +254,10 @@ async def test_a_failing_receiver_is_retried_with_backoff_then_given_up_on(
     assert {r.status for r in await rows(host.engine)} == {"dead"}
 
 
+def test_every_wait_in_the_backoff_is_used() -> None:
+    assert len(dispatcher.BACKOFF) == dispatcher.MAX_ATTEMPTS - 1
+
+
 async def test_a_receiver_that_answers_a_byte_at_a_time_is_cut_off(
     host: RuntimeHost, receiver: Receiver, monkeypatch: pytest.MonkeyPatch
 ) -> None:

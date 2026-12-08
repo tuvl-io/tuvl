@@ -135,7 +135,7 @@ export function WorkflowsPage() {
   const unready = Object.entries(health.data?.models ?? {})
     .filter(([, m]) => !m.configured && (m.used_by ?? []).some((u) => u.startsWith(`${layoutName}.`)))
     .map(([name, m]) => `${name}${m.missing?.length ? ` needs ${m.missing.join(', ')}` : ' is not configured'}`)
-  const runBlock = dirty ? 'Save first' : unready.length ? `${unready.join('; ')} — see tuvl doctor` : null
+  const runBlock = dirty ? 'Save first' : unready.length ? `${unready.join('; ')} — see tuvl check system` : null
   const trace = useQuery({ queryKey: ['dev', 'specs', 'verify', 'all'], queryFn: () => specVerify(undefined, false), enabled: !!node })
   const specLine = (() => {
     for (const sp of trace.data?.specs ?? []) {

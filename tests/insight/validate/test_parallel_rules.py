@@ -150,3 +150,103 @@ def test_codegen_sees_the_code_branches() -> None:
     d = doc(step([code, get("kb")]))
     assert [a.id for a in d.spec.all_agents()] == ["gather", "crm", "kb"]
     assert ("gather_all", "crm") in class_base({"gather_all": d})
+
+
+SECRET = {
+    "kind": "ModelDefinition",
+    "version": "v1",
+    "metadata": {"name": "Secret"},
+    "spec": {
+        "tablename": "secrets",
+        "fields": [
+            {"name": "id", "type": "uuid", "primary_key": True, "input": False},
+            {"name": "token", "type": "string", "secure": True},
+        ],
+    },
+}
+
+
+def talk(**extra: Any) -> dict[str, Any]:
+    return {
+        "id": "talk",
+        "engine": "llm",
+        "inputs": {"s": "Secret"},
+        "outputs": {"answer": "str"},
+        "llm": {"model": "m", "prompt": "Summarise {{ s.token }}"},
+        **extra,
+    }
+
+
+def findings(d: WorkflowDocument) -> list[tuple[str, str, tuple[Any, ...]]]:
+    catalog = Catalog()
+    catalog.add_model(SECRET)
+    report = validate_workflow(d, catalog)
+    return [(x.code, x.severity, tuple(x.loc)) for x in report.diagnostics]
+
+
+def test_the_agent_rules_hold_for_a_branch() -> None:
+    peek = get("crm", compensate="nowhere")
+    agent = step(
+        [peek, talk()],
+        inputs={"key": "str", "s": "Secret"},
+        outputs={"crm": "int", "answer": "str"},
+    )
+    found = findings(doc(agent, trigger={"input": {"key": "str", "s": "Secret"}}))
+    branch = ("spec", "agents", 0, "parallel", "branches")
+    assert ("V011", "error", (*branch, 1, "budget")) in found  # no max_tokens, no timeout
+    assert ("V020", "error", (*branch, 1, "inputs", "s")) in found  # a secure field to a model
+    assert ("V003", "error", (*branch, 0, "compensate")) in found
+
+
+def test_a_finding_inside_a_branch_has_a_location_instead_of_a_crash() -> None:
+    budget = {"max_tokens": 100, "timeout": "30s"}
+    memory = talk(
+        inputs={"key": "str"},
+        llm={
+            "model": "m",
+            "prompt": "hi {{ key }}",
+            "memory": {"collection": "notes", "key": "key"},
+        },
+        budget=budget,
+    )
+    agent = step([get("crm"), memory], outputs={"crm": "int", "answer": "str"})
+    public = {"http": {"path": "/x", "method": "POST", "public": True}, "input": {"key": "str"}}
+    found = findings(doc(agent, trigger=public))
+    branch = ("spec", "agents", 0, "parallel", "branches", 1)
+    assert ("V043", "error", (*branch, "llm", "memory", "key")) in found
+    unknown = {**get("kb"), "outputs": {"kb": "Nowhere"}}
+    found = findings(doc(step([get("crm"), unknown], outputs={"crm": "int", "kb": "Nowhere"})))
+    assert (
+        "V018",
+        "error",
+        ("spec", "agents", 0, "parallel", "branches", 1, "outputs", "kb"),
+    ) in found
+
+
+def test_a_branch_with_the_id_of_another_agent_is_reported_at_the_branch() -> None:
+    other = {
+        "id": "crm",
+        "description": "later",
+        "engine": "tool",
+        "inputs": {"key": "str"},
+        "tool": {"use": "http", "method": "GET", "url": "https://x.test/{{ key }}"},
+        "routes": {"default": "END"},
+    }
+    agent = step(
+        [get("crm", budget={"max_iterations": 3}), get("kb")],
+        routes={"default": "crm", "error": "END.failed"},
+    )
+    d = WorkflowDocument.model_validate(
+        {
+            "kind": "Workflow",
+            "version": "tuvl/v2",
+            "metadata": {"name": "gather_all"},
+            "spec": {
+                "trigger": {"input": {"key": "str"}},
+                "agents": [agent, other],
+                "outputs": {"default": {"body": "{{ crm }}"}, "failed": {"status": 500}},
+            },
+        }
+    )
+    warned = [tuple(x.loc) for x in validate_workflow(d, Catalog()).diagnostics if x.code == "V011"]
+    assert warned == [("spec", "agents", 0, "parallel", "branches", 0, "budget", "max_iterations")]

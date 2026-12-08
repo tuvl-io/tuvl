@@ -55,9 +55,9 @@ The server starts on `http://localhost:8885`; the Insight console is at
 `ruff` handles linting and formatting; `make check` is the gate CI runs:
 
 ```bash
-make fmt      # format src/ and tests/
-make lint     # ruff check
-make check    # lint + format --check (must pass before a PR)
+make fmt      # ruff check --fix and format, on src/ and insight/
+make lint     # ruff check on src/ and insight/
+make check    # ruff check + format --check on src/, insight/ and tests/ (must pass before a PR)
 ```
 
 Keep comments minimal and about the non-obvious *why* — no narration of the
@@ -67,7 +67,9 @@ code or of the change history.
 
 ```bash
 cd ui
-pnpm lint
+pnpm exec tsc -b   # types
+pnpm lint          # eslint, no warnings allowed
+pnpm test          # vitest
 ```
 
 UI changes must be bundled to reach the wheel: `make build-ui` copies the built
@@ -78,16 +80,16 @@ assets into `insight/src/tuvl_insight/static/`.
 ```bash
 make test                                  # full suite
 uv run pytest tests/runtime -q             # one area
-uv run pytest tests/validate/test_map_rules.py -q   # one file
-make typecheck                             # mypy over src/ (a CI gate)
+uv run pytest tests/insight/validate/test_map_rules.py -q   # one file
+make typecheck                             # mypy over src/ and insight/src/ (a CI gate)
 ```
 
 For a change to the runner, journal or an engine, measure it: `uv run python scripts/bench_steps.py`
 (needs a disposable Postgres database in `TUVL_TEST_PG_URL`, because it drops and recreates the runtime tables; the model is a local stub) prints runs/s, steps/s, step latency and SQL statements
 per step. Quote the before and after in the pull request.
 
-Tests live under `tests/`, one directory per `src/tuvl/` package (`contract/`, `validate/`, `runtime/`,
-`api/`, `cli/`, …). Tests that need Postgres run when `TUVL_TEST_PG_URL` is set
+Tests live under `tests/`, one directory per `src/tuvl/` package (`contract/`, `runtime/`, `api/`, `cli/`, …);
+`tests/insight/` holds the tooling's (`validate/`, `codegen/`, `spec/`, …). Tests that need Postgres run when `TUVL_TEST_PG_URL` is set
 (`postgresql+asyncpg://user:pass@localhost:5432/db`) and skip otherwise. Model-client stubs
 (`tuvl.llm.acompletion`) for agent tests live in `tests/llm_stubs.py` — use them instead of rolling new fakes.
 
@@ -103,9 +105,9 @@ Tests live under `tests/`, one directory per `src/tuvl/` package (`contract/`, `
 `develop` is where all work lands. `main` only receives a release from `develop`, and CI refuses a pull
 request to `main` from any other branch.
 
-A maintainer reviews the pull request on this repository. tuvl is developed in a private repository and each
-release is published here as a tagged snapshot, so a merged change is applied there and appears in the next
-tagged release; it keeps your authorship (`Author:` and `Signed-off-by`).
+A maintainer reviews the pull request and merges it into `develop` here: tuvl is developed in this repository,
+[tuvl-io/tuvl](https://github.com/tuvl-io/tuvl), and a merged change ships in the next tagged release with your
+authorship (`Author:` and `Signed-off-by`).
 
 ### Sign your commits
 
@@ -117,7 +119,7 @@ Signed-off-by: Your Name <you@example.com>
 ```
 
 Use your real name and an address you can be reached at. A pull request whose commits are not signed off
-will be asked to add it (`git rebase --signoff main`).
+will be asked to add it (`git rebase --signoff develop`).
 
 ### Commit Messages
 

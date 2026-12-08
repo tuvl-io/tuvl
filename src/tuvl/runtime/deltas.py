@@ -52,6 +52,7 @@ class DeltaStream:
         self._started = False
         self._task: asyncio.Task[None] | None = None
         self._closed = False
+        self._writing = asyncio.Lock()
 
     async def write(self, text: str) -> None:
         if text and not self._closed:
@@ -83,9 +84,14 @@ class DeltaStream:
     async def _pump(self) -> None:
         while True:
             await asyncio.sleep(FLUSH_SECONDS)
-            await self._flush()
+            # close() cancels the pump: a flush it has begun must still land, or its batch is lost
+            await asyncio.shield(self._flush())
 
     async def _flush(self) -> None:
+        async with self._writing:  # batches are stored in the order they were taken
+            await self._store()
+
+    async def _store(self) -> None:
         if not self._pending:
             return
         batch, self._pending = self._pending, []
