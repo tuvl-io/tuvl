@@ -10,7 +10,12 @@ release below is the current one.
 
 ---
 
-## [2.2.0] — 2026-12-06
+## [2.2.0-beta.1] — 2026-12-08
+
+**A beta of 2.2.0, to try on real projects before the release.** `tuvl` and `tuvl-insight` release together as
+`2.2.0b1`. Install it by pinning both packages (a plain `pip install tuvl` keeps 2.1.1). To bring a project from 2.0.x or
+2.1.x, read the lists below for every version you pass, or let the `tuvl-upgrade` skill guide your coding agent
+(`tuvl update skills` adds it to a project).
 
 **One tuvl application can be the sign-in for all the others.** With `TUVL_OIDC_ISSUER` set it is an OpenID
 provider: applications built with tuvl (and other OpenID Connect clients) sign their users in through it, publish their
@@ -21,12 +26,12 @@ roles to it, and receive at every sign-in the roles its administrators gave each
 directory-mode `tuvl dev` / `tuvl serve app` work as before. `tuvl` and `tuvl-insight` are released together.
 
 ```bash
-uv tool install "tuvl[standard]==2.2.0"           # the CLI and Insight
-pip install "tuvl[standard]==2.2.0"               # or into an environment
-pip install "tuvl==2.2.0"                         # the production engine only
+uv tool install "tuvl[standard]==2.2.0b1"         # the CLI and Insight
+pip install "tuvl[standard]==2.2.0b1"             # or into an environment
+pip install "tuvl==2.2.0b1"                       # the production engine only
 ```
 
-**Read before upgrading from 2.1.1** (nothing in your YAML has to change):
+**Read before upgrading from 2.1.1** (most projects change no YAML; the points below say where one has to):
 
 - **Connection settings that were ignored now apply.** If a `DataSource` or Redis `connection` already has a `url`,
   it is now used instead of `host`, `port` and the other parts. The same goes for `statement_cache_size` and `ssl`
