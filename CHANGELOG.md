@@ -186,6 +186,12 @@ pip install "tuvl==2.2.0"                         # the production engine only
 - **A release builds the tag it publishes.** A manual run of the release workflow built the head of the branch it was
   started from; every checkout now takes the tag. tuvl is published only after both packages are built, the
   publishing jobs run a pinned uv and a hash-pinned signer, and no release job restores an Actions cache.
+- **A run export redacts secure fields in the run's input, output and error.** `GET /api/runs/{id}/export`,
+  `tuvl pin run` and Insight's pin redacted the checkpoints and copied the run's input, output and error as they
+  were, so every holder of `runs:read` read a `secure: true` value there, and a pinned fixture committed it under
+  `tests/fixtures/`. They now carry `*****`, as the checkpoints do; the run row keeps the real values. A replay
+  starts from the fixture's input, so it runs with `*****` in a secure input, as the recorded agent results
+  already had it.
 
 ### Added
 

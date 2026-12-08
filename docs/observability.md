@@ -296,8 +296,10 @@ spec:
     - { name: national_id, type: string, secure: true }
 ```
 
-- are **redacted** (`"*****"`) in journal events, SSE streams, run exports, pinned fixtures and the
-  Insight views; checkpoints and a run's input keep real values because they are the resume state;
+- are **redacted** (`"*****"`) in journal events, SSE streams, run exports (the run's input, output and error
+  as well as the checkpoints), pinned fixtures and the Insight views; checkpoints and a run's input keep real
+  values in the database because they are the resume state, so a replay of a pinned fixture runs with `*****`
+  in a secure input;
 - are never span attributes (tuvl puts no context values on spans);
 - are **left out of CRUD responses** unless the caller holds `<model>:read_secure` or `iam:admin`, in the
   record and in related records an `?include=` embeds (`docs/auth.md`);
