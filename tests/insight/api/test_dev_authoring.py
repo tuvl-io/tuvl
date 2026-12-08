@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -725,22 +726,143 @@ async def test_a_spec_is_generated_with_the_agent_only_when_one_is_chosen_and_co
     assert "--consent" not in await finished(agreed.json()["job"])
 
 
-async def test_insight_approves_a_spec_without_a_terminal_and_the_ledger_says_so(
+def _code_from(captured: str) -> str:
+    from tuvl_insight.spec.lifecycle import APPROVAL_CODE_MARK
+
+    line = next(ln for ln in captured.splitlines() if ln.startswith(APPROVAL_CODE_MARK))
+    return line[len(APPROVAL_CODE_MARK) :].split()[0]
+
+
+@pytest.fixture
+def approvable(
     client: httpx.AsyncClient, project: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from tuvl.contract import presence
+) -> AsyncIterator[str]:
+    from tuvl_insight.api.dev import specs as routes
     from tuvl_insight.spec import check
 
-    name = "SPEC-SK-0001-01.md"
+    monkeypatch.setattr(check, "check_project", lambda *a, **k: [])
+    monkeypatch.setattr(routes, "_challenges", {})
+    monkeypatch.setattr(routes, "_wrong", {})
+    return "SPEC-SK-0001-01.md"
+
+
+async def test_insight_approves_a_spec_with_the_code_shown_in_the_dev_terminal(
+    client: httpx.AsyncClient,
+    project: Path,
+    approvable: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+
+    from tuvl.contract import presence
+
+    name = approvable
     assert (await client.post(f"/dev/specs/{name}/reopen")).status_code == 200
     monkeypatch.setattr(presence, "interactive", lambda: False)  # a request has no terminal
-    monkeypatch.setattr(check, "check_project", lambda *a, **k: [])
-    done = await client.post(f"/dev/specs/{name}/approve")
+    caplog.set_level(logging.DEBUG)
+    capsys.readouterr()
+
+    def state() -> lifecycle.State:
+        return lifecycle.state_of((project / "specs" / name).read_text())
+
+    asked = await client.post(f"/dev/specs/{name}/approve")
+    assert asked.status_code == 202 and "terminal running tuvl dev" in asked.json()["confirm"]
+    assert state().status == "draft"
+    code = _code_from(capsys.readouterr().err)
+    assert code not in asked.text
+
+    wrong = await client.post(f"/dev/specs/{name}/approve", json={"code": "000-000"})
+    assert wrong.status_code == 403 and state().status == "draft"
+
+    done = await client.post(f"/dev/specs/{name}/approve", json={"code": code.replace("-", "")})
     assert done.status_code == 200, done.text
     assert done.json()["output"].startswith("Approved SPEC-SK-0001-01 as Ada <ada@example.com>")
-    state = lifecycle.state_of((project / "specs" / name).read_text())
-    assert state.status == "approved" and state.approved_by == "Ada <ada@example.com>"
+    assert state().status == "approved" and state().approved_by == "Ada <ada@example.com>"
     approved = [e for e in ledger.read_events(project) if e["kind"] == "spec.approved"][-1]
     assert approved["result"] == "ok" and approved["refs"]["via"] == "insight"
-    again = await client.post(f"/dev/specs/{name}/approve")
-    assert again.status_code == 422
+    assert code not in done.text
+
+    assert (await client.post(f"/dev/specs/{name}/reopen")).status_code == 200
+    again = await client.post(f"/dev/specs/{name}/approve", json={"code": code})
+    assert again.status_code == 409 and state().status == "draft"  # one use
+    logged = "\n".join(r.getMessage() + repr(r.__dict__) for r in caplog.records)
+    assert code not in logged and code.replace("-", "") not in logged
+    assert code not in json.dumps(ledger.read_events(project))
+
+
+async def test_a_code_expires_and_guessing_is_limited(
+    client: httpx.AsyncClient,
+    project: Path,
+    approvable: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from tuvl_insight.api.dev import specs as routes
+
+    name = approvable
+    assert (await client.post(f"/dev/specs/{name}/reopen")).status_code == 200
+    assert (await client.post(f"/dev/specs/{name}/approve")).status_code == 202
+    code = _code_from(capsys.readouterr().err)
+    real = routes.time.monotonic
+    later = real() + routes.CHALLENGE_SECONDS + 1
+    monkeypatch.setattr(routes.time, "monotonic", lambda: later)
+    expired = await client.post(f"/dev/specs/{name}/approve", json={"code": code})
+    assert expired.status_code == 409
+    monkeypatch.setattr(routes.time, "monotonic", real)
+    for _ in range(routes.WRONG_LIMIT):
+        assert (await client.post(f"/dev/specs/{name}/approve")).status_code == 202
+        code = _code_from(capsys.readouterr().err)
+        wrong = "999-999" if code != "999-999" else "111-111"
+        assert (
+            await client.post(f"/dev/specs/{name}/approve", json={"code": wrong})
+        ).status_code == 403
+    assert (
+        await client.post(f"/dev/specs/{name}/approve")
+    ).status_code == 429  # no new code either
+
+
+async def test_a_spec_edited_after_the_code_was_made_needs_a_new_code(
+    client: httpx.AsyncClient,
+    project: Path,
+    approvable: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    name = approvable
+    assert (await client.post(f"/dev/specs/{name}/reopen")).status_code == 200
+    assert (await client.post(f"/dev/specs/{name}/approve")).status_code == 202
+    code = _code_from(capsys.readouterr().err)
+    path = project / "specs" / name
+    path.write_text(path.read_text() + "\nmore\n")
+    changed = await client.post(f"/dev/specs/{name}/approve", json={"code": code})
+    assert changed.status_code == 409 and lifecycle.state_of(path.read_text()).status == "draft"
+
+
+async def test_writing_a_spec_as_text_cannot_approve_it(
+    client: httpx.AsyncClient, project: Path
+) -> None:
+    name = "SPEC-SK-0001-01.md"
+    path = project / "specs" / name
+    approved = path.read_text()
+    assert lifecycle.state_of(approved).status == "approved"
+    url = f"/dev/text/specs/{name}"
+    headers = {"content-type": "text/plain"}
+    assert (
+        await client.put(url, content=approved + "\nmore\n", headers=headers)
+    ).status_code == 200
+    forged = lifecycle.with_front(approved, {"approved_by": "Someone Else"})
+    assert (await client.put(url, content=forged, headers=headers)).status_code == 422
+    draft = lifecycle.with_front(
+        approved, {"status": "draft"}, remove=lifecycle.APPROVAL_FIELDS[1:]
+    )
+    assert (
+        await client.put(url, content=draft, headers=headers)
+    ).status_code == 200  # reopening by editing
+    again = await client.put(url, content=approved, headers=headers)
+    assert again.status_code == 422 and "Approve" in again.json()["detail"]
+    fresh = lifecycle.with_front("# Intent\nx\n", {"id": "SPEC-SK-0009-01", "status": "approved"})
+    assert (
+        await client.put("/dev/text/specs/new.md", content=fresh, headers=headers)
+    ).status_code == 422
+    assert not (project / "specs" / "new.md").exists()

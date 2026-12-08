@@ -123,9 +123,34 @@ async def write_text(
             list(yaml.safe_load_all(text))
         except yaml.YAMLError as exc:
             raise HTTPException(422, f"YAML parse error: {exc}") from exc
+    if area == "specs":
+        _refuse_new_approval(path, text)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
     return {"saved": str(path.relative_to(project_dir()))}
+
+
+def _refuse_new_approval(path: Path, text: str) -> None:
+    """An approval is written by the approve step only: the text may keep it or drop it, not add or change it."""
+    from tuvl_insight.spec import lifecycle
+
+    def approval(source: str) -> dict[str, Any]:
+        try:
+            front, _ = lifecycle.split_front(source)
+        except lifecycle.LifecycleError:
+            return {}
+        return {k: front[k] for k in lifecycle.APPROVAL_FIELDS if k in front}
+
+    before = approval(path.read_text()) if path.is_file() else {}
+    after = approval(text)
+    added = after.get("status") == "approved" and before.get("status") != "approved"
+    changed = [k for k, v in after.items() if k != "status" and before.get(k) != v]
+    if added or changed:
+        raise HTTPException(
+            422,
+            "A spec is approved with Approve (or `tuvl approve spec` in a terminal), not by editing "
+            "status, approved_by, approved_at or approved_hash.",
+        )
 
 
 @router.delete("/text/{area}/{name:path}", summary="Delete a file")

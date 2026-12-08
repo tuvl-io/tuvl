@@ -98,6 +98,13 @@ pip install "tuvl==2.2.0"                         # the production engine only
 - **A `parallel` step's branches are linted.** A workflow that passed `tuvl lint project` can now fail it on a
   branch: give an `llm` branch `budget.max_tokens` and `budget.timeout`, and keep `secure` fields out of its inputs
   (or set `policy.allow_secure_to_llm`).
+- **Approving a spec in Insight asks for a code.** After **Approve**, type the six-digit code that the terminal running
+  `tuvl dev` shows (on its screen: a notice and the engine log). A script that approved through `POST
+  /dev/specs/<file>/approve` alone now gets `202` and no approval, and a spec written as text with approval fields
+  added is refused (`422`).
+- **Coding agents and Insight jobs no longer inherit the dev server's environment.** An agent that relied on a variable
+  outside the documented list (`docs/coding-agents.md`) no longer sees it; set it in your own shell
+  profile under one of the listed prefixes, or use the `generic` agent, which keeps the rest of your environment.
 
 ### Security
 
@@ -274,6 +281,20 @@ pip install "tuvl==2.2.0"                         # the production engine only
   to whoever ran it. `--plan`, `--hostname` and `--admin-email` are now part of the digest and of the text `tuvl
   approve deploy` shows, and the command to run after approval repeats them. The archive is read once: the bytes
   that are hashed are the ones kept and uploaded, instead of a second read of the file from the project.
+- **The dev key alone no longer approves a spec, and children of the dev server get a chosen environment.** `tuvl dev`
+  puts the dev key (`TUVL_DEV_API_KEY`, a superuser on the API in dev and the key to every `/dev` route) in the
+  server's environment; every job Insight started, and every coding agent a job started, ran with a copy of it next to
+  everything the project's `.env` loaded (`POSTGRES_PASSWORD`, `TUVL_SIGNING_KEY`, provider keys). With the key,
+  `POST /dev/specs/<file>/approve` approved a spec under the developer's git identity, and `PUT /dev/text/specs/<file>`
+  could write the approval into the front matter directly. Now a coding agent starts with a chosen environment (system,
+  user, locale, proxies, certificates and its own account variables; nothing named `TUVL_*` but tuvl's session
+  marker, no database or store credentials; a `generic` command gets the environment without those); a job or project check Insight starts gets neither `TUVL_DEV_*` (but
+  `TUVL_DEV_MODE`) nor the named server secrets nor what the project's `.env` supplied (the command reads that file
+  itself). Insight's **Approve** asks for a one-time code that the dev server shows in its own terminal (and on the
+  `tuvl dev` screen): six digits, two minutes, one use, bound to the spec as it is; five wrong codes for a spec stop it
+  for ten minutes; the code is never in a response, a log or a file. Writing a spec as text refuses a change that adds
+  or alters `status: approved`, `approved_by`, `approved_at` or `approved_hash`. Sending a spec back and reopening it
+  need no code.
 
 ### Added
 

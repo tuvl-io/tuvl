@@ -847,6 +847,13 @@ class SpecApprovalError(Exception):
         self.findings = findings or []
 
 
+def blocking_findings(project: Path, file: Path) -> list[Any]:
+    """The `lint spec` errors that stop an approval (S017 is the stale approval it is about to renew)."""
+    from tuvl_insight.spec.check import check_project
+
+    return [e for r in check_project(project, [file]) for e in r.errors if e.code != "S017"]
+
+
 def approve_spec(project: Path, file: Path, *, force: bool = False, via: str = "cli") -> State:
     """Approve *file* under the person's git identity and record ``spec.approved``; returns its state.
 
@@ -854,7 +861,6 @@ def approve_spec(project: Path, file: Path, *, force: bool = False, via: str = "
     and the local address for Insight). The project's configuration must already be loaded.
     """
     from tuvl_insight.spec import lifecycle
-    from tuvl_insight.spec.check import check_project
 
     text = file.read_text()
     try:
@@ -871,8 +877,7 @@ def approve_spec(project: Path, file: Path, *, force: bool = False, via: str = "
         )
         raise SpecApprovalError(str(exc)) from None
     if not force:
-        # S017 is the stale approval this command is about to renew
-        errors = [e for r in check_project(project, [file]) for e in r.errors if e.code != "S017"]
+        errors = blocking_findings(project, file)
         if errors:
             _record(
                 project,

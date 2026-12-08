@@ -24,6 +24,10 @@ from tuvl_insight.spec.parse import _FRONT, content_hash
 
 STATUSES = ("draft", "approved", "superseded")
 _APPROVAL_KEYS = ("approved_by", "approved_at", "approved_hash")
+#: What makes a spec approved in its front matter; only the approve step writes these.
+APPROVAL_FIELDS = ("status", *_APPROVAL_KEYS)
+#: How the dev server's terminal line with a one-time approval code starts (the `tuvl dev` screen looks for it).
+APPROVAL_CODE_MARK = "tuvl: spec approval code"
 _REVIEW_KEYS = ("review_note", "reviewed_by", "reviewed_at")
 #: front-matter keys an approval covers: `workflow:` is where examples without their own run
 _MEANING_KEYS = ("workflow",)

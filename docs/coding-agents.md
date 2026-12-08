@@ -32,9 +32,28 @@ These checks stop an agent acting on its own initiative. They are not a security
 and can forge the signal. Put the stop that must hold on the remote side (a protected environment in CI, approval on
 the deploy target). `tuvl approve spec`
 checks the shell variables and the terminal, like `tuvl approve deploy`: with no terminal it refuses. Insight's
-**Approve** button does not go through that command; it approves in the dev server for whoever holds the dev key, and
-the ledger entry says `via: insight`. Keep spec approval in your own terminal or Insight, and keep your agent's own
-prompt for shell commands switched on.
+**Approve** button does not go through that command: the dev server shows a one-time code (six digits, two minutes, one
+use, for that spec as it is now) in the terminal running `tuvl dev` (on its screen, a notice and the engine log), and
+the spec is approved when that code is typed back in Insight; five wrong codes for a spec stop it for ten minutes. The
+code is never in a response, a log or a file, so the dev key alone does not approve; an agent that started `tuvl dev`
+itself sees its terminal, so start it yourself. The ledger entry says `via: insight`. Writing a spec as text in Insight
+(`PUT /dev/text/specs/...`) cannot add or change `status: approved`, `approved_by`, `approved_at` or `approved_hash`;
+keeping them or removing them is allowed. Keep spec approval in your own terminal or Insight, and keep your agent's
+own prompt for shell commands switched on.
+
+### What an agent and a job get in their environment
+
+A coding agent tuvl starts (`tuvl generate code`, `tuvl review code --agent`, Insight's build buttons) gets a chosen
+environment: `PATH`, `HOME`, the user and shell, temporary folders, locale (`LANG`, `LC_*`), terminal, proxies and
+certificate files, `XDG_*` folders, `GIT_CONFIG_GLOBAL`, and its own account and configuration variables
+(`ANTHROPIC_*`, `CLAUDE_*`, `AWS_*` and the Vertex variables for Claude Code; `OPENAI_*` and `CODEX_*` for Codex;
+`GEMINI_*` and `GOOGLE_*` for Gemini and Antigravity; `CURSOR_*`; `COPILOT_*`, `GH_*` and `GITHUB_*` for Copilot;
+`AMP_*`). A `generic` command, whose needs tuvl does not know, gets your environment without what follows. Nothing named `TUVL_*` reaches it but the session marker tuvl sets (`TUVL_AGENT_SESSION`): not the dev key
+(`TUVL_DEV_API_KEY`), the signing key or the IAM passwords; nor the database, Redis or other variables the project's
+`.env` or `tuvl dev` set (a variable from the list above that the project's `.env` set is left out too). A `tuvl`
+command Insight starts (a job, a project check) runs without `TUVL_DEV_*` (except `TUVL_DEV_MODE`), without the named
+server secrets (`TUVL_SIGNING_KEY`, `POSTGRES_PASSWORD`, `DATABASE_URL`, `REDIS_URL`, ...) and without what the
+project's `.env` supplied: it reads that `.env` itself.
 
 ## Connecting `tuvl serve mcp`
 

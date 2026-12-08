@@ -219,7 +219,10 @@ export const jobState = (job: string, after: number) => request<JobState>(`/dev/
 export const stopJob = (job: string) => request<{ status: string }>(`/dev/jobs/${encodeURIComponent(job)}/stop`, { method: 'POST', ...body({}) })
 const specAction = (name: string, action: string, payload?: object) =>
   request<{ ok: boolean; output: string }>(`/dev/specs/${encodeURIComponent(name)}/${action}`, { method: 'POST', ...body(payload ?? {}) })
-export const approveSpec = (name: string) => specAction(name, 'approve')
+/** The first call (no code) makes the dev server show a one-time code in its terminal; the second sends it. */
+export type SpecApproveAnswer = { confirm: string } | { ok: boolean; output: string }
+export const approveSpec = (name: string, code?: string) =>
+  request<SpecApproveAnswer>(`/dev/specs/${encodeURIComponent(name)}/approve`, { method: 'POST', ...body(code ? { code } : {}) })
 export const rejectSpec = (name: string, reason: string) => specAction(name, 'reject', { reason })
 export const reopenSpec = (name: string) => specAction(name, 'reopen')
 export const deriveTasks = (name: string) => specAction(name, 'tasks')
