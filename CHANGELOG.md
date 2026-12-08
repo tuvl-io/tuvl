@@ -198,6 +198,18 @@ pip install "tuvl==2.2.0"                         # the production engine only
   `memory.write` was stored and sent to the embedding model in clear, then recalled into later prompts and the
   `memory_recalled` event as plain text no mask recognises. Both now mask unless `policy.allow_secure_to_llm`; a
   `decide` agent's rules still evaluate the real values. Memories stored before this release are not rewritten.
+- **A value rendered into an http tool's `url` stays in the part of the URL it was written in.** The URL was the
+  author's text with values pasted in: `https://{{ tenant }}.api.example.com/…` with `evil.example.org#`, or
+  `https://api.example.com{{ path }}` with `@evil.example.org/x`, sent the request, and the author's
+  `Authorization: Bearer ${API_KEY}`, to `evil.example.org` (the SSRF guard only asked that it was public); with a fixed
+  host, `/v1/users/{{ id }}` with `../admin/keys` was requested as `/v1/admin/keys`, and `7/delete?force=1` added a
+  path and a query. Now a value in the host must be a host name (the whole host), one label (part of it) or a port,
+  a value in the path is one percent-encoded segment (`.` and `..` refused), a query or fragment value is
+  percent-encoded, and a value cannot fill the scheme or the user info; anything else is `tool_args_invalid`. When
+  values make up the host under no domain the workflow names (`https://{{ host }}/…`), a `${VAR}` in the url or the
+  headers is `destination_refused`. A url that began with a `${VAR}` (`${BASE_URL}/x/{{ id }}`) now counts as a host
+  the author wrote, as the expanded text names it, so it is no longer held to the public-address check. A query
+  value that held `&`, `=` or `#` used to split into more parameters and is now one value.
 
 ### Added
 

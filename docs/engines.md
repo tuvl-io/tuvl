@@ -163,7 +163,18 @@ as written, not the value.
 service (`http://orders.internal:8080/…`) is a fine target. A **host that arrives through `{{ }}`** (a caller or a model
 chose it) must resolve to a public address, and the request goes to the address that was checked; `allow_private: true`
 admits loopback, private and link-local ones for that host. The cloud-metadata address (`169.254.169.254` and its kin) is
-refused either way, with `destination_refused`. The response is read up to `TUVL_HTTP_TOOL_MAX_BYTES` (10 MiB); a larger
+refused either way, with `destination_refused`.
+
+A value rendered into the `url` stays in the part of the URL it was written in. In the host, a placeholder that is the
+whole host takes a host name or an IP address (`https://{{ host }}/…`), one that is part of it takes a single label
+(`https://{{ tenant }}.api.example.com/…`), and one after the `:` takes a port; in the path a value is one segment,
+percent-encoded (`/users/{{ id }}` with `../admin` asks for `/users/..%2Fadmin`, and `.` or `..` alone is refused); in the
+query or the fragment it is percent-encoded. A value cannot fill the scheme or the user info, so the `url` begins with
+`https://` written in the workflow. A value that does not fit is refused with `tool_args_invalid`, never rewritten. When
+values make up the host and the workflow does not name the domain they sit under (`https://{{ host }}/…`, or
+`https://api.{{ region }}/…`), a `${VAR}` in the `url` or the `headers` ends the step with `destination_refused`: an
+environment value goes only to a domain the author wrote (`https://{{ tenant }}.api.example.com/…` with
+`Authorization: "Bearer ${KEY}"` is sent). The response is read up to `TUVL_HTTP_TOOL_MAX_BYTES` (10 MiB); a larger
 one ends the step with `too_large` (route that signal, or it is an `error`).
 
 ### `use: storage`
