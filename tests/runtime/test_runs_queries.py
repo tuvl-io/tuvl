@@ -7,6 +7,7 @@ import asyncio
 import time
 import uuid
 from collections.abc import AsyncIterator
+from typing import Any
 
 import pytest
 import sqlalchemy as sa
@@ -16,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from tuvl.core.datasources import postgres
 from tuvl.runtime import queue, wakeup
+from tuvl.runtime.models import SystemRun
 from tuvl.runtime.queue import Worker
 from tuvl.runtime.runner import Runner
 
@@ -227,26 +229,32 @@ def _count_selects(engine: AsyncEngine) -> list[str]:
     return seen
 
 
-async def test_waiting_for_a_run_settled_here_ends_at_once_and_asks_little(running) -> None:
+async def test_waiting_for_a_run_settled_here_ends_at_once_and_asks_little(
+    running, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the fallback poll pushed out to 60 s, only the commit's wake-up can end the wait in time: the
+    test does not depend on how fast the machine or the database answers."""
     engine, run_id = running
     seen = _count_selects(engine)
+    real = wakeup.wait_until
 
-    committed = 0.0
+    async def no_early_poll(run: Any, check: Any, *, timeout: float, **_: Any) -> Any:
+        return await real(run, check, timeout=timeout, first=60, cap=60)
+
+    monkeypatch.setattr(wakeup, "wait_until", no_early_poll)
 
     async def settle_later() -> None:
-        nonlocal committed
-        # just after the fallback poll at about 0.62 s: the next one is about 0.6 s away
-        await asyncio.sleep(0.7)
+        await asyncio.sleep(0.2)
         await _settle(engine, run_id, notify=True)
-        committed = time.monotonic()
 
     task = asyncio.create_task(settle_later())
-    await queue.wait_settled(engine, run_id, timeout_seconds=5)
-    done = time.monotonic()
+    started = time.monotonic()
+    await queue.wait_settled(engine, run_id, timeout_seconds=30)
     await task
-    # measured from the commit, so a slow runner's commit does not count against the wake-up
-    assert done - committed < 0.3  # woken by the commit, not by the next poll
-    assert len(seen) <= 10  # the old 20 ms poll asked about 35 times
+    assert time.monotonic() - started < 25  # woken by the commit: the first poll would be at 60 s
+    async with AsyncSession(engine) as s:
+        assert (await s.get(SystemRun, run_id)).status == "completed"  # type: ignore[union-attr]
+    assert len(seen) <= 4  # one look before, one after the wake-up
 
 
 async def test_a_run_settled_in_another_process_is_found_by_the_fallback_poll(running) -> None:
