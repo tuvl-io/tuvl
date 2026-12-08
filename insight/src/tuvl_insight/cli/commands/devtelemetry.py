@@ -30,13 +30,6 @@ def set_cmd(
             help="What the events say about you: initials (default) or full (name and email)",
         ),
     ] = None,
-    token_env: Annotated[
-        str | None,
-        typer.Option(
-            "--token-env",
-            help=f"Environment variable that overrides your registered token (default {devtelemetry.DEFAULT_TOKEN_ENV})",
-        ),
-    ] = None,
     commands: Annotated[
         bool | None,
         typer.Option("--commands/--no-commands", help="Also send one event per command run"),
@@ -58,9 +51,7 @@ def set_cmd(
     """Turn developer telemetry on, off or change it. Commit the file; your token stays in your own config folder."""
     project = project_dir.resolve()
     config = devtelemetry.load(project) or devtelemetry.Config()
-    if server is None and not (
-        off or forget or rotate or identity or token_env or commands is not None
-    ):
+    if server is None and not (off or forget or rotate or identity or commands is not None):
         console.print(
             "[red]Nothing to change.[/red] Give the collector's address, or --off, --identity, --forget."
         )
@@ -87,11 +78,9 @@ def set_cmd(
         config.enabled = False
     if identity is not None:
         config.identity = identity
-    if token_env is not None:
-        config.token_env = token_env
     if commands is not None:
         config.commands = commands
-    if server is None and not (off or identity or token_env or commands is not None):
+    if server is None and not (off or identity or commands is not None):
         return
     try:
         path = devtelemetry.save(project, config)
@@ -101,7 +90,7 @@ def set_cmd(
     state = "[green]on[/green]" if config.enabled else "[yellow]off[/yellow]"
     console.print(f"Developer telemetry is {state}  [dim]{path.relative_to(project)}[/dim]")
     if config.enabled:
-        token, source = devtelemetry.token_for(config)
+        token, _ = devtelemetry.token_for(project, config)
         console.print(
             f"  collector {escape(config.server)}; the events say [bold]{config.identity}[/bold]"
         )
@@ -137,6 +126,14 @@ def register_cmd(
             "[red]No collector is configured.[/red] Run [bold]tuvl set dev-telemetry <address>[/bold] first."
         )
         raise typer.Exit(2)
+    if config.problem:
+        console.print(f"[red]{escape(config.server)}: {escape(config.problem)}[/red]")
+        raise typer.Exit(2)
+    # the address comes from a file in the checkout: registering is where the developer accepts it
+    console.print(
+        f"Registering at [bold]{escape(config.server)}[/bold] "
+        f"[dim](from {devtelemetry.CONFIG})[/dim]: your name, email and the join code go there."
+    )
     name = name or typer.prompt(
         "  Your name", default=gitutil.config_get(project, "user.name") or ""
     )
@@ -145,9 +142,7 @@ def register_cmd(
     )
     code = code or typer.prompt("  The team's join code", hide_input=True)
     try:
-        developer = devtelemetry.register(
-            config.server, name=name, email=email, team_code=code, token_env=config.token_env
-        )
+        developer = devtelemetry.register(config.server, name=name, email=email, team_code=code)
     except devtelemetry.TelemetryError as exc:
         console.print(f"[red]Could not register:[/red] {escape(str(exc))}")
         raise typer.Exit(1) from exc
@@ -178,6 +173,8 @@ def show_cmd(
         f"Developer telemetry is {'[green]on[/green]' if data['enabled'] else '[yellow]off[/yellow]'}"
     )
     console.print(f"  collector  {escape(data['server']) or '-'}")
+    if data["problem"]:
+        console.print(f"             [red]not used: {escape(data['problem'])}[/red]")
     mine = data["local"]
     shown = mine["initials"] or "-"
     if data["identity"] == "full" and mine["name"]:
@@ -199,6 +196,11 @@ def show_cmd(
     else:
         console.print(
             "  you        [yellow]not registered[/yellow]: run [bold]tuvl register developer[/bold]"
+        )
+    if data["env_token_unused"]:
+        console.print(
+            f"             {devtelemetry.TOKEN_ENV} is set and not used: it is sent only to the collector that "
+            f"{devtelemetry.SERVER_ENV} names in your own environment (not in the project's .env)"
         )
     when = (
         time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(data["last_ok"]))

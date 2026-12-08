@@ -10,6 +10,8 @@ automatically; production fails closed and points the operator here.
   ``--write``.
 * ``tuvl generate key --type bundle-sign|bundle-encrypt`` — an Ed25519 or X25519
   keypair for ``tuvl ship --format bundle``, as raw 32-byte keys in base64.
+* ``tuvl generate key --type oidc-rsa`` — the RSA key an OpenID provider signs RS256 ID
+  tokens with (``TUVL_OIDC_RSA_KEY``).
 """
 
 from __future__ import annotations
@@ -133,7 +135,8 @@ def generate_cmd(
     key_type: str = typer.Option(
         "signing",
         "--type",
-        help="signing (TUVL_SIGNING_KEY for access tokens), bundle-sign (Ed25519 keypair) or "
+        help="signing (TUVL_SIGNING_KEY for access tokens), oidc-rsa (TUVL_OIDC_RSA_KEY for an "
+        "OpenID provider's RS256 ID tokens), bundle-sign (Ed25519 keypair) or "
         "bundle-encrypt (X25519 keypair) for `tuvl ship --format bundle`.",
     ),
     out: Path | None = typer.Option(
@@ -149,20 +152,29 @@ def generate_cmd(
     if key_type in _BUNDLE_TYPES:
         _bundle_key(key_type, write=write, force=force, out=out, as_json=as_json)
         return
-    if key_type != "signing":
-        console.print("[red]--type is signing, bundle-sign or bundle-encrypt.[/red]")
+    if key_type not in ("signing", "oidc-rsa"):
+        console.print("[red]--type is signing, oidc-rsa, bundle-sign or bundle-encrypt.[/red]")
         raise typer.Exit(2)
-    key_hex = _generate_hex()
-    env_line = f"{_ENV_VAR}={key_hex}"
+    env_var = _ENV_VAR
+    if key_type == "oidc-rsa":
+        from tuvl.core.oidc.keys import ENV_VAR as RSA_ENV_VAR
+        from tuvl.core.oidc.keys import generate_pem
+
+        env_var = RSA_ENV_VAR
+        key_value = '"' + generate_pem().strip().replace("\n", "\\n") + '"'
+    else:
+        key_value = _generate_hex()
+    env_line = f"{env_var}={key_value}"
 
     if not write:
+        # Plain write: Rich would wrap and box the line, and the copied value would not parse.
+        typer.echo(env_line)
         console.print(
             Panel(
-                f"[bold]{env_line}[/bold]\n\n"
-                "[dim]Add this line to your project .env, then run `tuvl serve app`.\n"
+                "[dim]Add the line above to your project .env, then run `tuvl serve app`.\n"
                 "Keep it secret and stable — changing it invalidates all existing "
                 "tokens.[/dim]",
-                title="[green]Signing key[/green]",
+                title=f"[green]{env_var}[/green]",
                 border_style="green",
             )
         )
@@ -171,16 +183,16 @@ def generate_cmd(
     env_path = (project_dir / ".env").resolve()
     existing = env_path.read_text() if env_path.exists() else ""
     lines = existing.splitlines()
-    has_key = any(line.strip().startswith(f"{_ENV_VAR}=") for line in lines)
+    has_key = any(line.strip().startswith(f"{env_var}=") for line in lines)
 
     if has_key and not force:
         console.print(
-            f"[red]{_ENV_VAR} is already set in {env_path}. Re-run with --force to overwrite.[/red]"
+            f"[red]{env_var} is already set in {env_path}. Re-run with --force to overwrite.[/red]"
         )
         raise typer.Exit(1)
 
     if has_key:
-        lines = [env_line if line.strip().startswith(f"{_ENV_VAR}=") else line for line in lines]
+        lines = [env_line if line.strip().startswith(f"{env_var}=") else line for line in lines]
         new_content = "\n".join(lines) + "\n"
     else:
         sep = "" if existing == "" or existing.endswith("\n") else "\n"
@@ -193,7 +205,7 @@ def generate_cmd(
 
     console.print(
         Panel(
-            f"[green]✓[/green] Wrote {_ENV_VAR} to [bold]{env_path}[/bold]\n"
+            f"[green]✓[/green] Wrote {env_var} to [bold]{env_path}[/bold]\n"
             "[dim]Keep it secret and stable — changing it invalidates all existing "
             "tokens.[/dim]",
             border_style="green",

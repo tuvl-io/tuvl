@@ -128,8 +128,10 @@ async def _database_unreachable(exc: PostgresStartupError) -> None:
         raise exc
     import signal as _signal
 
+    # only the reloader of ``tuvl dev``, which marks its children: another parent (make, a wrapper
+    # script, an IDE's runner) is not ours to stop
     parent = os.getppid()
-    if parent and parent != 1:
+    if os.environ.get("TUVL_DEV_RELOADER") == "1" and parent and parent != 1:
         os.kill(parent, _signal.SIGTERM)
     os._exit(1)
 
@@ -143,6 +145,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         project=settings.project_dir,
         db=f"{settings.postgres_host}:{settings.postgres_port}/{settings.postgres_db}",
     )
+    config_problem = settings.project_config_error()
+    if config_problem and settings.is_production:
+        raise RuntimeError(f"refusing to start — {config_problem}")
     if not settings.env_is_known:
         logger.warning(
             "settings.unknown_env",
@@ -165,9 +170,23 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from tuvl.core.auth.keys import get_key_manager
 
     get_key_manager()
+    if settings.tuvl_oidc_issuer:
+        from tuvl.core.oidc.keys import get_rsa_key
+        from tuvl.core.oidc.service import check_issuer
+
+        check_issuer()
+        get_rsa_key()
 
     logger.info("Loading all configurations")
-    load_all_configs(include_dev_documents=not settings.is_production)
+    load_all_configs(
+        include_dev_documents=not settings.is_production, strict=settings.is_production
+    )
+    from tuvl import storage
+
+    storage.check_local_roots()
+    from tuvl.core.oidc.connector import check_providers_loaded
+
+    check_providers_loaded()
 
     # Integrity-pinned external artifact sources (config.yaml artifact_sources).
     from tuvl.core.artifacts.external import load_external_artifacts
@@ -194,6 +213,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     logger.info("Running deployment mode pre-flight check")
     await run_pre_flight()
+    if settings.tuvl_oidc_issuer:
+        import tuvl.core.bootstrap as bootstrap
+
+        if bootstrap.LOCKED_DEPLOYMENT_MODE == "multi_tenant":
+            raise RuntimeError(
+                "TUVL_OIDC_ISSUER is set, but the OpenID provider serves one directory and this "
+                "deployment is multi_tenant: run the central IAM as a single-tenant application"
+            )
 
     # Conditionally append the tenant log processor to the structlog pipeline.
     # Must run after run_pre_flight() has set LOCKED_DEPLOYMENT_MODE.
@@ -211,9 +238,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     except PostgresStartupError as exc:
         await _database_unreachable(exc)
 
-    from tuvl.core.datasources.rls import warn_if_role_bypasses_rls
+    from tuvl.core.datasources.rls import check_tenant_isolation_at_boot
 
-    await warn_if_role_bypasses_rls()
+    await check_tenant_isolation_at_boot(production=settings.is_production)
 
     logger.info("Syncing model versions to DB")
     from tuvl.core.models.model_version import sync_model_versions
@@ -224,6 +251,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from tuvl.core.auth.seed import seed_iam_at_boot
 
     await seed_iam_at_boot()
+
+    # A module of a central tuvl IAM sends it the roles it can be given there, without waiting on it.
+    from tuvl.core.oidc.connector import publish_at_boot, tuvl_providers
+
+    if tuvl_providers():
+        app.state.oidc_publish = asyncio.create_task(publish_at_boot())
 
     # DB-source artifact rows merge below file-source precedence.
     from tuvl.core.artifacts.db import merge_db_artifacts
@@ -279,6 +312,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await _aclose_http_clients()
     await _llm.aclose()
     await _webhook_dispatcher.aclose()
+    from tuvl import storage as _storage
+
+    await _storage.close_all()
+    publishing = getattr(app.state, "oidc_publish", None)
+    if publishing is not None:
+        publishing.cancel()
+        await asyncio.gather(publishing, return_exceptions=True)
     await close_redis()
     await close_db()
     app.state.shut_down = True
@@ -330,6 +370,12 @@ def create_app(*, bundle: Any = None) -> FastAPI:
         FastAPIInstrumentor.instrument_app(app)
         logger.info("FastAPI OpenTelemetry instrumentation active")
 
+    from tuvl.core.oidc.admin import admin_router as oidc_admin_router
+    from tuvl.core.oidc.router import router as oidc_router
+
+    oidc_routers = (
+        (("auth", oidc_router), ("iam", oidc_admin_router)) if settings.tuvl_oidc_issuer else ()
+    )
     for group, router in (
         ("system", system_router),
         ("auth", auth_router),
@@ -340,6 +386,7 @@ def create_app(*, bundle: Any = None) -> FastAPI:
         ("admin", admin_router),
         ("artifacts", artifacts_router),
         ("runs", runs_router),
+        *oidc_routers,
     ):
         if group in exposed:
             app.include_router(router, include_in_schema=system_in_docs)
@@ -356,11 +403,39 @@ def create_app(*, bundle: Any = None) -> FastAPI:
         )
 
     if settings.tuvl_max_body_bytes > 0:
-        app.add_middleware(BodyLimitMiddleware, limit=settings.tuvl_max_body_bytes)
+        app.add_middleware(
+            BodyLimitMiddleware,
+            limit=settings.tuvl_max_body_bytes,
+            uncapped=("/dev",) if settings.tuvl_dev_mode else (),
+        )
 
     install_cors(app)  # last: outermost, so preflights and refusals carry the CORS headers
     _meta_routes(app, system_in_docs)
     return app
+
+
+def _unhealthy_loops(app: FastAPI) -> dict[str, str]:
+    """The scheduler and the webhook dispatcher, where this process runs them and one is ``stopped``
+    (its task ended on an error) or ``stalled`` (it has not come round for the stall time)."""
+    from tuvl.core.engine import scheduler
+    from tuvl.webhooks import dispatcher
+
+    out: dict[str, str] = {}
+    loops = (
+        ("scheduler", "workflow_scheduler", scheduler),
+        ("webhooks", "webhook_dispatcher", dispatcher),
+    )
+    for name, attribute, module in loops:
+        task = getattr(app.state, attribute, None)
+        if task is None:
+            continue
+        if task.done():
+            # the scheduler ends by itself where no workflow has a schedule
+            if task.cancelled() or task.exception() is not None:
+                out[name] = "stopped"
+        elif module.loop_state(settings.tuvl_worker_stall_seconds) == "stalled":
+            out[name] = "stalled"
+    return out
 
 
 def _meta_routes(app: FastAPI, system_in_docs: bool) -> None:
@@ -391,8 +466,9 @@ def _meta_routes(app: FastAPI, system_in_docs: bool) -> None:
         response_model=None,
     )
     async def health() -> JSONResponse:
-        """Whether this process should be restarted: 503 only when the worker's poll loop is gone or stuck.
-        A database outage does not fail it (that is ``/ready``): restarting would not help."""
+        """Whether this process should be restarted: 503 only when one of its loops is gone or stuck (the
+        worker's poll, the scheduler, the webhook dispatcher). A database outage does not fail it (that is
+        ``/ready``): restarting would not help."""
         from tuvl.core.models.requirements import MODEL_STATUS
         from tuvl.runtime import host as host_module
         from tuvl.runtime.decision import health as decision_health
@@ -403,6 +479,8 @@ def _meta_routes(app: FastAPI, system_in_docs: bool) -> None:
             state = host.worker_state(settings.tuvl_worker_stall_seconds)
             if state in ("stopped", "stalled"):
                 return JSONResponse({"status": "unhealthy", "worker": state}, status_code=503)
+        for loop, state in _unhealthy_loops(app).items():
+            return JSONResponse({"status": "unhealthy", loop: state}, status_code=503)
         models = decision_health()
         if models:
             report["decision_models"] = models

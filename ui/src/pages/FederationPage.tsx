@@ -11,6 +11,7 @@ import {
   useDeleteFederationProvider,
 } from '../queries'
 import type { FederationProviderConfig } from '../types'
+import { DEFAULT_FEDERATION_FORM, type FederationForm, configToForm, formToConfig } from './forms/federation'
 
 // ── Provider presets ──────────────────────────────────────────────────────────
 
@@ -94,22 +95,7 @@ function YamlPanel({ obj, advanced, onAdvancedChange, onFormChange, onSave, save
     try {
       const parsed = parseYaml<FederationYamlDoc>(text)
       if (parsed && typeof parsed === 'object') {
-        onFormChange({
-          name: String(parsed?.metadata?.name ?? ''),
-          description: String(parsed?.metadata?.description ?? ''),
-          enabled: parsed?.enabled !== false,
-          provider: String(parsed?.spec?.provider ?? 'google'),
-          clientId: String(parsed?.spec?.client_id ?? ''),
-          clientSecret: String(parsed?.spec?.client_secret ?? ''),
-          scope: String(parsed?.spec?.scope ?? ''),
-          authUrl: String(parsed?.spec?.auth_url ?? ''),
-          tokenUrl: String(parsed?.spec?.token_url ?? ''),
-          userinfoUrl: String(parsed?.spec?.userinfo_url ?? ''),
-          tenantId: String(parsed?.spec?.tenant_id ?? ''),
-          allowedDomains: Array.isArray(parsed?.spec?.allowed_domains)
-            ? (parsed.spec?.allowed_domains as string[])
-            : [],
-        })
+        onFormChange(configToForm(parsed as FederationProviderConfig))
       }
       setParseError(null)
     } catch (e: unknown) {
@@ -196,80 +182,12 @@ function YamlPanel({ obj, advanced, onAdvancedChange, onFormChange, onSave, save
 
 // ── Form state ────────────────────────────────────────────────────────────────
 
-interface FormState {
-  name: string
-  description: string
-  enabled: boolean
-  provider: string
-  clientId: string
-  clientSecret: string
-  scope: string
-  authUrl: string
-  tokenUrl: string
-  userinfoUrl: string
-  tenantId: string
-  allowedDomains: string[]
-}
-
-const DEFAULT_FORM: FormState = {
-  name: '',
-  description: '',
-  enabled: true,
-  provider: 'google',
-  clientId: '',
-  clientSecret: '',
-  scope: '',
-  authUrl: '',
-  tokenUrl: '',
-  userinfoUrl: '',
-  tenantId: '',
-  allowedDomains: [],
-}
+type FormState = FederationForm
+const DEFAULT_FORM = DEFAULT_FEDERATION_FORM
 
 function withPreset(f: FormState): FormState {
   const preset = PRESETS[f.provider]
   return preset ? { ...f, scope: f.scope || preset.scope || '', name: f.name || f.provider } : f
-}
-
-function configToForm(cfg: FederationProviderConfig): FormState {
-  return {
-    name: cfg.metadata.name,
-    description: cfg.metadata.description ?? '',
-    enabled: cfg.enabled !== false,
-    provider: cfg.spec.provider,
-    clientId: cfg.spec.client_id,
-    clientSecret: cfg.spec.client_secret,
-    scope: cfg.spec.scope ?? '',
-    authUrl: cfg.spec.auth_url ?? '',
-    tokenUrl: cfg.spec.token_url ?? '',
-    userinfoUrl: cfg.spec.userinfo_url ?? '',
-    tenantId: cfg.spec.tenant_id ?? '',
-    allowedDomains: cfg.spec.allowed_domains ?? [],
-  }
-}
-
-function formToConfig(f: FormState): FederationProviderConfig {
-  const spec: FederationProviderConfig['spec'] = {
-    provider: f.provider,
-    client_id: f.clientId,
-    client_secret: f.clientSecret,
-  }
-  if (f.scope) spec.scope = f.scope
-  if (f.authUrl) spec.auth_url = f.authUrl
-  if (f.tokenUrl) spec.token_url = f.tokenUrl
-  if (f.userinfoUrl) spec.userinfo_url = f.userinfoUrl
-  if (f.tenantId) spec.tenant_id = f.tenantId
-  if (f.allowedDomains.length) spec.allowed_domains = f.allowedDomains
-  return {
-    kind: 'FederationProvider',
-    version: 'v1',
-    enabled: f.enabled,
-    metadata: {
-      name: f.name.trim().replace(/\s+/g, '_').toLowerCase(),
-      ...(f.description ? { description: f.description } : {}),
-    },
-    spec,
-  }
 }
 
 // ── Domain tag input ──────────────────────────────────────────────────────────
@@ -365,8 +283,8 @@ function ProviderForm({
   const del = useDeleteFederationProvider()
 
   const [form, setForm] = useState<FormState>(() => (existingName ? DEFAULT_FORM : withPreset(DEFAULT_FORM)))
-  const [loaded, setLoaded] = useState<FederationProviderConfig | undefined>(undefined)
   const [savedForm, setSavedForm] = useState<FormState>(DEFAULT_FORM)
+  const [loaded, setLoaded] = useState<FederationProviderConfig | undefined>(undefined)
   const [error, setError] = useState<string | null>(null)
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saved'>('idle')
   const [yamlAdvanced, setYamlAdvanced] = useState(false)
@@ -403,16 +321,17 @@ function ProviderForm({
     if (!form.clientSecret.trim()) { setError('Client secret is required.'); return }
 
     const cfg = formToConfig(form)
-    const filename = `${cfg.metadata.name}.yaml`
+    // the API takes the provider name; it adds the .yaml itself
+    const name = cfg.metadata.name
     try {
-      await save.mutateAsync({ name: filename, body: cfg })
+      await save.mutateAsync({ name, body: cfg })
       setSavedForm(form)
       setSaveStatus('saved')
       if (savedTimerRef.current) clearTimeout(savedTimerRef.current)
       savedTimerRef.current = setTimeout(() => setSaveStatus('idle'), 2500)
-      onSaved(filename)
-    } catch {
-      setError('Failed to save. Is the engine running?')
+      onSaved(name)
+    } catch (e: unknown) {
+      setError(e instanceof Error && e.message ? `Not saved: ${e.message}` : 'Failed to save. Is the engine running?')
     }
   }
 
@@ -464,6 +383,7 @@ function ProviderForm({
                   <option value="github">GitHub</option>
                   <option value="microsoft">Microsoft / Azure AD</option>
                   <option value="custom">Custom OAuth2</option>
+                  <option value="tuvl">tuvl</option>
                 </select>
               </div>
 
@@ -661,8 +581,7 @@ export function FederationPage() {
     setIsNew(true)
   }
 
-  const handleSaved = (filename: string) => {
-    const name = filename.replace(/\.yaml$/, '')
+  const handleSaved = (name: string) => {
     setIsNew(false)
     setSelected(name)
   }
@@ -728,7 +647,7 @@ export function FederationPage() {
           )}
           {showForm && (
             <ProviderForm
-              existingName={selected ? `${selected}.yaml` : undefined}
+              existingName={selected ?? undefined}
               onSaved={handleSaved}
               onDeleted={handleDeleted}
               onCancel={() => { setIsNew(false); if (!selected) setSelected(null) }}

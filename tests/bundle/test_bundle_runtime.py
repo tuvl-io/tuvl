@@ -240,6 +240,34 @@ def test_an_extract_dir_others_can_read_is_refused(bundle_file: Path, tmp_path: 
         BundleRuntime.prepare(bundle_file, verify_key=VERIFY, decrypt_key=DECRYPT, extract_dir=dest)
 
 
+def test_without_owner_ids_a_given_extract_dir_is_still_checked(
+    bundle_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tuvl.bundle.runtime import _private_dir
+
+    monkeypatch.delattr(os, "getuid", raising=False)
+    monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
+    shared = tmp_path / "shared"
+    shared.mkdir(mode=0o755)
+    shared.chmod(0o755)
+    assert _private_dir(shared) == (shared, False)
+    (tmp_path / "full").mkdir()
+    (tmp_path / "full" / "x").write_text("x")
+    (tmp_path / "file").write_text("x")
+    for bad, reason in (("full", "not empty"), ("file", "not a directory")):
+        with pytest.raises(BundleError, match=reason):
+            _private_dir(tmp_path / bad)
+    if hasattr(os, "symlink"):
+        (tmp_path / "link").symlink_to(shared, target_is_directory=True)
+        with pytest.raises(BundleError, match="symlink"):
+            _private_dir(tmp_path / "link")
+    bundle = BundleRuntime.prepare(
+        bundle_file, verify_key=VERIFY, decrypt_key=DECRYPT, extract_dir=shared
+    )
+    bundle.cleanup()
+    assert (shared / "workflows" / "screen.yaml").exists()
+
+
 def test_a_given_extract_dir_is_left_to_the_caller(bundle_file: Path, tmp_path: Path) -> None:
     dest = tmp_path / "mine"
     bundle = BundleRuntime.prepare(
@@ -304,6 +332,52 @@ async def test_start_reads_only_the_given_environment(
     assert expand_env("${APP_TOKEN}") == "decoy-from-os-environ"
     assert settings.tuvl_project_dir == project_before
     assert not prepared.extract_dir.exists()
+
+
+async def test_a_bundle_does_not_see_the_cached_oidc_rsa_key(
+    bundle_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    from tuvl.core.oidc import keys
+
+    def pem() -> str:
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        return key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        ).decode()
+
+    cached = keys.RSAKey(
+        rsa.generate_private_key(public_exponent=65537, key_size=2048), ephemeral=True
+    )
+    original = keys.swap_rsa_key(cached)
+    try:
+        first = BundleRuntime.prepare(bundle_file, verify_key=VERIFY, decrypt_key=DECRYPT)
+        running = first.start(env=runtime_env(TUVL_OIDC_RSA_KEY=pem()))
+        try:
+            assert keys._key is None
+            assert keys.get_rsa_key().kid != cached.kid
+        finally:
+            await running.close()
+        assert keys.get_rsa_key() is cached
+
+        second = BundleRuntime.prepare(bundle_file, verify_key=VERIFY, decrypt_key=DECRYPT)
+        seen: list[Any] = []
+
+        def failing(*_a: Any, **_k: Any) -> Any:
+            seen.append(keys._key)
+            raise RuntimeError("app failed")
+
+        monkeypatch.setattr("tuvl.core.app.create_app", failing)
+        with pytest.raises(RuntimeError, match="app failed"):
+            second.start(env=runtime_env())
+        second.cleanup()
+        assert seen == [None] and keys.get_rsa_key() is cached
+    finally:
+        keys.swap_rsa_key(original)
 
 
 async def test_no_dev_routes_in_a_bundle_app(prepared: Any) -> None:

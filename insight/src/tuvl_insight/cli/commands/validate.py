@@ -27,7 +27,7 @@ from tuvl.core.bootstrap import VALID_DEPLOYMENT_MODES
 from tuvl.core.config_loader import PROCESS_ORDER as _RUNTIME_KINDS
 from tuvl.core.config_loader import SKIP_KINDS as _RUNTIME_SKIP_KINDS
 from tuvl.core.config_loader import walk_yaml_files
-from tuvl.core.engine.guardrails import GUARDRAIL_CHECKS
+from tuvl.core.engine.guardrails import GUARDRAIL_CHECKS, spec_problems
 from tuvl.core.models.loader import TYPE_MAP
 from tuvl.core.system_config import (
     API_DOCS_MODES,
@@ -50,6 +50,7 @@ _LLM_KIND = "AgentModel"
 _EMBEDDING_KINDS = ("EmbeddingRegistry", "EmbeddingConfig")
 _COLLECTION_KINDS = ("CollectionRegistry", "CollectionConfig")
 _FEDERATION_KIND = "FederationProvider"
+_OIDC_CLIENT_KIND = "OIDCClient"
 _ROLE_SEED_KIND = "RoleSeed"
 _ENV_CONFIG_KIND = "EnvConfig"
 _STORAGE_KIND = "Storage"
@@ -641,8 +642,11 @@ def _validate_federation(files: list[Path], project_dir: Path, result: ValidateR
     """Kind-recognition + shape check for ``FederationProvider`` YAMLs
     (TD-14 — previously unvalidated). Returns known provider names."""
     known: set[str] = set()
+    defined_in: dict[str, str] = {}
     for yf in sorted(files):
         label = _label(project_dir, yf)
+        if yf.name.endswith((".yaml.yaml", ".yml.yaml")):
+            result.warn(label, f"file name ends in {yf.suffixes[-2]}.yaml; rename it to one .yaml")
         data, err = _load_yaml(yf)
         if err:
             result.error(label, err)
@@ -663,12 +667,57 @@ def _validate_federation(files: list[Path], project_dir: Path, result: ValidateR
             result.error(label, "metadata.name is required")
             continue
         known.add(name)
+        if name in defined_in:
+            result.error(
+                label,
+                f"[{name}] is also defined in {defined_in[name]}; the engine loads only one of them, "
+                "so delete or rename one",
+            )
+        defined_in.setdefault(name, label)
 
         spec = data.get("spec") or {}
         if not spec.get("provider"):
             result.warn(label, f"[{name}] spec.provider not set")
+        from tuvl.core.auth.federation_loader import provider_problems
+
+        for problem in provider_problems(data):
+            result.error(label, f"[{name}] {problem}")
 
     return known
+
+
+def _validate_oidc_clients(files: list[Path], project_dir: Path, result: ValidateResult) -> None:
+    """``OIDCClient`` documents (applications signing in through this OpenID provider)."""
+    from tuvl.core.oidc.clients import client_problems
+
+    seen: dict[str, str] = {}
+    for yf in sorted(files):
+        label = _label(project_dir, yf)
+        data, err = _load_yaml(yf)
+        if err:
+            result.error(label, err)
+            continue
+        if not isinstance(data, dict):
+            result.error(label, "File does not parse to a YAML mapping")
+            continue
+        checked = dict(data)
+        spec = checked.get("spec")
+        if isinstance(spec, dict) and "${" in str(spec.get("client_secret", "")):
+            # the value arrives from the environment; only its length can be judged then
+            checked["spec"] = {**spec, "client_secret": "x" * 16}
+        for problem in client_problems(checked):
+            result.error(label, problem)
+        name = (data.get("metadata") or {}).get("name")
+        if isinstance(name, str):
+            if name in seen:
+                result.error(label, f"client '{name}' is also defined in {seen[name]}")
+            seen[name] = label
+        if (
+            isinstance(spec, dict)
+            and spec.get("client_secret")
+            and "${" not in str(spec["client_secret"])
+        ):
+            result.error(label, "spec.client_secret holds a value; use a ${VAR} reference")
 
 
 def _validate_role_seeds(files: list[Path], project_dir: Path, result: ValidateResult) -> None:
@@ -986,6 +1035,12 @@ def _validate_artifacts(
                     result.error(label, f"[{name}] checks[{i}]: max_chars requires 'limit'")
                 elif ck == "json_schema" and not isinstance(check.get("schema"), dict):
                     result.error(label, f"[{name}] checks[{i}]: json_schema requires 'schema'")
+                else:
+                    # whatever else the engine would refuse at load (a keyword it does not apply, …)
+                    for problem in spec_problems({"checks": [check]}):
+                        result.error(
+                            label, f"[{name}] {problem.replace('checks[0]', f'checks[{i}]')}"
+                        )
         version = (data.get("metadata") or {}).get("version", 1)
         _record(label, str(name), str(type_), version if isinstance(version, int) else 1)
 
@@ -1316,6 +1371,8 @@ def run_validation(
 
             _step("[dim]• Checking federation providers…[/dim]")
             _validate_federation(by_kind.get(_FEDERATION_KIND, []), project_dir, result)
+
+            _validate_oidc_clients(by_kind.get(_OIDC_CLIENT_KIND, []), project_dir, result)
 
             _step("[dim]• Checking role seeds…[/dim]")
             _validate_role_seeds(by_kind.get(_ROLE_SEED_KIND, []), project_dir, result)

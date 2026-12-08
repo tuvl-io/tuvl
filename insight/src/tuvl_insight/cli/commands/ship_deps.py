@@ -21,6 +21,7 @@ from typing import Any
 
 import yaml
 
+from tuvl.core.config_loader import OUTSIDE_TEXT_DIRS
 from tuvl.extras import EXTRAS
 
 _SKIP_DIRS = {".venv", "venv", "node_modules", "deploy", "__pycache__", ".git", ".tuvl"}
@@ -53,6 +54,8 @@ def _yaml_docs(project_dir: Path) -> list[tuple[Path, dict[str, Any]]]:
     for path in sorted(project_dir.rglob("*.y*ml")):
         rel = path.relative_to(project_dir)
         if path.suffix not in {".yaml", ".yml"} or _SKIP_DIRS & set(rel.parts):
+            continue
+        if rel.parts[0] in OUTSIDE_TEXT_DIRS:
             continue
         try:
             data = yaml.safe_load(path.read_text())

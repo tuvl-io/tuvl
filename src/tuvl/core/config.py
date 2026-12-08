@@ -90,6 +90,23 @@ class Settings(BaseSettings):
             logger.warning("Could not parse config.yaml", error=exc)
             return {}
 
+    def project_config_error(self) -> str | None:
+        """Why ``config.yaml`` cannot be used as written, or ``None`` (also when there is none).
+
+        Reading it never raises (the CLI works on a project that is being fixed): a file that does not
+        parse is ignored with a warning, and with it ``artifact_sources``, ``dirs`` and
+        ``vector_datasource``. A production server asks here and refuses to start."""
+        cfg_path = self.project_dir / "config.yaml"
+        if not cfg_path.exists():
+            return None
+        try:
+            data = yaml.safe_load(cfg_path.read_text()) or {}
+        except (OSError, yaml.YAMLError) as exc:
+            return f"config.yaml cannot be read: {exc}"
+        if not isinstance(data, dict) or data.get("kind") != "ProjectConfig":
+            return "config.yaml is not a ProjectConfig document"
+        return None
+
     def dir_for(self, kind: str) -> Path:
         """Return the absolute directory path for a config kind.
 
@@ -233,8 +250,8 @@ class Settings(BaseSettings):
     tuvl_run_retention_days: int = 0
     #: ``/health`` fails when the worker has made no poll attempt for this long (a hung loop, not a database outage)
     tuvl_worker_stall_seconds: float = 300.0
-    #: Largest request body (JSON, not multipart: those are bounded by the trigger's upload settings) in
-    #: bytes; larger is 413. 0 turns the cap off.
+    #: Largest request body in bytes; larger is 413. An upload to a trigger is bounded by the trigger's
+    #: upload settings instead. 0 turns the cap off.
     tuvl_max_body_bytes: int = 1_048_576
     #: Whether a run's error text goes to an anonymous caller (no token, public trigger). Unset: only in dev
     #: mode; otherwise the caller gets the error type and the run id, and the text stays in the journal.
@@ -292,6 +309,18 @@ class Settings(BaseSettings):
     # Localhost (127.0.0.0/8, ::1) is always allowed regardless of this value.
     # Example: "192.168.1.0/24,10.0.0.5"
     tuvl_allowed_hosts: str = ""
+    # ── OpenID provider (central IAM) ────────────────────────────────
+    #: This engine's public address as an OpenID provider (``https://iam.corp.example``); empty: not a provider.
+    #: Clients are the project's ``kind: OIDCClient`` documents.
+    tuvl_oidc_issuer: str = ""
+    #: How long a browser stays signed in at the provider, and how long it may sit idle (0: no idle limit).
+    tuvl_oidc_session_hours: int = 12
+    tuvl_oidc_session_idle_minutes: int = 120
+    #: Lifetime of the access and ID tokens a client receives; refresh tokens live while the session does,
+    #: at most this many days.
+    tuvl_oidc_access_token_seconds: int = 600
+    tuvl_oidc_refresh_token_days: int = 14
+
     # ── OAuth2 / Federation ─────────────────────────────────────────
     # Public base URL used to construct OAuth2 redirect_uri values.
     # Must match what you register in the provider's console.

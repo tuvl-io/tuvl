@@ -521,10 +521,7 @@ async def test_developer_telemetry_is_set_registered_and_read_from_insight(
             "/dev/dev-telemetry", json={"enabled": True, "server": url, "identity": "full"}
         )
         assert saved.status_code == 200 and saved.json()["identity"] == "full"
-        assert (
-            "token_env: TUVL_DEV_TELEMETRY_TOKEN"
-            in (project / ".tuvl" / "dev-telemetry.yaml").read_text()
-        )
+        assert "token_env" not in (project / ".tuvl" / "dev-telemetry.yaml").read_text()
         wrong = await client.post(
             "/dev/dev-telemetry/register",
             json={"name": "Ada", "email": "a@b.c", "team_code": "nope"},

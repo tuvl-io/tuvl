@@ -258,6 +258,7 @@ async def release(
     }
     if status in TERMINAL_STATUSES:
         values["finished_at"] = _now(session)
+        values["control"] = None  # an abort is cleared by the transaction that ends the run
     result = await _execute(
         session,
         sa.update(_RUNS)
@@ -437,9 +438,11 @@ class Worker:
         if tenant is None:
             await self.executor(run_id, lease)
             return
+        from tuvl.core.artifacts.db import ensure_tenant_artifacts
         from tuvl.tenancy import tenant_scope
 
         with tenant_scope(tenant):
+            await ensure_tenant_artifacts()  # its uploads, which the run's agents may refer to
             await self.executor(run_id, lease)
 
     async def keep_alive(self, lease: Lease) -> None:

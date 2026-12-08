@@ -88,6 +88,10 @@ class UpdateUserRequest(BaseModel):
         default=None,
         description="Set to false to disable login, true to re-enable.",
     )
+    email_verified: bool | None = Field(
+        default=None,
+        description="Vouch for the address (true) or not: an OpenID provider sends it as email_verified.",
+    )
 
 
 class CreateRoleRequest(BaseModel):
@@ -124,6 +128,7 @@ class UserResponse(BaseModel):
     first_name: str | None
     last_name: str | None
     is_active: bool
+    email_verified: bool = False
     roles: list[str]
 
 
@@ -222,14 +227,37 @@ async def login(
 
     After 5 wrong passwords a login waits 2, 4, 8 ... seconds (up to 15 minutes) before the next
     attempt is judged, and answers **429** with ``Retry-After`` meanwhile, whether or not the login exists.
+
+    A module signed in through a central tuvl IAM (``provider: tuvl``) refuses it with **403** unless its
+    federation file says ``local_login: admins`` (users holding ``iam:admin`` only) or ``all``.
     """
+    from tuvl.core.oidc.connector import failed_providers, local_login_mode
+
+    mode = local_login_mode()
+    if mode == "off":
+        detail = "Sign in through the organisation's sign-in page."
+        if failed_providers():
+            detail = (
+                "Password sign-in is off: this application signs in through a central IAM, and its "
+                "federation file could not be loaded (see the server log)."
+            )
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+    client_ip = request.client.host if request.client else None
     try:
-        token = await iam_service.login(
-            session,
-            login_str=form.username,
-            password=form.password,
-            client_ip=request.client.host if request.client else None,
-        )
+        if mode == "admins":
+            user = await iam_service.authenticate_admin(
+                session,
+                login_str=form.username,
+                password=form.password,
+                client_ip=client_ip,
+                name_the_reason=False,
+            )
+            token = await iam_service.build_token_for_user(session, user)
+            logger.info("auth.login.local_admin", user_id=str(user.id))
+        else:
+            token = await iam_service.login(
+                session, login_str=form.username, password=form.password, client_ip=client_ip
+            )
     except ThrottledError as exc:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -249,6 +277,12 @@ class MeResponse(BaseModel):
     user_id: str
     groups: list[str]
     scopes: list[str]
+    #: Profile of the IAM user; ``None`` for a subject that is not one (the dev principal, a service).
+    email: str | None = None
+    first_name: str | None = None
+    last_name: str | None = None
+    federated_provider: str | None = None
+    created_at: datetime.datetime | None = None
 
 
 CurrentToken = Annotated[str, Depends(_oauth2_scheme)]
@@ -262,10 +296,17 @@ async def jwks() -> dict[str, list[dict[str, str]]]:
     """Ed25519 public keys (RFC 8037) for gateways and services that verify tokens
     themselves: the current key first, then any retired key that still verifies tokens
     issued before a rotation (match on ``kid``). Verification alone can't see logouts or
-    ended sessions — call ``/auth/me`` (or tuvl) when that matters."""
+    ended sessions — call ``/auth/me`` (or tuvl) when that matters. An OpenID provider
+    (``TUVL_OIDC_ISSUER``) also lists the RSA key of its RS256 ID tokens."""
     from tuvl.core.auth.keys import get_key_manager
+    from tuvl.core.config import settings
 
-    return {"keys": get_key_manager().jwks}
+    keys = list(get_key_manager().jwks)
+    if settings.tuvl_oidc_issuer:
+        from tuvl.core.oidc.keys import get_rsa_key
+
+        keys.append(get_rsa_key().jwk)
+    return {"keys": keys}
 
 
 @router.get(
@@ -273,16 +314,75 @@ async def jwks() -> dict[str, list[dict[str, str]]]:
     response_model=MeResponse,
     summary="Return the identity and permissions embedded in the current token",
 )
-async def get_me(claims: Annotated[Claims, Depends(verify_token)]) -> MeResponse:
+async def get_me(
+    claims: Annotated[Claims, Depends(verify_token)], session: IamSession
+) -> MeResponse:
     """The calling token's user id, groups and scopes — after verification,
     revocation and session checks (the token's payload alone can't say whether
-    it is still valid)."""
+    it is still valid) — and the user's profile from the IAM directory.
+
+    Groups and scopes are the token's, so they change only when the token is refreshed;
+    the profile is read on every call."""
     token_user: TokenUser = user_from_claims(claims)
-    return MeResponse(
+    me = MeResponse(
         user_id=token_user.user_id,
         groups=token_user.groups,
         scopes=token_user.scopes,
     )
+    try:
+        user_id = uuid.UUID(token_user.user_id)
+    except ValueError:
+        return me
+    user = await iam_service.get_user_by_id(session, user_id)
+    if user is None:
+        return me
+    return me.model_copy(
+        update={
+            "email": user.email,
+            "first_name": user.first_name,
+            "last_name": user.last_name,
+            "federated_provider": user.federated_provider,
+            "created_at": user.created_at,
+        }
+    )
+
+
+async def _recheck_with_provider(session: AsyncSession, user_id: str, provider: str) -> int | None:
+    """A session that started at a tuvl provider (the token's ``idp``) is refreshed only while that
+    provider still vouches for the user; their roles follow its answer. Returns how long the answer is
+    good for. A session that started with a password here carries no ``idp`` and is not asked about."""
+    from tuvl.core.oidc import connector
+    from tuvl.core.oidc.models import OIDCLink
+
+    unavailable = HTTPException(
+        status_code=503, detail="The sign-in provider is unreachable; try again shortly."
+    )
+    if provider not in connector.tuvl_providers():
+        if provider in connector.failed_providers():
+            raise unavailable
+        raise HTTPException(
+            status_code=401, detail="This session's sign-in provider is gone; sign in again."
+        )
+    try:
+        uid = uuid.UUID(user_id)
+    except ValueError:
+        return None
+    user = await iam_service.get_user_by_id(session, uid)
+    if user is None:
+        return None
+    try:
+        link = await session.get(OIDCLink, (uid, provider))
+        if link is None:
+            raise connector.RefreshRefusedError("no provider session is kept for this user")
+        return await connector.refresh_with_provider(session, user, link)
+    except connector.RefreshRefusedError as exc:
+        await iam_service.end_sessions(session, [uid])
+        await session.commit()
+        logger.info("auth.refresh.provider_refused", user_id=user_id, provider=provider)
+        raise HTTPException(status_code=401, detail="Signed out at the sign-in provider.") from exc
+    except connector.ProviderError as exc:
+        logger.warning("auth.refresh.provider_unreachable", provider=provider, error=str(exc))
+        raise unavailable from exc
 
 
 @router.post(
@@ -301,10 +401,21 @@ async def refresh_token(
     The caller should discard it after calling this endpoint.
     """
     current_user_info: TokenUser = user_from_claims(claims)
+    idp = claims.get("idp")
+    max_ttl = None
+    if isinstance(idp, str) and idp:
+        max_ttl = await _recheck_with_provider(session, current_user_info.user_id, idp)
+    else:
+        idp = None
 
     try:
         new_token = await iam_service.refresh(
-            session, user_id=current_user_info.user_id, raw_token=raw_token, claims=claims
+            session,
+            user_id=current_user_info.user_id,
+            raw_token=raw_token,
+            claims=claims,
+            idp=idp,
+            max_ttl=max_ttl,
         )
     except AuthenticationError as exc:
         # NOTE: deliberately no WWW-Authenticate header here — the original
@@ -370,6 +481,7 @@ async def create_user(
         first_name=user.first_name,
         last_name=user.last_name,
         is_active=user.is_active,
+        email_verified=user.email_verified,
         roles=roles,
     )
 
@@ -418,6 +530,7 @@ async def list_users(
             first_name=u.first_name,
             last_name=u.last_name,
             is_active=u.is_active,
+            email_verified=u.email_verified,
             roles=roles,
         )
         for u, roles in pairs
@@ -445,6 +558,7 @@ async def get_user(
         first_name=user.first_name,
         last_name=user.last_name,
         is_active=user.is_active,
+        email_verified=user.email_verified,
         roles=roles,
     )
 
@@ -492,6 +606,7 @@ async def update_user(
             first_name=req.first_name,
             last_name=req.last_name,
             phone_number=req.phone_number,
+            email_verified=req.email_verified,
         )
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -506,6 +621,7 @@ async def update_user(
         first_name=user.first_name,
         last_name=user.last_name,
         is_active=user.is_active,
+        email_verified=user.email_verified,
         roles=roles,
     )
 

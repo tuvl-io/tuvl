@@ -36,18 +36,27 @@ def _redact_httpx_logs() -> None:
 
 class Http:
     def __init__(
-        self, timeout: float = 30.0, transport: httpx.AsyncBaseTransport | None = None
+        self,
+        timeout: float = 30.0,
+        transport: httpx.AsyncBaseTransport | None = None,
+        *,
+        trust_env: bool = True,
     ) -> None:
+        """*trust_env* false for an identity service: its address is fixed, and a proxy from the
+        environment would be handed the request for the instance's credentials."""
         _redact_httpx_logs()
         self._timeout = httpx.Timeout(timeout, connect=min(5.0, timeout))
         self._transport = transport
+        self._trust_env = trust_env
         self._clients: dict[int, httpx.AsyncClient] = {}
 
     def client(self) -> httpx.AsyncClient:
         loop_id = id(asyncio.get_running_loop())
         client = self._clients.get(loop_id)
         if client is None or client.is_closed:
-            client = httpx.AsyncClient(timeout=self._timeout, transport=self._transport)
+            client = httpx.AsyncClient(
+                timeout=self._timeout, transport=self._transport, trust_env=self._trust_env
+            )
             self._clients[loop_id] = client
         return client
 
@@ -62,15 +71,22 @@ class Http:
         max_bytes: int | None = None,
     ) -> httpx.Response:
         """The response with its body read (at most *max_bytes*); a non-2xx status is returned, not raised."""
-        request = self.client().build_request(
-            method, url, headers=dict(headers or {}), content=content, data=data
-        )
+        # a SAS token or a signature travels in the query: no message names more than the path
+        where = f"{method} {url.split('?', 1)[0]}"
+        try:
+            request = self.client().build_request(
+                method, url, headers=dict(headers or {}), content=content, data=data
+            )
+        except UnicodeEncodeError as exc:
+            raise StorageError(
+                f"{where}: metadata and the content type must be ASCII ({exc.reason})"
+            ) from exc
         try:
             response = await self.client().send(request, stream=True)
         except httpx.TimeoutException as exc:
-            raise StorageTimeout(f"{method} {url}: {type(exc).__name__}") from exc
+            raise StorageTimeout(f"{where}: {type(exc).__name__}") from exc
         except httpx.HTTPError as exc:
-            raise Unavailable(f"{method} {url}: {type(exc).__name__}: {exc}") from exc
+            raise Unavailable(f"{where}: {_failure(exc, url)}") from exc
         try:
             declared = response.headers.get("content-length")
             if (
@@ -86,9 +102,9 @@ class Http:
                 if max_bytes is not None and len(body) > max_bytes:
                     raise TooLarge(f"object is larger than {max_bytes} bytes")
         except httpx.TimeoutException as exc:
-            raise StorageTimeout(f"{method} {url}: {type(exc).__name__}") from exc
+            raise StorageTimeout(f"{where}: {type(exc).__name__}") from exc
         except httpx.HTTPError as exc:
-            raise Unavailable(f"{method} {url}: {type(exc).__name__}: {exc}") from exc
+            raise Unavailable(f"{where}: {_failure(exc, url)}") from exc
         finally:
             await response.aclose()
         response._content = bytes(body)
@@ -110,6 +126,11 @@ class Http:
                     await client.aclose()
                 except (RuntimeError, StorageError):
                     continue
+
+
+def _failure(exc: Exception, url: str) -> str:
+    """The kind of a transport failure and what it says, without the query string of *url*."""
+    return f"{type(exc).__name__}: {str(exc).replace(url, url.split('?', 1)[0])}"
 
 
 def describe(method: str, url: str, response: httpx.Response) -> str:

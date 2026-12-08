@@ -40,7 +40,6 @@ creation time.
 from __future__ import annotations
 
 import os
-from urllib.parse import quote_plus
 
 import sqlalchemy as sa
 import yaml
@@ -89,40 +88,32 @@ class SystemRegistry(SQLModel, table=True):
 
 
 def _read_system_yaml_mode() -> str:
-    """Read ``deployment_mode`` from ``.tuvl/system.yaml``.
+    """``spec.deployment_mode`` of ``.tuvl/system.yaml``; ``single_tenant`` when the file, or the key, is
+    absent (``tuvl init`` was not run, as in CI).
 
-    Returns ``"single_tenant"`` when the file is absent, unreadable, or does
-    not contain a ``spec.deployment_mode`` key.  This keeps the engine
-    boot-safe in environments where ``tuvl init`` was not run (e.g. CI).
-    """
+    A file that is there and cannot be read as written raises: the first start writes the mode into the
+    database for good, and a typo (``multi-tenant``) must not make that ``single_tenant``."""
     from tuvl.core.config import settings
 
-    project_dir = settings.project_dir
-    system_yaml = project_dir / _SYSTEM_YAML_RELPATH
-
+    system_yaml = settings.project_dir / _SYSTEM_YAML_RELPATH
     if not system_yaml.exists():
         return "single_tenant"
-
     try:
-        with system_yaml.open() as fh:
-            data = yaml.safe_load(fh)
-        mode = data.get("spec", {}).get("deployment_mode", "single_tenant")
-        mode = str(mode).strip().lower()
-        if mode not in VALID_DEPLOYMENT_MODES:
-            logger.warning(
-                "bootstrap: %s has invalid deployment_mode=%r — defaulting to single_tenant",
-                _SYSTEM_YAML_RELPATH,
-                mode,
-            )
-            return "single_tenant"
-        return mode
-    except Exception as exc:
-        logger.warning(
-            "bootstrap: could not read %s (%s) — defaulting to single_tenant",
-            _SYSTEM_YAML_RELPATH,
-            exc,
-        )
+        data = yaml.safe_load(system_yaml.read_text())
+    except (OSError, yaml.YAMLError) as exc:
+        raise RuntimeError(f"bootstrap: {_SYSTEM_YAML_RELPATH} cannot be read: {exc}") from exc
+    if data is None:
         return "single_tenant"
+    spec = data.get("spec") if isinstance(data, dict) else None
+    if not isinstance(data, dict) or not isinstance(spec, dict | None):
+        raise RuntimeError(f"bootstrap: {_SYSTEM_YAML_RELPATH} is not a SystemConfig document")
+    mode = (spec or {}).get("deployment_mode", "single_tenant")
+    if str(mode).strip().lower() not in VALID_DEPLOYMENT_MODES:
+        raise RuntimeError(
+            f"bootstrap: {_SYSTEM_YAML_RELPATH} has deployment_mode={mode!r}; it must be one of "
+            f"{', '.join(sorted(VALID_DEPLOYMENT_MODES))}"
+        )
+    return str(mode).strip().lower()
 
 
 # ── Pre-flight check ──────────────────────────────────────────────────────────
@@ -165,22 +156,28 @@ async def run_pre_flight() -> None:
         return
 
     # ── Build a temporary async engine for the pre-flight check ──────────
+    # The same address and connect arguments the engine itself will use: a ``url``, a socket directory
+    # and ``pooling.ssl`` count here too, or the mode would be read from another server.
+    from tuvl.core.datasources.postgres import _get_dsn, _schema_transaction, connect_arguments
+
     spec = ds_config.get("spec", {})
-    conn_cfg = spec["connection"]
-    driver = spec.get("driver", "asyncpg")
-    password = quote_plus(str(conn_cfg["password"]))
-    dsn = (
-        f"postgresql+{driver}://{conn_cfg['username']}:{password}"
-        f"@{conn_cfg['host']}:{conn_cfg['port']}/{conn_cfg['database']}"
-    )
+    dsn = _get_dsn(spec["connection"], spec.get("driver", "asyncpg"))
 
     pid = os.getpid()
     _temp_engine = create_async_engine(
-        dsn, echo=False, pool_size=1, max_overflow=0, pool_recycle=1800, pool_timeout=30
+        dsn,
+        echo=False,
+        hide_parameters=True,
+        pool_size=1,
+        max_overflow=0,
+        pool_recycle=1800,
+        pool_timeout=30,
+        connect_args=connect_arguments(spec),
     )
 
     try:
-        async with _temp_engine.begin() as conn:
+        # under the schema lock: replicas starting together on a new database would each create the table
+        async with _schema_transaction(_temp_engine) as conn:
             # ── Does tuvl_system_registry already exist? ───────────────────────
             table_exists: bool = await conn.run_sync(
                 lambda sync_conn: sa_inspect(sync_conn).has_table(_REGISTRY_TABLE)
@@ -267,7 +264,6 @@ async def run_pre_flight() -> None:
         _inject_tenant_columns_into_registry()
         _inject_tenant_columns_into_system_tables()
         _warn_if_tenant_safety_net_disabled()
-        _hint_run_rls_check()
 
 
 def _inject_tenant_columns_into_system_tables() -> None:
@@ -290,23 +286,27 @@ def _inject_tenant_columns_into_system_tables() -> None:
     added = [t.name for t in tenant_tables() if inject_tenant_column(t)]
     if added:
         logger.info("bootstrap.tenant_columns.system", pid=os.getpid(), tables=sorted(added))
+    _artifact_versions_per_tenant()
 
 
-def _hint_run_rls_check() -> None:
-    """Print a one-time bootstrap hint reminding the operator to verify
-    that the RLS policies are installed in the target database.
+#: An uploaded artifact's version is unique within its tenant (``postgres.ensure_tenant_columns`` makes it
+#: so in a database that predates this).
+ARTIFACT_TENANT_CONSTRAINT = "uq_tuvl_artifact_tenant_version"
 
-    Deliberately *not* a runtime query — the bootstrap path is
-    performance-sensitive and policy verification is a deployment-time
-    concern, not a per-process one.  Operators can run
-    ``tuvl verify rls`` in CI or as a post-deploy gate.
-    """
-    logger.info(
-        "bootstrap.rls.verify_hint",
-        deployment_mode="multi_tenant",
-        verify_cmd="tuvl verify rls",
-        bootstrap_cmd="tuvl generate rls",
-    )
+
+def _artifact_versions_per_tenant() -> None:
+    """With one ``(name, version)`` constraint for everyone, a second tenant could not upload a name the
+    first one had."""
+    from tuvl.core.artifacts.models import SystemArtifact
+
+    table = table_of(SystemArtifact)
+    for constraint in list(table.constraints):
+        if constraint.name == "uq_tuvl_artifact_version":
+            table.constraints.discard(constraint)
+    if not any(c.name == ARTIFACT_TENANT_CONSTRAINT for c in table.constraints):
+        table.append_constraint(
+            sa.UniqueConstraint("tenant_id", "name", "version", name=ARTIFACT_TENANT_CONSTRAINT)
+        )
 
 
 def _warn_if_tenant_safety_net_disabled() -> None:

@@ -34,7 +34,7 @@ from tuvl.contract.tel import compile_template
 from tuvl.contract.types import ModelResolver, build_model, format_type, registry_resolver
 from tuvl.runtime import journal, queue
 from tuvl.runtime.engines import AgentResult, EngineContext, register_engine
-from tuvl.runtime.models import SystemApproval, SystemRun
+from tuvl.runtime.models import TERMINAL_STATUSES, SystemApproval, SystemRun
 
 _APPROVALS = SystemApproval.__table__  # type: ignore[attr-defined]
 ADMIN_SCOPE = "iam:admin"
@@ -130,6 +130,8 @@ async def human_engine(agent: Any, view: dict[str, Any], ctx: EngineContext) -> 
             )
         if approval.status == "expired":
             return AgentResult("expired", message=f"no decision within {agent.human.expires}")
+        if approval.status == "cancelled":  # only an abort cancels a request
+            return AgentResult("default", abort=True, message="the request was cancelled")
         return AgentResult("default", suspend="waiting_human")  # still pending
 
     params = agent.human
@@ -205,6 +207,30 @@ def authorise(approval: SystemApproval, reviewer: Reviewer) -> None:
         )
 
 
+def decidable_by(reviewer: Reviewer) -> sa.ColumnElement[bool]:
+    """What :func:`authorise` allows, as a condition on the approvals table, so that a list filters
+    before it limits. ``tests/runtime/test_human_engine.py`` holds the two to the same answer."""
+    if not (reviewer.is_admin or DECIDE_SCOPE in reviewer.scopes):
+        return sa.false()
+    group = sa.func.coalesce(_APPROVALS.c.required_group, "")
+    scope = sa.func.coalesce(_APPROVALS.c.required_scope, "")
+    gated = sa.or_(group != "", scope != "")
+    requester: sa.ColumnElement[bool] = sa.false()
+    if reviewer.user_id is not None:
+        requester = sa.func.coalesce(_APPROVALS.c.requested_by == reviewer.user_id, sa.false())
+    if reviewer.is_admin:
+        return sa.or_(sa.not_(gated), sa.not_(requester))
+    return sa.or_(
+        sa.and_(
+            gated,
+            sa.not_(requester),
+            sa.or_(group == "", group.in_(sorted(reviewer.groups))),
+            sa.or_(scope == "", scope.in_(sorted(reviewer.scopes))),
+        ),
+        sa.and_(sa.not_(gated), requester),
+    )
+
+
 async def decide(
     session: AsyncSession,
     run_id: uuid.UUID,
@@ -212,21 +238,25 @@ async def decide(
     values: Mapping[str, Any],
     reviewer: Reviewer,
     *,
+    approval_id: uuid.UUID | None = None,
     workflows: Mapping[str, WorkflowDocument] | None = None,
     resolver: ModelResolver = registry_resolver,
 ) -> SystemApproval:
-    """Record a reviewer's form for the pending request of *agent_id* and
-    re-queue the run. The caller commits."""
+    """Record a reviewer's form for the latest request of *agent_id*, or for the request *approval_id*
+    and no other, and re-queue the run. The caller commits."""
+    stmt = sa.select(SystemApproval).where(
+        _APPROVALS.c.run_id == run_id,
+        _APPROVALS.c.agent_id == agent_id,
+        _APPROVALS.c.kind == "human",
+    )
+    if approval_id is not None:
+        stmt = stmt.where(_APPROVALS.c.id == approval_id)
     stmt = (
-        sa.select(SystemApproval)
-        .where(
-            _APPROVALS.c.run_id == run_id,
-            _APPROVALS.c.agent_id == agent_id,
-            _APPROVALS.c.kind == "human",
-        )
-        .order_by(_APPROVALS.c.created_at.desc())
+        stmt.order_by(_APPROVALS.c.created_at.desc())
         .limit(1)
         .with_for_update()
+        # a row this session read before the lock is replaced by what the lock found
+        .execution_options(populate_existing=True)
     )
     approval: SystemApproval | None = (await queue._execute(session, stmt)).scalars().first()
     if approval is None:
@@ -283,11 +313,20 @@ async def decide_by_id(
     reviewer: Reviewer,
     **kwargs: Any,
 ) -> SystemApproval:
-    """:func:`decide`, addressed by the approval's id."""
+    """:func:`decide`, for the request with this id: an agent the run came back to has a newer one,
+    which the reviewer who holds this id has not seen."""
     approval = await session.get(SystemApproval, approval_id)
     if approval is None or approval.kind != "human":
         raise ApprovalNotFoundError(f"no human approval {approval_id}")
-    return await decide(session, approval.run_id, approval.agent_id, values, reviewer, **kwargs)
+    return await decide(
+        session,
+        approval.run_id,
+        approval.agent_id,
+        values,
+        reviewer,
+        approval_id=approval_id,
+        **kwargs,
+    )
 
 
 async def cancel_pending(session: AsyncSession, run_id: uuid.UUID) -> int:
@@ -299,6 +338,52 @@ async def cancel_pending(session: AsyncSession, run_id: uuid.UUID) -> int:
         .values(status="cancelled"),
     )
     return int(result.rowcount or 0)
+
+
+ABORT: dict[str, Any] = {"action": "abort"}
+
+
+async def abort_run(
+    session: AsyncSession, run_id: uuid.UUID, *, descendants_only: bool = False
+) -> None:
+    """Leave an abort on *run_id* and on every run under it that has not ended (child runs of map
+    steps and ``workflow:`` tools, at any depth). A run waiting for a person, or paused, gets its open
+    requests cancelled and goes back to the queue, so a worker ends it. The caller holds the row lock
+    of *run_id* (or is ending it) and commits."""
+    runs = SystemRun.__table__  # type: ignore[attr-defined]
+    tree = (
+        sa.select(runs.c.id, sa.literal(1).label("depth"))
+        .where(runs.c.parent_run_id == run_id)
+        .cte("tree", recursive=True)
+    )
+    tree = tree.union_all(
+        sa.select(runs.c.id, (tree.c.depth + 1).label("depth")).where(
+            runs.c.parent_run_id == tree.c.id
+        )
+    )
+    # Locked shallowest first, as every other lock on a run (the route, the suspending step, the run
+    # that ends) takes the run before anything under it: two runs of one tree ending at once cannot
+    # each hold what the other waits for.
+    rows = (
+        await queue._execute(
+            session,
+            sa.select(runs.c.id, runs.c.status)
+            .join(tree, tree.c.id == runs.c.id)
+            .where(runs.c.status.not_in(TERMINAL_STATUSES))
+            .order_by(tree.c.depth, runs.c.id)
+            .with_for_update(of=runs),
+        )
+    ).all()
+    if not descendants_only:
+        status = (
+            await queue._execute(session, sa.select(runs.c.status).where(runs.c.id == run_id))
+        ).scalar_one()
+        rows = [(run_id, status), *rows]
+    for rid, status in rows:
+        await queue._execute(session, sa.update(runs).where(runs.c.id == rid).values(control=ABORT))
+        if status.startswith("waiting_") or status == "paused":
+            await cancel_pending(session, rid)
+            await queue.requeue(session, rid)
 
 
 async def expire_due(session: AsyncSession) -> int:

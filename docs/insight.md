@@ -16,7 +16,7 @@ starts a [terminal UI](cli.md#servers) that runs the same commands.
 
 | Page | What you do there |
 |---|---|
-| **Specs** | A tile per spec with its status. Open a spec to read it, see its **Findings** (the rules `tuvl lint spec` applies) and **Traceability** (step, agent, tests), approve, send back or reopen it, derive its tasks, and open a task in a panel you can drag and pop out. **Graph** draws the tasks in execution order; a blocked task says why |
+| **Specs** | A tile per spec with its status. Open a spec to read it, see its **Findings** (the rules `tuvl lint spec` applies) and **Traceability** (step, agent, tests), approve, send back or reopen it, derive its tasks, and open a task in a panel you can drag and pop out. **Graph** draws the tasks in execution order; a blocked task says why. Task status is derived without the offline tests, so a task stops at implemented; **Status with tests** runs them (on a large project this takes minutes) |
 | **Ideas** | The numbered, immutable ideas of the project and the specs generated from each. **Upload idea** takes files, a folder, links (a web page, Jira issue, Confluence page or GitHub issue) or pasted text and makes what `tuvl import idea` makes. **Generate a spec with my agent** runs `tuvl generate spec --idea` with the coding agent you selected, after asking for consent the first time |
 | **Workflows** | A canvas over the workflow YAML (the YAML toggle shows the file itself). **+ Add step** (or `A`) adds an agent from a palette of presets, including **Retrieve and answer**, which adds a collection search routed into an answering model. Select an agent to edit it in the side panel; run a workflow with breakpoints and step mode, and check a change of engine before applying it |
 | **Runs** | Every run with its journal, cost and approvals, live over SSE |
@@ -30,6 +30,12 @@ starts a [terminal UI](cli.md#servers) that runs the same commands.
 | **API Docs** | The OpenAPI generated from your workflows' contracts |
 | **Audit** | The local audit ledger and, when developer telemetry is on, the **Team** view of what everyone did |
 | **Settings** | API access (which routes the production server exposes), developer telemetry, the project's identity and its listing in Nest |
+
+Project-wide checks behind these pages (validation, task status, spec verification, codegen and the offline tests)
+run in a Python process of their own, so the dev server keeps answering while one runs and the workflows it serves
+are never reloaded or changed by a check. Identical checks share one run, a result is reused until a project file
+changes, and a check is stopped when nobody waits for it any more.
+
 
 ## The agent panel
 

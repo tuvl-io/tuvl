@@ -41,6 +41,9 @@ class AgentResult:
     suspend: Literal["waiting_human", "waiting_approval", "paused"] | None = None
     #: Engine-specific detail to journal (decision source, http status, …).
     detail: dict[str, Any] = field(default_factory=dict)
+    #: An operator aborted the run: the runner ends it ``aborted`` (the step's writes discarded,
+    #: completed agents compensated). Unlike the reserved ``aborted`` signal, nothing routes it.
+    abort: bool = False
 
     def __post_init__(self) -> None:
         # the message is journaled and returned to callers

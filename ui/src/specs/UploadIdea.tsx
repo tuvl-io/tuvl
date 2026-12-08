@@ -4,6 +4,7 @@ import { uploadIdea } from '../devApi'
 import type { IdeaSummary, IdeasMe } from '../devApi'
 import { INITIALS, parseLinks, pickedFrom } from './ideaUpload'
 import type { Picked } from './ideaUpload'
+import { refreshDev } from '../lib/devRefresh'
 
 export function UploadIdea({ me, ideas, onClose, onDone }: { me: IdeasMe; ideas: IdeaSummary[]; onClose: () => void; onDone: (id: string) => void }) {
   const qc = useQueryClient()
@@ -42,7 +43,7 @@ export function UploadIdea({ me, ideas, onClose, onDone }: { me: IdeasMe; ideas:
       return uploadIdea(form)
     },
     onSuccess: (r) => {
-      void qc.invalidateQueries({ queryKey: ['dev'] })
+      void refreshDev(qc)
       onDone(r.id)
     },
   })

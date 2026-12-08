@@ -27,6 +27,7 @@ from tuvl.contract.facts import field_types
 from tuvl.contract.files import FileRef
 from tuvl.contract.schema import Upload, WorkflowDocument
 from tuvl.contract.types import TypeRef
+from tuvl.core.body_limit import lift_body_limit
 from tuvl.storage import get_store
 from tuvl.storage.errors import StorageError, TooLarge
 
@@ -134,6 +135,7 @@ async def receive(
     request: Request, doc: WorkflowDocument, upload: Upload, *, path_params: bool
 ) -> Received:
     limit = upload.max_bytes * upload.max_files + FORM_OVERHEAD
+    lift_body_limit(request.scope)  # *limit*, from the upload settings, replaces the general one
     declared = request.headers.get("content-length", "")
     if declared.isdigit() and int(declared) > limit:
         raise HTTPException(

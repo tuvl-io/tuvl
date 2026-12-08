@@ -26,10 +26,12 @@ version: tuvl/v2
 telemetry:
   enabled: true
   server: https://collector.example.com
-  token_env: TUVL_DEV_TELEMETRY_TOKEN   # optional override of your registered token (CI, a shared runner)
   identity: initials                    # what events say about you: initials | full (name and email)
   commands: true                        # one event per command, without its arguments
 ```
+
+The file says where the team's collector is. It does not decide that anything of yours goes there: see
+"The file does not choose where your token goes" below.
 
 ## Register once, with a token of your own
 
@@ -42,8 +44,29 @@ tuvl check dev-telemetry         # the collector tells you who it thinks you are
 
 The collector answers with a token that is **yours**: it sends your events and reads the team's. It is kept in your own
 config folder (`~/.config/tuvl/dev-telemetry.json`, or `$TUVL_HOME`), readable only by you, never in the project and never in
-git; `TUVL_DEV_TELEMETRY_TOKEN` (or the variable named by `token_env`) overrides it. `tuvl set dev-telemetry --rotate-token` gets a new one (the old stops working) and `--forget` removes it
+git. `tuvl set dev-telemetry --rotate-token` gets a new one (the old stops working) and `--forget` removes it
 from the machine; an admin can revoke it at the collector. Insight → Settings → Developer telemetry does the same steps.
+
+Where nobody registers (CI, a shared runner), put the token and the collector it is for in the environment:
+
+```bash
+export TUVL_DEV_TELEMETRY_TOKEN=tdev_…
+export TUVL_DEV_TELEMETRY_SERVER=https://collector.example.com   # the same address as in the file
+```
+
+### The file does not choose where your token goes
+
+`.tuvl/dev-telemetry.yaml` comes with the checkout: a branch, a pull request or a cloned repository can hold any address.
+So a token is sent only to a collector **you** chose:
+
+- the token you registered goes to the collector you registered with, and to no other;
+- `TUVL_DEV_TELEMETRY_TOKEN` goes to the collector that `TUVL_DEV_TELEMETRY_SERVER` names, and only when both are set in
+  your own environment (a value from the project's `.env` does not count);
+- the variable has that one name: the file cannot name another (`token_env` is no longer read);
+- an address that is not https (other than `localhost`), or that carries credentials, is not used at all.
+
+When the file names a collector you have no token for, nothing is sent: the events wait in the queue, and
+`tuvl show dev-telemetry` says so. `tuvl register developer` shows the address before it asks for anything.
 
 `tuvl show dev-telemetry` says whether it is on, who you are there, how many events are waiting and when the last delivery
 happened. `tuvl list team-activity` prints what the team did (`--actor`, `--entity`, `--kind`, `-n`).
@@ -61,7 +84,7 @@ happened. `tuvl list team-activity` prints what the team did (`--actor`, `--enti
   email. What an event claims about its actor is never trusted. Your local ledger keeps everything.
 - **Where from.** Every batch says which tuvl version, the project id and name, the current git branch and a hash of the host name.
 - **Safe transport.** https only (plain http is accepted for `localhost` to try a collector), no credentials in the URL, no
-  redirects, no proxies, a few seconds' timeout.
+  redirects, no proxies, a few seconds' timeout. The address is checked when the file is read and again before each request.
 - **What it is.** The events are what each developer's tuvl reports about itself: visibility for the team, not tamper-proof
   evidence. For an audit, rely on what the git host and CI record.
 

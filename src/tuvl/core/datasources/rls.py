@@ -11,7 +11,8 @@ Generates idempotent SQL that:
 
 The output is plain SQL so an operator can review it before applying — the
 CLI command :mod:`tuvl.cli.commands.db` exposes both ``generate-rls`` (print
-to stdout) and ``check-rls`` (connect and verify policies exist).
+to stdout) and ``check-rls`` (connect and verify policies exist). A production server makes the same check
+at start (:func:`check_tenant_isolation_at_boot`).
 
 This module is intentionally **synchronous** and dependency-free: it only
 reads the in-memory ``MODEL_REGISTRY`` plus the static list of system
@@ -56,6 +57,11 @@ def tenant_table_names() -> list[str]:
     return sorted(set(_SYSTEM_TENANT_TABLES) | set(_user_tenant_tables()))
 
 
+def _quoted(name: str) -> str:
+    """*name* as an SQL identifier: a model named Order or User has a reserved word for a table."""
+    return '"' + name.replace('"', '""') + '"'
+
+
 def generate_rls_sql() -> str:
     """Return idempotent SQL enabling RLS on every tenant-scoped table.
 
@@ -72,7 +78,7 @@ def generate_rls_sql() -> str:
         "-- hook sets via `SET LOCAL`.",
         "",
     ]
-    for table in tenant_table_names():
+    for table in map(_quoted, tenant_table_names()):
         lines.append(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;")
         lines.append(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY;")
         lines.append(f"DROP POLICY IF EXISTS {TUVL_POLICY_NAME} ON {table};")
@@ -85,38 +91,58 @@ def generate_rls_sql() -> str:
     return "\n".join(lines)
 
 
-async def find_tables_missing_rls_policy() -> list[str]:
-    """Connect to the primary datasource and return the tenant tables that
-    do **not** have the ``tuvl_tenant_isolation`` policy installed.
+def _tenant_tables_by_datasource() -> dict[str, list[str]]:
+    """The tenant tables of each datasource: a model's own, the artifacts on the primary, the vector store
+    on the one that holds it."""
+    from tuvl.core.datasources import postgres
+    from tuvl.core.models.loader import MODEL_DATASOURCE_MAP, MODEL_REGISTRY
 
-    Used by the ``tuvl verify rls`` CLI command and (optionally) by the
-    bootstrap warning to surface misconfigurations at startup.  Returns
-    an empty list if every tenant table is correctly policed.
-    """
+    primary = postgres._PRIMARY_DS
+    out: dict[str, list[str]] = {primary: ["tuvl_system_artifacts"]}
+    out.setdefault(postgres._VECTOR_DS or primary, []).append("tuvl_system_vector_store")
+    for name, model_cls in MODEL_REGISTRY.items():
+        table = getattr(model_cls, "__table__", None)
+        if table is not None and "tenant_id" in table.c:
+            out.setdefault(MODEL_DATASOURCE_MAP.get(name, primary), []).append(table.name)
+    return out
+
+
+async def unprotected_tables(conn: Any, tables: list[str]) -> list[str]:
+    """Of *tables*, those that exist and do not isolate tenants: row-level security has to be enabled,
+    forced on the owner, and carry the ``tuvl_tenant_isolation`` policy."""
     from sqlalchemy import text
 
-    from tuvl.core.datasources.postgres import (
-        _PRIMARY_DS,
-        get_session_factory,
-    )
-
-    factory = get_session_factory(_PRIMARY_DS, is_write=False)
-    expected = tenant_table_names()
-    missing: list[str] = []
-    async with factory() as session:
-        conn = await session.connection()
-        result = await conn.execute(
+    rows = (
+        await conn.execute(
             text(
-                "SELECT tablename FROM pg_policies "
-                "WHERE policyname = :pname AND tablename = ANY(:tables)"
+                "SELECT c.relname, c.relrowsecurity AND c.relforcerowsecurity AND EXISTS ("
+                "  SELECT 1 FROM pg_policies p WHERE p.schemaname = n.nspname"
+                "  AND p.tablename = c.relname AND p.policyname = :pname) "
+                "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p') "
+                "AND c.relname = ANY(:tables)"
             ),
-            {"pname": TUVL_POLICY_NAME, "tables": expected},
+            {"pname": TUVL_POLICY_NAME, "tables": tables},
         )
-        present = {row[0] for row in result.fetchall()}
-    for table in expected:
-        if table not in present:
-            missing.append(table)
-    return missing
+    ).all()
+    return sorted(name for name, protected in rows if not protected)
+
+
+async def find_tables_missing_rls_policy() -> list[str]:
+    """The tenant tables that exist and do not isolate tenants (see :func:`unprotected_tables`), over
+    every datasource that holds one. Empty when every tenant table is policed.
+
+    Used by ``tuvl verify rls`` and by the check at start."""
+    from tuvl.core.datasources.postgres import _sessions_ro
+
+    missing: list[str] = []
+    for ds_name, tables in _tenant_tables_by_datasource().items():
+        factory = _sessions_ro.get(ds_name)
+        if factory is None:
+            continue
+        async with factory() as session:
+            missing += await unprotected_tables(await session.connection(), tables)
+    return sorted(set(missing))
 
 
 async def rls_bypass_reason(conn: Any) -> str | None:
@@ -149,22 +175,37 @@ async def primary_role_bypass_reason() -> str | None:
         return await rls_bypass_reason(await session.connection())
 
 
-async def warn_if_role_bypasses_rls() -> str | None:
-    """At boot, in multi-tenant mode: say so loudly when the database role makes the policies moot."""
+class TenantIsolationError(RuntimeError):
+    """A production server in multi-tenant mode was started on a database that does not isolate tenants."""
+
+
+async def check_tenant_isolation_at_boot(*, production: bool) -> list[str]:
+    """In multi-tenant mode: what keeps the database from isolating tenants, each logged as an error.
+
+    Model CRUD has no tenant filter of its own: the policies are the isolation. A production server
+    refuses to start without them; development starts and says so."""
     import tuvl.core.bootstrap as bootstrap
     from tuvl.core.logger import logger
 
     if bootstrap.LOCKED_DEPLOYMENT_MODE != "multi_tenant":
-        return None
-    try:
-        reason = await primary_role_bypass_reason()
-    except Exception:
-        logger.warning("rls.role_check_failed", exc_info=True)
-        return None
+        return []
+    problems: list[str] = []
+    reason = await primary_role_bypass_reason()
     if reason:
-        logger.error(
-            "rls.role_bypasses",
-            detail=f"the database role ignores row-level security because {reason}, so the tenant "
-            "policies protect nothing; connect as a role that is neither a superuser nor BYPASSRLS",
+        problems.append(
+            f"the database role ignores row-level security because {reason}: connect as a role that is "
+            "neither a superuser nor BYPASSRLS"
         )
-    return reason
+    missing = await find_tables_missing_rls_policy()
+    if missing:
+        problems.append(
+            f"no tenant policy on {', '.join(missing)}: apply the SQL that `tuvl generate rls` prints"
+        )
+    for problem in problems:
+        logger.error("rls.not_enforced", detail=problem)
+    if problems and production:
+        raise TenantIsolationError(
+            "refusing to start — multi-tenant mode, and the database does not isolate tenants: "
+            + "; ".join(problems)
+        )
+    return problems

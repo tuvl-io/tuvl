@@ -8,15 +8,20 @@ import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
+import jwt
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import event, func
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.pool import StaticPool
 from sqlmodel import SQLModel, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from tuvl.core.auth.access import verify_bearer_token
 from tuvl.core.auth.blacklist import SessionStoreUnavailableError, token_blacklist
+from tuvl.core.auth.keys import get_key_manager
 from tuvl.core.auth.models import IAMRevokedToken, IAMSessionEnd
+from tuvl.core.auth.token import ALGORITHM, ISSUER, mint_token
 from tuvl.core.config import settings
 from tuvl.core.datasources import postgres
 from tuvl.core.infra import redis as redis_infra
@@ -212,7 +217,7 @@ async def test_with_redis_deployed_revocations_and_session_ends_go_there(
 ) -> None:
     c = claims(exp=time.time() + 600)
     await token_blacklist.revoke("raw-token", claims=c)
-    key = "tuvl:blacklist:" + hashlib.sha256(b"raw-token").hexdigest()
+    key = f"tuvl:blacklist:{c['jti']}"
     assert key in redis.data and 0 < (redis.data[key][1] or 0) <= 600
     assert await token_blacklist.refusal("raw-token", c) == REVOKED
 
@@ -233,4 +238,63 @@ async def test_a_token_with_no_expiry_is_revoked_in_redis_without_one(redis: Fak
 
 async def test_a_check_is_one_round_trip_to_redis(redis: FakeRedis) -> None:
     await token_blacklist.refusal("raw", claims())
-    assert len(redis.mget_calls) == 1 and len(redis.mget_calls[0]) == 2
+    assert len(redis.mget_calls) == 1
+
+
+# ── One token, more than one text: PyJWT reads a signature followed by "==" as the same signature ──
+
+
+def signed(*, jti: bool) -> str:
+    if jti:
+        return mint_token(str(uuid.uuid4()), ["staff"], ["orders:read"], 3600)
+    keys = get_key_manager()
+    payload = {"iss": ISSUER, "sub": str(uuid.uuid4()), "iat": time.time() - 1}
+    return jwt.encode(payload, keys.private_key, algorithm=ALGORITHM, headers={"kid": keys.kid})
+
+
+async def refused(token: str) -> str | None:
+    try:
+        await verify_bearer_token(token)
+    except HTTPException as exc:
+        assert exc.status_code == 401
+        return str(exc.detail)
+    return None
+
+
+@pytest.mark.parametrize("store", ["postgres", "redis"])
+@pytest.mark.parametrize("jti", [True, False])
+async def test_a_revoked_token_is_refused_however_its_signature_is_written(
+    engine: AsyncEngine, request: pytest.FixtureRequest, store: str, jti: bool
+) -> None:
+    if store == "redis":
+        request.getfixturevalue("redis")
+    token = signed(jti=jti)
+    assert await refused(token) is None and await refused(token + "==") is None
+    await token_blacklist.revoke(token)
+    assert await refused(token) == REVOKED
+    assert await refused(token + "==") == REVOKED
+
+    padded = signed(jti=jti)
+    await token_blacklist.revoke(padded + "==")
+    assert await refused(padded) == REVOKED
+
+
+@pytest.mark.parametrize("jti", [True, False])
+async def test_a_redis_revocation_written_before_2_2_still_holds(
+    redis: FakeRedis, jti: bool
+) -> None:
+    token = signed(jti=jti)
+    redis.data["tuvl:blacklist:" + hashlib.sha256(token.encode()).hexdigest()] = ("1", None)
+    assert await refused(token) == REVOKED
+    assert await refused(token + "==") == REVOKED
+
+
+async def test_a_postgres_revocation_of_a_token_without_a_jti_written_before_2_2_still_holds(
+    engine: AsyncEngine,
+) -> None:
+    token = signed(jti=False)
+    async with AsyncSession(engine) as s:
+        s.add(IAMRevokedToken(jti=hashlib.sha256(token.encode()).hexdigest()))
+        await s.commit()
+    assert await refused(token) == REVOKED
+    assert await refused(token + "==") == REVOKED

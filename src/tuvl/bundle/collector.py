@@ -33,6 +33,7 @@ RUNTIME_KINDS = frozenset(
         "CollectionRegistry",
         "CollectionConfig",
         "FederationProvider",
+        "OIDCClient",
         "RoleSeed",
         "EnvConfig",
         "Artifact",
@@ -48,6 +49,7 @@ RUNTIME_CONFIG = ("config.yaml", ".tuvl/system.yaml", ".tuvl/telemetry.yaml")
 # Directories never walked: development material, VCS, caches and build output.
 _PRUNE_DIRS = frozenset(
     {
+        "idea",
         "specs",
         "tests",
         "fixtures",
@@ -61,6 +63,7 @@ _PRUNE_DIRS = frozenset(
         "env",
     }
 )
+_CACHE_DIRS = frozenset({"node_modules", "__pycache__", "site-packages"})
 # Files that never ship, whatever directory they are in; matching one is a hard failure.
 _SECRET_NAMES = (
     ".env",
@@ -142,8 +145,20 @@ def _check_path(root: Path, rel: str) -> None:
         raise BundleError("denied_file", f"{rel}: secret material never enters a bundle")
 
 
-def _walk(root: Path, start: Path, suffixes: tuple[str, ...]) -> list[str]:
-    """Files under *start* with *suffixes*, pruning development and hidden directories."""
+def _holds_any(top: Path, suffixes: tuple[str, ...]) -> bool:
+    for _dirpath, dirnames, filenames in os.walk(top):
+        if any(name.endswith(suffixes) for name in filenames):
+            return True
+        dirnames[:] = [d for d in dirnames if d not in _CACHE_DIRS and not d.startswith(".")]
+    return False
+
+
+def _walk(
+    root: Path, start: Path, suffixes: tuple[str, ...], skipped: list[str] | None = None
+) -> list[str]:
+    """Files under *start* with *suffixes*, pruning development and hidden directories.
+
+    A pruned directory below the top level that holds such files is added to *skipped*."""
     out: list[str] = []
     if not start.is_dir():
         return out
@@ -151,7 +166,20 @@ def _walk(root: Path, start: Path, suffixes: tuple[str, ...]) -> list[str]:
         here = Path(dirpath)
         kept = []
         for d in sorted(dirnames):
-            if d in _PRUNE_DIRS or d.startswith("."):
+            if d.startswith("."):
+                continue
+            if d in _PRUNE_DIRS:
+                pruned = here / d
+                if (
+                    skipped is not None
+                    and here != root
+                    and d not in _CACHE_DIRS
+                    and not pruned.is_symlink()
+                    and _holds_any(pruned, suffixes)
+                ):
+                    rel = pruned.relative_to(root).as_posix() + "/"
+                    if rel not in skipped:
+                        skipped.append(rel)
                 continue
             if (here / d).is_symlink():
                 raise BundleError(
@@ -363,7 +391,9 @@ def _code_agents(root: Path, rel: str, tree: ast.Module) -> list[dict[str, Any]]
     return out
 
 
-def _local_helpers(root: Path, trees: dict[str, ast.Module]) -> list[str]:
+def _local_helpers(
+    root: Path, trees: dict[str, ast.Module], skipped: list[str] | None = None
+) -> list[str]:
     """Project modules outside ``agents/`` that agent code imports, followed transitively."""
     seen: set[str] = set()
     found: list[str] = []
@@ -382,7 +412,7 @@ def _local_helpers(root: Path, trees: dict[str, ast.Module]) -> list[str]:
                     raise BundleError(
                         "denied_import", f"agent code imports {top}/, which never ships"
                     )
-                candidates = _walk(root, root / top, (".py",))
+                candidates = _walk(root, root / top, (".py",), skipped)
             elif (root / top).is_symlink():
                 raise BundleError("symlink", f"{top}: symlinks are not allowed in a bundle")
             for rel in candidates:
@@ -413,7 +443,7 @@ def collect(root: Path, *, require_uv_lock: bool = True) -> Collection:
             files.add(rel)
             documents[rel] = _load_documents(root, rel)
 
-    for rel in _walk(root, root, (".yaml", ".yml")):
+    for rel in _walk(root, root, (".yaml", ".yml"), out.skipped):
         if rel in files:
             continue
         docs = _load_documents(root, rel)
@@ -431,7 +461,7 @@ def collect(root: Path, *, require_uv_lock: bool = True) -> Collection:
         files.add(rel)
         documents[rel] = docs
 
-    for rel in _walk(root, root / "artifacts", (".md",)):
+    for rel in _walk(root, root / "artifacts", (".md",), out.skipped):
         if PurePosixPath(rel).name in _DEV_NAMES:
             out.skipped.append(rel)
             continue
@@ -439,11 +469,11 @@ def collect(root: Path, *, require_uv_lock: bool = True) -> Collection:
         files.add(rel)
 
     trees: dict[str, ast.Module] = {}
-    for rel in _walk(root, root / "agents", (".py",)):
+    for rel in _walk(root, root / "agents", (".py",), out.skipped):
         _check_path(root, rel)
         files.add(rel)
         trees[rel] = _parse(root, rel)
-    files.update(_local_helpers(root, trees))
+    files.update(_local_helpers(root, trees, out.skipped))
 
     for rel, tree in sorted(trees.items()):
         top_level = rel.count("/") == 1 and not PurePosixPath(rel).name.startswith("_")

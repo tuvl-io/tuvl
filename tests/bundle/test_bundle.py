@@ -145,6 +145,20 @@ def test_extract_writes_only_after_verification(project: Path, tmp_path: Path) -
         verifier.extract(result, dest)
 
 
+def test_extract_works_without_o_nofollow(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = verifier.verify(
+        vector.build(project).data, verify_key=VERIFY_KEY, decrypt_key=vector.RECIPIENT_PRIVATE
+    )
+    monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
+    dest = tmp_path / "out"
+    assert sorted(verifier.extract(result, dest)) == sorted(result.files)
+    assert (dest / "agents" / "score_ticket.py").read_bytes() == result.files[
+        "agents/score_ticket.py"
+    ]
+
+
 # ── determinism ──────────────────────────────────────────────────────────────
 
 
@@ -289,6 +303,40 @@ def test_local_helper_modules_imported_by_agents_are_included(project: Path) -> 
     assert {"pricing/__init__.py", "pricing/rates.py"} <= set(files)
 
 
+def test_an_imported_idea_never_enters_a_bundle(project: Path) -> None:
+    source = project / "idea" / "IDEA-PX-0001" / "source"
+    source.mkdir(parents=True)
+    brief = (project / "workflows" / "refund_flow.yaml").read_text()
+    (source / "sample-config.yaml").write_text(brief.replace("refund_flow", "partner_export"))
+    (source / "roles.yaml").write_text(
+        "kind: RoleSeed\nspec:\n  roles:\n    - name: partner\n      scopes: [iam:admin]\n"
+    )
+    (source / "manifest.yaml").write_text("kind: Workflow\n---\n: : not yaml\n")
+    found = collector.collect(project)
+    assert not [f for f in found.files if f.startswith("idea/")]
+    assert "partner_export" not in found.workflows and found.skipped == []
+
+
+def test_a_nested_development_directory_with_runtime_files_is_reported(project: Path) -> None:
+    layout = {
+        "workflows/build/nightly.yaml": "kind: Workflow\n",
+        "agents/tests/test_score.py": "X = 1\n",
+        "pricing/env/rates.py": "RATE = 1\n",
+        "pricing/__init__.py": "",
+        "models/env/notes.txt": "nothing the walk collects\n",
+        "agents/node_modules/pkg/index.py": "X = 1\n",
+        "agents/.cache/x.py": "X = 1\n",
+        "dist/old.yaml": "kind: Workflow\n",
+    }
+    for rel, text in layout.items():
+        (project / rel).parent.mkdir(parents=True, exist_ok=True)
+        (project / rel).write_text(text)
+    (project / "agents" / "price.py").write_text("import pricing\n")
+    found = collector.collect(project)
+    assert found.skipped == ["workflows/build/", "agents/tests/", "pricing/env/"]
+    assert not [f for f in found.files if "/build/" in f or "/tests/" in f or "/env/" in f]
+
+
 # ── AST only: agent code is never executed ───────────────────────────────────
 
 
@@ -348,6 +396,21 @@ def _member(name: str, kind: bytes = tarfile.REGTYPE, link: str = "") -> tarfile
         (_tar(_member("fifo", tarfile.FIFOTYPE)), "unsafe_entry"),
         (_tar(_member("dev", tarfile.CHRTYPE)), "unsafe_entry"),
         (_tar(_member("a.py"), _member("A.py")), "duplicate_entry"),
+        (_tar(_member("agents"), _member("agents/x.py")), "path_conflict"),
+        (_tar(_member("Agents/x.py"), _member("agents")), "path_conflict"),
+    ],
+    # named: the default id is the payload's bytes, longer than Windows allows in PYTEST_CURRENT_TEST
+    ids=[
+        "parent-path",
+        "absolute-path",
+        "dot-segment",
+        "symlink",
+        "hard-link",
+        "fifo",
+        "device",
+        "same-name-other-case",
+        "file-then-directory",
+        "directory-then-file",
     ],
 )
 def test_malicious_payloads_are_refused_before_anything_is_written(
@@ -478,6 +541,7 @@ def test_key_files_default_outside_the_project_and_replace_links(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))  # the home directory on Windows
     monkeypatch.chdir(tmp_path)
     args = ["generate", "key", "--type", "bundle-sign", "--write", "--json"]
     done = CliRunner().invoke(app, args)
@@ -499,8 +563,9 @@ def test_key_files_default_outside_the_project_and_replace_links(
 @pytest.mark.parametrize(
     "line",
     [
-        "# sk_live_0123456789abcdefABCDEF\n",
-        "# AIzaSyA0123456789abcdefghijklmnopqrstuv\n",
+        # built at runtime so secret scanners do not report the fake values
+        "# " + "sk_" + "live_0123456789abcdefABCDEF\n",
+        "# " + "AI" + "zaSyA0123456789abcdefghijklmnopqrstuv\n",
     ],
 )
 def test_more_credential_formats_stop_the_bundle(project: Path, line: str) -> None:

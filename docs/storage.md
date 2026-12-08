@@ -25,7 +25,7 @@ spec:
 | Field | Applies to | Description |
 |---|---|---|
 | `provider` | all | `s3`, `azure`, `gcs` or `local` |
-| `prefix` | all | Keys are confined under it; `list` never shows keys outside it |
+| `prefix` | all | Keys are confined under it; `list` never shows keys outside it. End it with `/`: the prefix is put in front of a key as text, so `uploads` also reaches `uploads-private/…` (the engine warns at load) |
 | `readonly` | all | Refuses `put`, `copy`, `delete` and `presign` with `PUT` |
 | `max_object_bytes` | all | Largest object the tool writes or reads (default 16 MiB, at most 64 MiB) |
 | `presign_max_seconds` | all | Longest lifetime of a presigned URL (default 3600) |
@@ -37,7 +37,7 @@ spec:
 | `account`, `container` | azure | Storage account and container |
 | `account_key`, `sas_token` | azure | `${ENV}` references; with neither, a managed identity is used |
 | `credentials`, `access_token`, `project` | gcs | Service-account JSON (or path to it) or a bearer token, as `${ENV}` references |
-| `root` | local | Directory, relative to the project (default `./data/storage`) |
+| `root` | local | Directory, relative to the project (default `./data/storage`). It has to be under `./data/`, in a hidden directory or outside the project: the engine does not read documents from `data/`, and refuses a store whose root is where it does (a caller's upload keeps its file name, and a `.yaml` there would be loaded as a workflow or a model at the next start) |
 
 **Secrets are `${ENV_VAR}` references only.** A literal key in the YAML is a validation error.
 `${VAR:default}` is accepted; a variable with no value and no default fails when the store is opened.

@@ -75,7 +75,14 @@ def build(
 
     collection = collector.collect(project_dir, require_uv_lock=not allow_unlocked_deps)
     for rel in collection.skipped:
-        console.print(f"  [dim]left out {escape(rel)} (development file)[/dim]")
+        if rel.endswith("/"):
+            name = rel.rstrip("/").rsplit("/", 1)[-1]
+            console.print(
+                f"  [yellow]left out {escape(rel)}[/yellow] (a directory named {escape(name)}/ "
+                "is never bundled; rename it if the bundle needs its files)"
+            )
+        else:
+            console.print(f"  [dim]left out {escape(rel)} (development file)[/dim]")
     info = collector.project_info(project_dir)
     packed = packer.pack(
         collection,
