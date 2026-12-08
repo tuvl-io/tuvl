@@ -32,6 +32,9 @@ description: "Implement an llm agent: one model call with typed outputs, prompts
       - { check: regex_deny, patterns: ["(?i)internal[_-]?ref"] }
       - { check: max_chars, limit: 4000 }        # also: json_schema, pii_mask
   ```
+  Guardrails fail closed: an unknown check name, a missing setting such as `limit`, or a `json_schema` keyword outside
+  `type required properties additionalProperties items enum const minLength maxLength pattern minimum maximum minItems
+  maxItems` stops the load (`tuvl lint project` reports it). Run `tuvl generate lock` after changing one.
 - To remember across runs, add `llm.memory: { collection: support_memory, key: principal, window: 5, recall_top_k: 3, max_tokens: 1000, write: [question, answer] }`:
   the owner's earlier turns are put in the prompt as data and the `write` fields are stored afterwards. The owner is `principal`, `tenant` or
   a template over inputs (refused on a public trigger, V043). `tuvl prune memory` erases it.

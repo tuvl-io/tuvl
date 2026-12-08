@@ -237,7 +237,8 @@ tuvl show drift              # stale tasks and spec sections no task covers
 `tuvl generate lock` writes `tuvl.lock`: the tuvl version, each AgentModel's model id, each `artifact://`
 ref's version and sha256, judge and decision-model versions, and each allowed MCP tool's input-schema
 hash (listed live; `--no-mcp` compares by name only). `tuvl verify lock` verifies it; `tuvl ship`
-requires it (V024) and pins the locked tuvl version in the image.
+requires it (V024) and pins the locked tuvl version in the image. A structured artifact's sha256 is taken over the canonical
+JSON of its content; from 2.2.0 it differs from what earlier releases recorded, so run `tuvl generate lock` once after the upgrade.
 
 ## 7. The CI gate
 

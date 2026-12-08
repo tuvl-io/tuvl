@@ -50,7 +50,9 @@ my-project/
 └── .tuvl/                        # system.yaml, layout/, dev session, judge cache (managed)
 ```
 
-Folder names are conventions: discovery is recursive and dispatched by `kind:`.
+Folder names are conventions: discovery is recursive and dispatched by `kind:`. Two folders at the top of the project are
+never read: `idea/` (the briefs `tuvl import idea` copied in) and `data/` (local stores, where callers' files land). Hidden
+directories are not read either. A local store's `root` has to be under `./data/`, hidden, or outside the project.
 
 ### Document kinds (closed set)
 

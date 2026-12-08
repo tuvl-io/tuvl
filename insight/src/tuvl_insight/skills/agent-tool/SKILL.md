@@ -25,7 +25,8 @@ description: "Implement a tool agent: db (model operations), http (external API)
   signals as needed; outages go to `error` — route them somewhere safe.
 - storage: `tool: { use: storage, store: invoices, op: put, key: "{{ id }}.pdf", body: "{{ pdf_b64 }}", encoding: base64 }`
   on a store declared in `storage/*.yaml` (`kind: Storage`: `s3`, `azure`, `gcs` or `local`; secrets as
-  `${ENV}`, never literal). `op`: put, get, head, list, copy, delete, presign. The result is the single
+  `${ENV}`, never literal). A `local` store's `root` is under `./data/` (default `./data/storage`), hidden, or outside
+  the project, because callers write there. `op`: put, get, head, list, copy, delete, presign. The result is the single
   output (typed `json`); `get`/`head`/`copy` emit `not_found`, `put`/`copy` emit `conflict` unless
   `if_exists: overwrite`, so route them. `delete` is destructive; a `readonly` store refuses writes (V031);
   keys must be relative with no `..` (V032). Object bytes are never journaled. A missing store is V030.

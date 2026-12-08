@@ -185,6 +185,10 @@ deploy that would fail waiting approvals is visible before anyone is told. To av
 
 ## Production server and shutdown
 
+A production server does not start without something it was given: a project YAML file that does not parse (they are named),
+a `config.yaml` or `.tuvl/system.yaml` that does not parse, a `deployment_mode` it does not know, an unset variable declared
+`required`, or in multi-tenant mode a tenant table without its policy. Development logs an unreadable file and goes on.
+
 `tuvl serve app` starts uvicorn and *replaces* the `tuvl` process with it, so in a
 container uvicorn is PID 1 and receives SIGTERM itself. On SIGTERM it stops taking requests and lets open
 ones finish for `--graceful-timeout` seconds (20), then the runtime stops claiming runs and waits
