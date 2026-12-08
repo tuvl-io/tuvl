@@ -132,3 +132,12 @@ def test_ready_fails_while_draining(client, monkeypatch):
     _primary(monkeypatch, create_async_engine("sqlite+aiosqlite:///:memory:"))
     app.state.draining = True
     assert client.get("/ready").status_code == 503
+
+
+def test_dev_mode_says_which_process_answers(client, monkeypatch):
+    from tuvl.core.config import settings
+
+    monkeypatch.setattr(settings, "tuvl_dev_mode", True)
+    assert isinstance(client.get("/health").json()["started"], float)
+    monkeypatch.setattr(settings, "tuvl_dev_mode", False)
+    assert "started" not in client.get("/health").json()
