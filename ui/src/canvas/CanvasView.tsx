@@ -111,7 +111,7 @@ function Canvas({ view, saved, issues, selected, dataFlow, apply, onSelect, onMo
       fitViewOptions={{ padding: 0.15 }}
       minZoom={0.2}
       proOptions={{ hideAttribution: true }}
-      colorMode={light ? 'light' : 'dark'}
+      forceColorMode={light ? 'light' : 'dark'}
     >
       <Background gap={20} color={light ? '#e4e4e7' : '#27272a'} />
       <Controls showInteractive={false} />
