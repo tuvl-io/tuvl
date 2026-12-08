@@ -81,6 +81,10 @@ byte, and waits at most 10 s for each read (5 s to connect). A non-2xx answer or
 dead. `410 Gone` marks it dead at once. A receiver may see the same notification twice and should de-duplicate on its `id`. Order within a
 run is by the journal position, not guaranteed on the wire.
 
+A failing pass of the loop is logged and retried. When the loop stops, or has not come round for
+`TUVL_WORKER_STALL_SECONDS` (300), `GET /health` answers `503` (`"webhooks": "stopped"` or `"stalled"`), so the
+process is restarted ([runtime](runtime.md#health-and-readiness)).
+
 `GET /api/runs/{id}/webhooks` lists a run's notifications with status, attempts and the last error (scope
 `runs:read`, owner or admin). `POST /api/runs/{id}/webhooks/{delivery_id}/redeliver` sends one again
 (`runs:control`).

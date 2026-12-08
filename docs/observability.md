@@ -1,6 +1,6 @@
 # Observability — Structured Logging & OpenTelemetry
 
-tuvl ships enterprise-grade observability out of the box: structured JSON logging via **structlog** and distributed tracing via **OpenTelemetry** (OTel). Both are active in production and automatically disabled in dev mode.
+tuvl ships enterprise-grade observability out of the box: structured JSON logging via **structlog** and distributed tracing via **OpenTelemetry** (OTel). Both are active in production; in dev mode OpenTelemetry is off and the structured logs stay on, in a readable console format.
 
 ---
 
@@ -50,20 +50,24 @@ tuvl logs with structlog: JSON lines in production, a readable console format in
 
 ```json
 {
-  "event": "Workflow execution started",
+  "event": "runtime.trigger.mounted",
   "level": "info",
-  "logger": "tuvl.core.engine.runner",
+  "logger": "tuvl.api.triggers",
   "timestamp": "2026-05-26T10:00:00.000000Z",
   "workflow": "recruitment-pipeline",
-  "trace_id": "4a8f3e...",
-  "span_id": "8b2c1d..."
+  "method": "POST",
+  "path": "/api/candidates"
 }
 ```
+
+A line logged inside a span (a request, a run) also carries `trace_id` and `span_id`. In multi-tenant mode a line
+logged while a tenant is bound carries `tenant_id`. The `httpx` logger is set to `WARNING`, so request lines (whose
+URLs can hold a key or a signed token) are not logged.
 
 ### Log format — development (`TUVL_ENV=development`)
 
 ```
-2026-05-26T10:00:00Z [info     ] Workflow execution started   workflow=recruitment-pipeline trace_id=4a8f3e...
+2026-05-26T10:00:00Z [info     ] runtime.trigger.mounted        method=POST path=/api/candidates workflow=recruitment-pipeline
 ```
 
 ### Key log events
@@ -82,6 +86,10 @@ tuvl logs with structlog: JSON lines in production, a readable console format in
 | `runtime.sweep.failed` | error | a housekeeping sweep raised; it is skipped |
 | `runtime.worker.ended` | error | the poll loop ended unexpectedly; `/health` answers 503 |
 | `scheduler.schedule_dropped` | error | a schedule that cannot advance is no longer fired; the others go on |
+| `scheduler.tick_failed`, `webhooks.dispatch_failed` | error | a pass of the scheduler or the webhook dispatcher raised; it goes on. A loop that stops or stalls makes `/health` answer 503 |
+| `runtime.workflow.unavailable` | error | at boot: `workflow`, `reasons`: a workflow that cannot run here |
+| `rls.not_enforced` | error | `detail`: a tenant table without its row-level-security policy, or a role that bypasses it (a production server does not start) |
+| `postgres.engine.building` | info | `pid`, `datasource`, `where` (the host and database, never the credentials) |
 | `runtime.runs.will_fail` | warning | at boot: `workflow`, `runs`, `error_type`: unfinished runs of a workflow that changed (or is gone) since they started |
 | `runtime.pause_ignored` | warning | pause requested on a `per_run` transaction |
 | `decide.shadow_model_failed` | warning | `agent`, `error` (shadow failures never fail the run) |
@@ -230,8 +238,8 @@ receivers:
         endpoint: 0.0.0.0:4318
 
 exporters:
-  jaeger:
-    endpoint: jaeger:14250
+  otlp:
+    endpoint: jaeger:4317       # Jaeger accepts OTLP itself
     tls:
       insecure: true
 
@@ -239,7 +247,7 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      exporters: [jaeger]
+      exporters: [otlp]
 ```
 
 ```bash
