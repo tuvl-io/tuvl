@@ -362,6 +362,17 @@ pip install "tuvl==2.2.0"                         # the production engine only
   (`purchaseorder.yaml` beside `purchase_order.yaml`) without `spec.access` and `spec.api`. A save now changes the
   fields shown and keeps the rest of the document, a blank password means unchanged, an edit saves to the file it was
   read from, and a default keeps its type. Comments in these files are still not kept.
+- **Insight stays responsive on a large project, and its checks no longer change the running app.** The dev API ran
+  validation, task status (with every offline test, about two minutes on a 1,024-test project), spec verification,
+  codegen and test runs on the dev server's event loop, so every other request waited, the project's own routes
+  included; the Specs page started the full test run on every visit and save. These checks also reloaded the
+  workflows, models and agents the dev server was serving (a workflow edited on disk went live mid-run, an invalid
+  `.yml` emptied the registry, uploaded artifacts were dropped) and swapped the decision providers for offline stubs
+  while tests ran. They now run in a Python process of their own: identical requests share one run, a result is reused
+  until a project file changes, and a check is stopped when its caller goes or its timeout passes. Lighter reads run
+  in a thread. The Specs page derives task status without tests (**Run tests** runs them); the Workflows page and the
+  spec editor show "Loading" until a file arrives instead of a false YAML error and an empty editor whose save
+  overwrote the file. `tuvl dev` also reloads on `*.yml` and stops in-flight checks after 5 s on a reload.
 
 ---
 
