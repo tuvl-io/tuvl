@@ -47,9 +47,10 @@ pip install "tuvl==2.2.0b1"                       # the production engine only
   superuser nor `BYPASSRLS`.** A production server now refuses to start when a tenant table has no policy or its
   role bypasses them. After a release that adds a model, the first start creates the table and stops: apply the
   generated SQL again and start again.
-- **Run `tuvl generate lock` once if your project has structured artifacts.** Their content hash is computed
-  differently (see Fixed), so the hashes `tuvl.lock` holds for guardrails, judges, rules, hooks and MCP servers
-  change; prose artifacts keep theirs.
+- **Run `tuvl generate lock` once after the upgrade.** `tuvl.lock` records the tuvl version, so every project's lock
+  is out of date (V024 stops `tuvl ship` until it is regenerated). Structured artifacts change too: their content hash
+  is computed differently (see Fixed), so the hashes for guardrails, judges, rules, hooks and MCP servers change;
+  prose artifacts keep theirs.
 - **A guardrail that used a JSON-Schema keyword the engine does not apply now stops the load.** Until now such a
   keyword was ignored. `additionalProperties`, the length, range and item limits, `pattern` and `const` are now
   applied, so a guardrail that had them becomes stricter; `oneOf`, `anyOf`, `format`, `$ref` and the rest are
