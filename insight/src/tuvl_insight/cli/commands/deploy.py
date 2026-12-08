@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
-import shutil
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -45,8 +45,9 @@ def _gate(
     digest: str,
     target: str,
     what: str,
-    keep: Path | None = None,
+    keep: bytes | None = None,
     ui_dir: Path | None = None,
+    options: str = "",
 ) -> None:
     """A person at a terminal deploys directly. An agent or a script needs a person's approval of this exact digest."""
     agent = presence.agent_marker()
@@ -75,9 +76,12 @@ def _gate(
     ]
     if keep is not None:
         kept = project / KEEP_DIR / f"{code}.tar.gz"
-        if keep.resolve() != kept.resolve():
-            shutil.copyfile(keep, kept)
-        again = f"tuvl deploy -d {project} --archive {kept}" + (f" --ui {ui_dir}" if ui_dir else "")
+        kept.write_bytes(keep)
+        again = (
+            f"tuvl deploy -d {project} --archive {kept}"
+            + (f" --ui {ui_dir}" if ui_dir else "")
+            + options
+        )
         lines.append(f"Then deploy exactly this archive: [bold]{escape(again)}[/bold]")
     else:
         lines.append("Then run the same `tuvl deploy` command again.")
@@ -343,21 +347,8 @@ def deploy_cmd(
                     strict=strict,
                 )
             )
-            slug = _slug_of(built)
-            digest = approvals.digest_file(built)
-            if ui_pack:
-                digest = approvals.digest_bytes(
-                    (digest + approvals.digest_bytes(ui_pack[0])).encode()
-                )
-            _gate(
-                project_dir,
-                action="deploy",
-                digest=digest,
-                target=base,
-                what=f"{slug or built.name}" + (" with its web UI" if ui_pack else ""),
-                keep=built,
-                ui_dir=ui_pack[3] if ui_pack else None,
-            )
+            blob = built.read_bytes()  # the bytes approved are the bytes uploaded
+            slug = _slug_of(blob)
             if (
                 not email
                 and not no_admin
@@ -371,18 +362,38 @@ def deploy_cmd(
                     default="",
                     show_default=False,
                 ).strip()
+            name = (hostname or "").strip()
+            digest = deploy_digest(
+                blob, ui_pack[0] if ui_pack else None, plan=plan, hostname=name, admin_email=email
+            )
+            _gate(
+                project_dir,
+                action="deploy",
+                digest=digest,
+                target=base,
+                what=(
+                    f"{slug or built.name}"
+                    + (" with its web UI" if ui_pack else "")
+                    + f"\nplan {plan}, host name {name or 'the default'}, "
+                    + f"administrator {email or 'none'}"
+                ),
+                keep=blob,
+                ui_dir=ui_pack[3] if ui_pack else None,
+                options=f" --plan {shlex.quote(plan)}"
+                + (f" --hostname {shlex.quote(name)}" if name else "")
+                + (f" --admin-email {shlex.quote(email)}" if email else " --no-admin"),
+            )
             password = envelope = ""
             if email:
                 key = api.seal_key()
                 password = cloud.generate_password()
                 envelope = cloud.seal(key["public_key"], key["key_id"], password, slug=slug or "")
-            console.print(
-                f"Uploading [bold]{built.name}[/bold] ({built.stat().st_size / 1024:,.0f} KB)..."
-            )
+            console.print(f"Uploading [bold]{built.name}[/bold] ({len(blob) / 1024:,.0f} KB)...")
             started = api.start(
-                built,
+                blob,
+                filename=built.name,
                 plan=plan,
-                hostname=hostname or "",
+                hostname=name,
                 admin_email=email,
                 admin_envelope=envelope,
             )
@@ -527,13 +538,35 @@ def _print_check(report: dict) -> bool:
     return usable
 
 
-def _slug_of(archive: Path) -> str:
+def deploy_digest(
+    archive: bytes, ui: bytes | None, *, plan: str, hostname: str, admin_email: str
+) -> str:
+    """What a person approves: the archive, the web UI, and the plan, host name and administrator it goes with."""
+    return approvals.digest_bytes(
+        json.dumps(
+            {
+                "archive": approvals.digest_bytes(archive),
+                "ui": approvals.digest_bytes(ui) if ui is not None else "",
+                "plan": plan,
+                "hostname": hostname,
+                "admin_email": admin_email,
+            },
+            sort_keys=True,
+        ).encode()
+    )
+
+
+def _slug_of(archive: Path | bytes) -> str:
     """The project name inside an archive (BUILD-INFO.json), or "" when it cannot be read; used only to decide whether to ask for an administrator."""
-    import json
+    import io
     import tarfile
 
     try:
-        with tarfile.open(archive, "r:gz") as tar:
+        with (
+            tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz")
+            if isinstance(archive, bytes)
+            else tarfile.open(archive, "r:gz")
+        ) as tar:
             for member in tar.getmembers():
                 if (
                     member.isfile()

@@ -28,7 +28,7 @@ def _gate(project: Path, archive: Path) -> None:
         digest=approvals.digest_file(archive),
         target=TARGET,
         what="app",
-        keep=archive,
+        keep=archive.read_bytes(),
     )
 
 

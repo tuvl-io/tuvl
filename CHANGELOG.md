@@ -267,6 +267,13 @@ pip install "tuvl==2.2.0"                         # the production engine only
   worst-case token profile counted such a branch as zero. The rules that did look at a branch (memory, `db` and
   storage results, V039) asked for a location that was never recorded, so lint ended with a `KeyError` and no report.
   Each branch is now checked and every finding names its place under `parallel.branches`.
+- **A deploy approval covers the plan, the host name and the administrator.** The digest a person approved was the
+  archive (and the web UI) and the cloud's address, and the approval named the project only. An agent could have one
+  archive approved, then run the approved command with `--plan standard` (paid from the wallet), another
+  `--hostname`, or an `--admin-email` of its choosing, and the new application's administrator password was printed
+  to whoever ran it. `--plan`, `--hostname` and `--admin-email` are now part of the digest and of the text `tuvl
+  approve deploy` shows, and the command to run after approval repeats them. The archive is read once: the bytes
+  that are hashed are the ones kept and uploaded, instead of a second read of the file from the project.
 
 ### Added
 
