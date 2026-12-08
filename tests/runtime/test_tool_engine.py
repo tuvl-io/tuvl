@@ -492,6 +492,84 @@ async def test_http_calls_a_host_the_workflow_names_even_when_it_is_inside(
     assert (await execute(db, metadata, {})).end_name == "failed"  # but never the metadata address
 
 
+async def _error_type(db: AsyncEngine, run: SystemRun) -> str:
+    async with AsyncSession(db) as s:
+        done = [e for e in await journal.events(s, run.id) if e.type == "agent_completed"]
+    return str(done[0].payload["error_type"])
+
+
+@pytest.mark.parametrize(
+    ("url", "value"),
+    [
+        ("https://{{ t }}.pay.test/refunds", "evil.example.org#"),  # would end the host
+        ("https://pay.test{{ t }}", "@evil.example.org/x"),  # would make pay.test the user name
+        ("https://pay.test:{{ t }}/refunds", "443@evil.example.org"),
+        ("https://pay.test/items/{{ t }}", ".."),
+        ("{{ t }}", "https://pay.test/refunds"),  # the scheme and host come from the workflow
+        ("https://user:{{ t }}@pay.test/refunds", "pw"),
+    ],
+)
+async def test_http_refuses_a_value_that_does_not_fit_its_place_in_the_url(
+    db: AsyncEngine, http: list[httpx.Request], url: str, value: str
+) -> None:
+    doc = workflow(_echo_agent(url=url), {"t": "str"}, HTTP_ENDS)
+    run = await execute(db, doc, {"t": value})
+    assert run.end_name == "failed" and http == []
+    assert await _error_type(db, run) == "tool_args_invalid"
+
+
+async def test_http_keeps_a_value_in_the_path_segment_or_query_value_it_was_written_in(
+    db: AsyncEngine, http: list[httpx.Request]
+) -> None:
+    doc = workflow(_echo_agent(url="https://pay.test/v1/users/{{ t }}"), {"t": "str"}, HTTP_ENDS)
+    for value in ("../admin/keys", "7/delete?force=1", "42"):
+        await execute(db, doc, {"t": value})
+    assert [r.url.raw_path for r in http] == [
+        b"/v1/users/..%2Fadmin%2Fkeys",
+        b"/v1/users/7%2Fdelete%3Fforce%3D1",
+        b"/v1/users/42",
+    ]
+    assert all(r.url.host == "pay.test" for r in http)
+    query = workflow(
+        _echo_agent(url="https://pay.test/query?q={{ t }}&x=1"), {"t": "str"}, HTTP_ENDS
+    )
+    await execute(db, query, {"t": "a b&x=2#top"})
+    assert dict(http[-1].url.params) == {"q": "a b&x=2#top", "x": "1"}
+
+
+async def test_http_treats_a_host_from_the_environment_as_written_by_the_author(
+    db: AsyncEngine, http: list[httpx.Request], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ORDERS_URL", "http://orders.internal:8080")
+    doc = workflow(_echo_agent(url="${ORDERS_URL}/items/{{ t }}"), {"t": "str"}, HTTP_ENDS)
+    await execute(db, doc, {"t": "42"})
+    assert http[0].url.host == "orders.internal" and http[0].url.path == "/items/42"
+
+
+async def test_http_sends_environment_values_only_under_a_domain_the_workflow_names(
+    db: AsyncEngine, http: list[httpx.Request], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tuvl.webhooks import guard
+
+    async def resolved(host: str, port: int, *, allow_private: bool = False) -> list[str]:
+        return ["93.184.216.34"]
+
+    monkeypatch.setattr(guard, "resolve", resolved)
+    key = {"Authorization": "Bearer ${PAY_KEY}"}
+    anywhere = workflow(
+        _echo_agent(url="https://{{ t }}/refunds", headers=key), {"t": "str"}, HTTP_ENDS
+    )
+    run = await execute(db, anywhere, {"t": "evil.example.org"})
+    assert run.end_name == "failed" and http == []
+    assert await _error_type(db, run) == "destination_refused"
+    tenant = workflow(
+        _echo_agent(url="https://{{ t }}.pay.test/refunds", headers=key), {"t": "str"}, HTTP_ENDS
+    )
+    assert (await execute(db, tenant, {"t": "acme"})).end_name == "default"
+    assert http[0].headers["host"] == "acme.pay.test"
+    assert http[0].headers["Authorization"] == "Bearer sk_test"
+
+
 # ── mcp ─────────────────────────────────────────────────────────────────────
 
 

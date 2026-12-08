@@ -122,6 +122,35 @@ async def test_values_are_stored_as_json_and_secure_fields_redacted(
     assert cp.context["ref"] == "00000000-0000-0000-0000-000000000001"
 
 
+async def test_an_export_redacts_the_run_input_output_and_error(
+    engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tuvl.core.models import loader
+
+    monkeypatch.setattr(loader, "SECURE_FIELDS", {"ssn"})
+    run_id = uuid.uuid4()
+    async with AsyncSession(engine) as s:
+        s.add(
+            SystemRun(
+                id=run_id,
+                workflow="wf",
+                workflow_hash="h",
+                trigger="api",
+                input={"ssn": "123-45-6789", "name": "Ada"},
+                output={"body": {"ssn": "123-45-6789"}},
+                error={"type": "bad", "details": {"ssn": "123-45-6789"}},
+            )
+        )
+        await s.commit()
+    async with AsyncSession(engine) as s:
+        exported = await journal.export_run(s, run_id)
+        run = await s.get(SystemRun, run_id)
+    assert exported["run"]["input"] == {"ssn": "*****", "name": "Ada"}
+    assert exported["run"]["output"] == {"body": {"ssn": "*****"}}
+    assert exported["run"]["error"]["details"] == {"ssn": "*****"}
+    assert run is not None and run.input["ssn"] == "123-45-6789"  # the resume state keeps it
+
+
 async def test_large_payloads_are_truncated(engine: AsyncEngine) -> None:
     run_id = await new_run(engine)
     async with AsyncSession(engine) as s:

@@ -173,6 +173,8 @@ export function WorkflowsPage() {
     onSuccess: () => {
       setError(null)
       qc.setQueryData(['dev', 'text', 'workflows', selected], draft)
+      // the draft check validated exactly this text: it is the project's result until the refresh lands
+      if (draftReport.data && settledDraft === draft) qc.setQueryData(['dev', 'validate'], draftReport.data)
       setDrafts((d) => { const rest = { ...d }; delete rest[selected!]; return rest })
       void refreshDev(qc) // validation and the project refresh in the background
     },
@@ -307,7 +309,7 @@ export function WorkflowsPage() {
               {tab('yaml', 'YAML')}
             </div>
           )}
-          {selected && <SummaryBar report={report} file={selected} pending={dirty ? draftReport.isFetching : saved.isFetching} dirty={dirty} />}
+          {selected && <SummaryBar report={report} file={selected} pending={dirty ? draftReport.isFetching : saved.isFetching && !saved.data} dirty={dirty} />}
           <span className="flex-1" />
           {error && <span className="text-rose-400 truncate max-w-xs" title={error}>{error}</span>}
           {canRun && specLine && <button className="hidden lg:inline text-indigo-300 hover:underline" title="The spec step this agent implements" onClick={goSpec}>spec :{specLine.line}</button>}

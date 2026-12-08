@@ -154,6 +154,22 @@ async def test_confident_model_decides(pg_engine: AsyncEngine) -> None:
     assert CALLS == [{"amount": 10, "reason": "late delivery"}]  # exactly the inputs
 
 
+async def test_the_model_sees_secure_fields_masked_and_the_rules_see_them_real(
+    pg_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tuvl.core.models import loader
+
+    monkeypatch.setattr(loader, "SECURE_FIELDS", {"reason"})
+    result, rec = await run(pg_engine, doc(), 10, "fraud_flag")
+    assert result.end_name == "rejected" and rec["source"] == "rule#2"
+    result, rec = await run(pg_engine, doc(), 10, "late delivery")
+    assert result.end_name == "auto" and CALLS == [{"amount": 10, "reason": "*****"}]
+    allowed = doc()
+    allowed.spec.policy.allow_secure_to_llm = True
+    await run(pg_engine, allowed, 10, "late delivery")
+    assert CALLS[-1] == {"amount": 10, "reason": "late delivery"}
+
+
 async def test_low_confidence_is_its_own_signal(pg_engine: AsyncEngine) -> None:
     Fake.confidence = 0.42
     result, rec = await run(pg_engine, doc(), 10)

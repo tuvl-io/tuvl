@@ -436,6 +436,8 @@ async def remember_result(
     from tuvl.runtime import memory
 
     values = {**view, **outputs}
+    if not ctx.workflow.spec.policy.allow_secure_to_llm:
+        values = _masked(values)
     lines = [
         f"{n}: {v if isinstance(v, str) else json.dumps(v, default=str)}"
         for n in names

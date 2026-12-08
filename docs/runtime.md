@@ -93,6 +93,10 @@ re-executes the in-flight agent. Per-agent semantics are **at-least-once**, made
 - `tool: http` — `idempotency: auto` sends a stable `Idempotency-Key`;
 - `code` — `ctx.idempotency_key`, and `ctx.db` writes commit with the checkpoint;
 - MCP and other external calls — at-least-once; give write/destructive ones a `compensate` (V015).
+- a loop tool call a person approved runs **once**: its outcome is committed with the request (and the call's writes)
+  before the loop goes on, and a later attempt of the step reads it back instead of calling again;
+- a loop's `workflow:` tool starts its child under a key of the step, the tool and its arguments: the same call in a
+  later attempt follows that child instead of starting another.
 
 A human agent's idempotency key counts finished steps, so it is stable across suspend and resume.
 
@@ -154,6 +158,15 @@ with zero tokens, and `tuvl replay runs <fixture>` fails if the end or output di
 `POST /api/runs/{id}/pause | resume | abort | steer` (scope `runs:control`). Control is read by the
 runner between agents and loop iterations, under the run's lock, so it works across workers. In dev
 mode, Insight breakpoints and step mode pause runs through the same mechanism.
+
+An abort always ends the run as `aborted` (a `run_aborted` event, completed agents compensated):
+
+- it stays on the run until the transaction that ends it, and a later pause or steer is refused with `409`;
+- a run waiting for a person or an approval has its requests closed and is ended by the next worker; a run that is
+  about to wait sees the abort in the transaction that would suspend it, and does not wait;
+- inside a loop it ends the run; the reserved signal `aborted`, which a route can catch, stays the supervisor's;
+- it reaches the run's child runs (map items, `workflow:` tools) at any depth, and a child the run starts after it
+  ends before its first agent.
 
 ## Deploying a changed workflow
 

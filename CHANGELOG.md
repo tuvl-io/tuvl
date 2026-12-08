@@ -186,6 +186,30 @@ pip install "tuvl==2.2.0"                         # the production engine only
 - **A release builds the tag it publishes.** A manual run of the release workflow built the head of the branch it was
   started from; every checkout now takes the tag. tuvl is published only after both packages are built, the
   publishing jobs run a pinned uv and a hash-pinned signer, and no release job restores an Actions cache.
+- **A run export redacts secure fields in the run's input, output and error.** `GET /api/runs/{id}/export`,
+  `tuvl pin run` and Insight's pin redacted the checkpoints and copied the run's input, output and error as they
+  were, so every holder of `runs:read` read a `secure: true` value there, and a pinned fixture committed it under
+  `tests/fixtures/`. They now carry `*****`, as the checkpoints do; the run row keeps the real values. A replay
+  starts from the fixture's input, so it runs with `*****` in a secure input, as the recorded agent results
+  already had it.
+- **A `decide` agent's model and agent `memory` see secure fields as `*****`, as `llm` and `loop` prompts do.** A
+  decision model (an LLM provider or a System One server) received the agent's inputs as they were, and the text
+  `llm.memory` / `loop.memory` stores was built from the unmasked inputs: a `secure: true` input named in
+  `memory.write` was stored and sent to the embedding model in clear, then recalled into later prompts and the
+  `memory_recalled` event as plain text no mask recognises. Both now mask unless `policy.allow_secure_to_llm`; a
+  `decide` agent's rules still evaluate the real values. Memories stored before this release are not rewritten.
+- **A value rendered into an http tool's `url` stays in the part of the URL it was written in.** The URL was the
+  author's text with values pasted in: `https://{{ tenant }}.api.example.com/…` with `evil.example.org#`, or
+  `https://api.example.com{{ path }}` with `@evil.example.org/x`, sent the request, and the author's
+  `Authorization: Bearer ${API_KEY}`, to `evil.example.org` (the SSRF guard only asked that it was public); with a fixed
+  host, `/v1/users/{{ id }}` with `../admin/keys` was requested as `/v1/admin/keys`, and `7/delete?force=1` added a
+  path and a query. Now a value in the host must be a host name (the whole host), one label (part of it) or a port,
+  a value in the path is one percent-encoded segment (`.` and `..` refused), a query or fragment value is
+  percent-encoded, and a value cannot fill the scheme or the user info; anything else is `tool_args_invalid`. When
+  values make up the host under no domain the workflow names (`https://{{ host }}/…`), a `${VAR}` in the url or the
+  headers is `destination_refused`. A url that began with a `${VAR}` (`${BASE_URL}/x/{{ id }}`) now counts as a host
+  the author wrote, as the expanded text names it, so it is no longer held to the public-address check. A query
+  value that held `&`, `=` or `#` used to split into more parameters and is now one value.
 
 ### Added
 
@@ -373,6 +397,27 @@ pip install "tuvl==2.2.0"                         # the production engine only
   in a thread. The Specs page derives task status without tests (**Status with tests** runs them); the Workflows page and the
   spec editor show "Loading" until a file arrives instead of a false YAML error and an empty editor whose save
   overwrote the file. `tuvl dev` also reloads on `*.yml` and stops in-flight checks after 5 s on a reload.
+- **A loop runs a tool call a person approved once.** The decided request stayed the newest record of its step,
+  so any later attempt of the step (a retry after a model timeout, a worker restarted by a deploy, a crash) restored
+  the loop from it and ran the approved call again, without a new approval: one approval, two payments. The call's
+  outcome is now committed with the request, together with the call's writes, before the loop goes on, and a later
+  attempt reads it back. A loop's `workflow:` tool also starts its child run under a key of the step, the tool and
+  its arguments, so the same call in a later attempt (or again after a tool timeout) follows that child instead of
+  starting a second one.
+- **An abort always aborts.** `POST /api/runs/{id}/abort` answered `200` and could still leave the run going:
+  - a steer or pause sent before a worker read the abort replaced it (the run completed, or a run that waited for a
+    person was left waiting with no request anyone could decide); a pause or steer is now refused with `409` while
+    an abort is pending, and the abort stays on the run until the transaction that ends it;
+  - inside a loop it became the routable signal `aborted` (the run went on to that route and ended `completed`, or
+    failed with `unrouted_signal`); it now ends the run `aborted` with `run_aborted`, and the reserved signal stays
+    the supervisor's;
+  - a run that was about to wait for a person or an approval suspended without looking, and its request could still
+    be decided; the route and the suspending step now take the run's row lock, so the run is either seen waiting
+    and ended, or sees the abort and does not wait;
+  - child runs went on after their parent was aborted (a map step waited for every item, and a child waiting for a
+    person could be decided later and run its writes); an abort now reaches every run under the run, and a child
+    started after it ends before its first agent;
+  - a step whose request was cancelled now ends the run `aborted` instead of waiting again.
 
 ---
 
