@@ -28,8 +28,11 @@ test('author → breakpoint run → pin → change → check', async ({ page }) 
   await expect(page.getByLabel('Remove breakpoint on first_step')).toBeVisible()
   await page.getByRole('button', { name: '▶ Run' }).click()
   await page.getByLabel('Run input').fill('{"text": "hello"}')
-  await page.getByRole('button', { name: 'Start' }).click()
-  await expect(page).toHaveURL(/\/runs\?run=/)
+  // the save above restarts tuvl dev: a Start that lands during the restart fails and leaves the form open
+  await expect(async () => {
+    if (!/\/runs\?run=/.test(page.url())) await page.getByRole('button', { name: 'Start' }).click({ timeout: 2000 })
+    await expect(page).toHaveURL(/\/runs\?run=/, { timeout: 4000 })
+  }).toPass({ timeout: 20_000 })
   await expect(page.getByRole('button', { name: '▶ Continue' })).toBeVisible({ timeout: 15_000 })
   await page.getByRole('button', { name: '▶ Continue' }).click()
   await expect(page.getByRole('button', { name: '📌 Pin as fixture' })).toBeVisible({ timeout: 15_000 }) // shown once the run ends
