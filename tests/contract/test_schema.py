@@ -595,6 +595,12 @@ def test_test_document() -> None:
     bad["spec"] = {"workflow": "w", "expect": {"decisions": {"t": {"source": "magic"}}}}
     with pytest.raises(ValidationError, match="String should match pattern"):
         TestDocument.model_validate(bad)
+    bad["spec"] = {"workflow": "w", "expect": {"decisions": {"t": {"source": "shadow"}}}}
+    with pytest.raises(ValidationError, match="expect 'rule#<n>'"):
+        TestDocument.model_validate(bad)
+    for source in ("rule#2", "model", "rules"):
+        bad["spec"] = {"workflow": "w", "expect": {"decisions": {"t": {"source": source}}}}
+        TestDocument.model_validate(bad)
 
 
 def test_task_plan_document() -> None:

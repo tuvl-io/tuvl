@@ -107,6 +107,8 @@ pip install "tuvl==2.2.0"                         # the production engine only
   profile under one of the listed prefixes, or use the `generic` agent, which keeps the rest of your environment.
 - `tuvl ship --json` is refused unless `--format bundle`; a script that passed it with `image` or `archive`
   drops it.
+- A Test that expects `decisions.<id>.source: shadow` is now refused when it loads (it could never pass): expect the
+  rule's `rule#<n>`.
 
 ### Security
 
@@ -554,6 +556,10 @@ pip install "tuvl==2.2.0"                         # the production engine only
   notification is marked dead after its eighth attempt, so that wait was never used; the dispatcher's table no
   longer has it. The guide now gives the seven waits (10 s to 3 h, about 4 h 45 min in all), the eight attempts and
   the 30 s limit on one send beside the 10 s limit on each read.
+- **A Test can no longer expect a decision `source` of `shadow`.** The decide engine journals `rule#<n>`, `model` or
+  `rules`; in shadow mode the source is the rule's and the model's proposal is under a `shadow` key, so such a Test
+  could never pass. It is now refused when it loads, with a message that says what to expect instead; `rules` (no rule
+  matched) is now accepted. `docs/decide.md` lists the real values and the `shadow` key.
 
 ---
 
