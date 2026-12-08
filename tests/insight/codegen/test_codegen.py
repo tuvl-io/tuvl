@@ -347,3 +347,23 @@ def test_a_file_input_generates_a_file_reference_field() -> None:
     assert m.LoadOrderIn.model_validate({"scan": ref}).scan.name == "a.pdf"
     with pytest.raises(ValidationError):
         m.LoadOrderIn.model_validate({"scan": "a.pdf"})
+
+
+def test_a_numeric_model_field_generates_an_exact_number() -> None:
+    from tuvl.core.models.schemas import generate_schemas
+
+    fields = [
+        {"name": "id", "type": "uuid", "primary_key": True},
+        {"name": "total", "type": "numeric", "required": True},
+        {"name": "fee", "type": "numeric"},
+        {"name": "status", "type": "enum", "enum_values": ["open", "paid"], "required": True},
+    ]
+    read = generate_schemas("CodegenNumericOrder", fields)["read"]
+    text, _ = render_schemas({"refund_flow": wf()}, {"Order": {"read": read}})
+    assert "from tuvl.contract.exact import JsonDecimal" in text
+    assert "total: JsonDecimal" in text and "fee: JsonDecimal | None = None" in text
+    order = module(text).LoadOrderOut.model_validate(
+        {"order": {"total": 0.1, "fee": "2.50", "status": "paid"}}
+    )
+    assert str(order.order.total) == "0.1"
+    assert order.model_dump(mode="json")["order"]["fee"] == 2.5

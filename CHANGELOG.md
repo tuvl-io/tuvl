@@ -109,6 +109,11 @@ pip install "tuvl==2.2.0"                         # the production engine only
   drops it.
 - A Test that expects `decisions.<id>.source: shadow` is now refused when it loads (it could never pass): expect the
   rule's `rule#<n>`.
+- **Tables with a `bigint` or `numeric` model field keep their old column type until you alter them.** The server
+  does not change an existing column; it logs `models.column_type.differs` for each one at startup. Alter each in a
+  maintenance window: `ALTER TABLE "<table>" ALTER COLUMN "<column>" TYPE BIGINT;` and
+  `ALTER TABLE "<table>" ALTER COLUMN "<column>" TYPE NUMERIC;` (both rewrite the table under an exclusive lock;
+  Postgres converts a `double precision` value to its 15 significant digits, so `0.1` becomes exactly `0.1`).
 
 ### Security
 
@@ -567,6 +572,11 @@ pip install "tuvl==2.2.0"                         # the production engine only
   since 2.1 they are in Postgres, shared by every worker. The IAM page named a `tuvl_dev_mode` setting; it now says to
   start with `tuvl dev`, which sets `TUVL_DEV_MODE` and `TUVL_ALLOW_DEV_AUTH`. The `TUVL_REQUIRE_REDIS` description
   no longer speaks of per-process state.
+- **A model's `bigint` field is a `BIGINT` column and a `numeric` field an exact `NUMERIC` one.** They were made as
+  `integer` (a value past 2,147,483,647 failed to save) and `double precision` (`0.1` was stored as its binary
+  approximation, and sums drifted). Python code that reads a `numeric` value gets a `Decimal`; the API, the OpenAPI
+  schema, a workflow's context and the journal still carry it as a JSON number, as before. `tuvl generate code` types
+  such a field `JsonDecimal`.
 
 ---
 

@@ -112,6 +112,13 @@ Used in `inputs`, `outputs`, trigger input, end types, human forms and tests.
 | `T?` | Optional (absent or null; defaults to `null`) |
 | `{ type: T, description: str, default: any }` | Long form |
 
+A model field's column type decides its type here: `integer`, `smallint` and `bigint` (a `BIGINT` column) are `int`;
+`float` (a `double precision` column) and `numeric` are `float`. A `numeric` column is an exact `NUMERIC`: Python code
+that reads the row gets a `Decimal`, a float written to it is stored as the decimal it prints as (`0.1`, not its binary
+expansion), and the API, a workflow's context and the journal carry it as a JSON number (a whole value exactly, a
+fraction to 15 significant digits). Tables made before 2.2 keep their `integer` / `double precision` column until it
+is altered (the server logs `models.column_type.differs` with the `ALTER TABLE` to run).
+
 YAML pitfalls: inside a flow mapping, quote anything with a comma or `?` —
 `outputs: { verdict: "enum[strong, weak]", note: "str?" }`. Avoid bare `on`/`off`/`yes`/`no` as keys
 or values; route keys `true:`/`false:` are accepted and normalised to strings.

@@ -1,6 +1,7 @@
 import datetime as _dt
 import pathlib
 import uuid as _uuid
+from decimal import Decimal
 from typing import Any
 
 import sqlalchemy as _sa
@@ -11,6 +12,7 @@ from sqlalchemy.dialects.postgresql import JSONB as _JSONB
 from sqlmodel import Field, SQLModel
 from sqlmodel._compat import SQLModelConfig
 
+from tuvl.contract.exact import JsonDecimal
 from tuvl.core.models.schemas import SCHEMA_REGISTRY, auto_default, generate_schemas
 
 logger = structlog.get_logger("tuvl.models")
@@ -82,7 +84,7 @@ TYPE_MAP = {
     "integer": int,
     "bigint": int,
     "smallint": int,
-    "numeric": float,
+    "numeric": JsonDecimal,
     "float": float,
     "boolean": bool,
     "uuid": _uuid.UUID,
@@ -112,6 +114,32 @@ _SA_TYPE_MAP: dict[type, Any] = {
     _dt.date: _sa.Date,
     _dt.datetime: _sa.DateTime,
     bytes: _sa.LargeBinary,
+}
+
+
+class ExactNumeric(_sa.TypeDecorator[Decimal]):
+    """``NUMERIC``, written exactly: a float (a JSON number, a code step's arithmetic) is stored as the
+    decimal it prints as, not as its binary expansion (``0.1`` is not ``0.1000000000000000055…``)."""
+
+    impl = _sa.Numeric
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Any) -> Any:
+        if isinstance(value, float):
+            return Decimal(repr(value))
+        if isinstance(value, str):
+            try:
+                return Decimal(value)
+            except ArithmeticError:
+                return value
+        return value
+
+
+# Field types whose column the Python type alone does not pick: an ``int`` is INTEGER, a ``Decimal``
+# would need a precision.
+_SA_FIELD_TYPES: dict[str, Any] = {
+    "bigint": _sa.BigInteger,
+    "numeric": ExactNumeric,
 }
 
 # Column-name convention for audit timestamps.  A date/timestamp field is only
@@ -231,6 +259,10 @@ def create_sqlmodel_class(schema: dict[str, Any]) -> type[SQLModel]:
             "unique": field_spec.get("unique", False),
             "nullable": nullable,
         }
+        if field_type in _SA_FIELD_TYPES:
+            field_kwargs["sa_type"] = _SA_FIELD_TYPES[field_type]
+        if field_type == "numeric" and type(raw_default) in (int, float):
+            raw_default = Decimal(str(raw_default))
 
         if raw_default == "uuid4":
             field_kwargs["default_factory"] = _uuid.uuid4
@@ -278,7 +310,7 @@ def create_sqlmodel_class(schema: dict[str, Any]) -> type[SQLModel]:
         # When the Python attribute name differs from the column name we must
         # tell SQLAlchemy the DB column name via an explicit sa_column.
         if py_name != col_name:
-            sa_type = _SA_TYPE_MAP.get(py_type, _sa.String)
+            sa_type = field_kwargs.pop("sa_type", None) or _SA_TYPE_MAP.get(py_type, _sa.String)
             sa_col = _sa.Column(
                 col_name,
                 sa_type,

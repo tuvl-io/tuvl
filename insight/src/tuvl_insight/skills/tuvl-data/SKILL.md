@@ -26,7 +26,8 @@ spec:
 ```
 - A `secure: true` field is left out of CRUD responses unless the token has `<model>:read_secure` (for `Refund`:
   `refund:read_secure`) or `iam:admin`, and is masked in prompts and tool results. A UI that must show it needs a role with that scope.
-- Field types: `string text integer bigint numeric float boolean uuid date timestamptz jsonb enum`.
+- Field types: `string text integer bigint numeric float boolean uuid date timestamptz jsonb enum`. Money is
+  `numeric` (exact `NUMERIC`, a `Decimal` in Python, a number in JSON), never `float`.
 - On create the server fills only the primary key, `created_at`, `updated_at` and fields with an explicit `default`
   (`uuid4`, `now`, `utcnow`, `today`, or a value): a `required` field left out, a `uuid` or date included, is `422`.
 - One document per model name and version, and one model per table: a second one stops the load.
