@@ -105,6 +105,8 @@ pip install "tuvl==2.2.0"                         # the production engine only
 - **Coding agents and Insight jobs no longer inherit the dev server's environment.** An agent that relied on a variable
   outside the documented list (`docs/coding-agents.md`) no longer sees it; set it in your own shell
   profile under one of the listed prefixes, or use the `generic` agent, which keeps the rest of your environment.
+- `tuvl ship --json` is refused unless `--format bundle`; a script that passed it with `image` or `archive`
+  drops it.
 
 ### Security
 
@@ -540,6 +542,10 @@ pip install "tuvl==2.2.0"                         # the production engine only
   through one) and a local store root inside a packed folder; a lock nobody could check is reported as such (an
   error for the archive and the bundle); the names are skipped only at the top of the project, and patterns match
   as docker's do.
+- **`tuvl ship --format bundle --json` prints only the JSON object on stdout.** The validation step's progress lines
+  ("Discovering project files…", "Checking models…") and, on a failed validation, its report went to stdout ahead of
+  the object, so a script that parsed stdout failed. They now go to stderr with the rest of the log. `--json` with
+  `--format image`, `archive` or `both` was ignored; it is now refused with exit 2.
 
 ---
 

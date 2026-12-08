@@ -545,6 +545,11 @@ def ship_cmd(
             "--archive-format is tar.gz or zip.[/red]"
         )
         raise typer.Exit(2)
+    if as_json:
+        Console(stderr=True).print(
+            "[red]--json is for --format bundle; image and archive print a report only.[/red]"
+        )
+        raise typer.Exit(2)
     want_image, want_archive = fmt in ("image", "both"), fmt in ("archive", "both")
     if not (project_dir / "pyproject.toml").exists():
         console.print(
@@ -921,11 +926,12 @@ def _ship_bundle(
 ) -> None:
     from tuvl.bundle import BundleError
     from tuvl_insight.cli.commands import ship_bundle
+    from tuvl_insight.cli.commands import validate as validate_cmd
 
     global console
-    previous = console
+    previous, previous_validate = console, validate_cmd.console
     if as_json:
-        console = Console(stderr=True)
+        console = validate_cmd.console = Console(stderr=True)
     error: BundleError | None = None
     try:
         out = _bundle_steps(
@@ -951,7 +957,7 @@ def _ship_bundle(
             raise
         error = BundleError("gate_failed", "the ship gate failed; details are on stderr")
     finally:
-        console = previous
+        console, validate_cmd.console = previous, previous_validate
     if error is not None:
         if as_json:
             print(json.dumps({"ok": False, "error": error.as_dict()}, sort_keys=True))
