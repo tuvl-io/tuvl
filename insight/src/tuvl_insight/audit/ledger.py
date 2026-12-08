@@ -1,9 +1,13 @@
 """The audit ledger: an append-only, hash-chained record of what was done to a project.
 
 One JSON object per line in ``.tuvl/audit/<YYYY-MM>.jsonl``. Every event carries ``prev``, the
-sha256 of the previous line (across month files), so an edited, removed or reordered line is found
-by :func:`verify`. The ledger is local to a machine and never committed; it holds ids, hashes and
-short details — never file contents, prompts or secrets (those live in the trace).
+sha256 of the previous line (across month files). The chain has no key: it detects accidental
+edits, and every append records the head (event count and last line's digest) in the user's
+config folder, outside the project, so :func:`verify` also finds a cut tail or a rewritten chain
+made inside the project folder. A process running as the developer can rewrite both; the firm
+stop for an outward action is at the remote end. The ledger is local to a machine and never
+committed; it holds ids, hashes and short details — never file contents, prompts or secrets
+(those live in the trace).
 """
 
 from __future__ import annotations
@@ -152,6 +156,47 @@ def _locked(project: Path) -> Iterator[None]:
             lock.unlink()
 
 
+def user_config_dir() -> Path:
+    """The developer's tuvl folder. A value the project's ``.env`` supplies is not used: the project must not
+    choose where the record that checks it is kept."""
+    from tuvl.core import env
+
+    home = env.own("TUVL_HOME")
+    if home:
+        return Path(home)
+    xdg = env.own("XDG_CONFIG_HOME")
+    return (Path(xdg) if xdg else Path.home() / ".config") / "tuvl"
+
+
+def head_path(project: Path) -> Path:
+    key = hashlib.sha256(str(project.resolve()).encode()).hexdigest()[:32]
+    return user_config_dir() / "ledger-heads" / f"{key}.json"
+
+
+def recorded_head(project: Path) -> dict[str, Any] | None:
+    try:
+        head = json.loads(head_path(project).read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(head, dict) or not isinstance(head.get("count"), int):
+        return None
+    return head
+
+
+def _write_head(project: Path, count: int, digest: str) -> None:
+    path = head_path(project)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(f".{os.getpid()}.tmp")
+    tmp.write_text(
+        json.dumps({"project": str(project.resolve()), "count": count, "digest": digest})
+    )
+    os.replace(tmp, path)
+
+
+def _count_lines(project: Path) -> int:
+    return sum(1 for path in files(project) for ln in path.read_text().splitlines() if ln.strip())
+
+
 def _last_line(project: Path) -> str:
     for path in reversed(files(project)):
         lines = [ln for ln in path.read_text().splitlines() if ln.strip()]
@@ -217,9 +262,16 @@ def append(
             **body,
         }
         event["prev"] = _digest(prev) if prev else ""
+        head = recorded_head(project)
+        if head is None:  # trust on first use: a ledger from before heads were kept, or a new one
+            head = {"count": _count_lines(project), "digest": event["prev"]}
         path = audit_dir(project) / f"{stamp:%Y-%m}.jsonl"
+        line = _line(event)
         with path.open("a") as fh:
-            fh.write(_line(event) + "\n")
+            fh.write(line + "\n")
+        # A ledger that no longer ends at its recorded head keeps that head, so verify keeps failing.
+        if head.get("digest") == event["prev"]:
+            _write_head(project, int(head["count"]) + 1, _digest(line))
     from tuvl_insight import devtelemetry
 
     devtelemetry.enqueue(project, event)
@@ -326,6 +378,15 @@ def verify(project: Path) -> Verification:
                 return Verification(False, count, "events are out of order", where)
             prev_digest, last_id = _digest(text), event["id"]
             count += 1
+    head = recorded_head(project)
+    if head is not None and (head["count"], head.get("digest")) != (count, prev_digest):
+        return Verification(
+            False,
+            count,
+            f"the ledger does not end where it last ended ({head['count']} events, recorded in "
+            f"{head_path(project)}): events were cut or the chain was rewritten",
+            "end",
+        )
     return Verification(True, count)
 
 

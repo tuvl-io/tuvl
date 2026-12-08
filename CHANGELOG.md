@@ -91,6 +91,10 @@ pip install "tuvl==2.2.0"                         # the production engine only
   changes.
 - **`tuvl approve spec` needs a terminal.** A script or a CI job that approved specs now gets "needs a person at a
   terminal"; approve in your own terminal or in Insight.
+- **Deploy approvals need an audit ledger that verifies.** If `tuvl verify audit` fails on a project, `tuvl approve
+  deploy` refuses and a waiting `tuvl deploy` is not released; look at what changed, and if the ledger is what you
+  expect, remove the file the message names under `ledger-heads/` so the next command adopts the ledger again.
+  Approvals recorded by 2.1.1 do not count; approve again.
 
 ### Security
 
@@ -243,6 +247,17 @@ pip install "tuvl==2.2.0"                         # the production engine only
   under the developer's git identity. With no terminal on standard input and output the command now refuses. Insight's
   **Approve** button, which ran the command with no terminal, now approves in the dev server itself, with the same
   checks and the same recorded person; the `spec.approved` ledger entry says `via: cli` or `via: insight`.
+- **A deploy approval counts only where the audit ledger holds up to the head recorded outside the project.**
+  `tuvl deploy` took any `action.approved` line in `.tuvl/audit/` as a person's approval without checking the chain,
+  so a line added by hand approved a deploy; and the chain had no key and no recorded head, so cutting the last line
+  (the `action.consumed` of a used approval) made the approval usable again, and a rewritten chain verified too.
+  Every append now records the ledger's head (event count and last line's digest) in your own tuvl folder
+  (`ledger-heads/` under `$TUVL_HOME` or `~/.config/tuvl`; `TUVL_HOME` and `XDG_CONFIG_HOME` from the project's
+  `.env` are not used for it). `tuvl verify audit` fails on a cut tail or a rewritten chain, and an approval is
+  found only when the ledger verifies and ends at that head; `tuvl approve deploy` refuses on a ledger that does not
+  verify. A ledger from before this release has no head: the next append adopts the head it has then (trust on
+  first use). The chain has no key, and the ledger's text now says so: it detects accidental edits and edits made
+  inside the project folder, not a process running as you that rewrites both; the firm stop stays at the cloud.
 
 ### Added
 

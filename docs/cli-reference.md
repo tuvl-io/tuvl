@@ -489,7 +489,7 @@ Arguments: `[paths]`
 
 ### `tuvl verify audit`
 
-Check the ledger's hash chain, schema and order. Exit 1 if it was altered.
+Check the ledger's hash chain, schema, order and recorded head. Exit 1 if it was altered.
 
 | Option | Value | Default | What it does |
 |---|---|---|---|

@@ -21,7 +21,7 @@ from rich.markup import escape
 from rich.panel import Panel
 
 from tuvl.contract import presence
-from tuvl_insight import approvals
+from tuvl_insight import approvals, audit
 from tuvl_insight.cli import cloud, webui
 
 console = Console()
@@ -58,6 +58,12 @@ def _gate(
         approvals.consume(project, found)
         console.print(f"Approved by {escape(found.get('detail', ''))}; deploying {escape(what)}.")
         return
+    checked = audit.verify(project)
+    if not checked.ok:
+        err.print(
+            f"[yellow]The audit ledger does not verify ({escape(checked.problem)}): no approval in it "
+            "counts until that is resolved (`tuvl audit verify`).[/yellow]"
+        )
     code = approvals.short(digest)
     waiting = project / KEEP_DIR / f"{code}.json"
     waiting.parent.mkdir(parents=True, exist_ok=True)
@@ -583,6 +589,12 @@ def approve_cmd(
     waiting = json.loads(record.read_text())
     if not str(waiting.get("digest", "")).startswith(code):
         raise _fail(f"The record for {code} does not match its digest; run the deploy again.")
+    checked = audit.verify(project)
+    if not checked.ok:
+        raise _fail(
+            f"The audit ledger does not verify ({checked.problem}, at {checked.where}), so no approval "
+            "in it would count. Run `tuvl audit verify` and look at what changed."
+        )
     console.print(
         Panel(
             f"{escape(waiting.get('what', ''))}\nto [bold]{escape(waiting.get('target', ''))}[/bold]\ndigest {code}",

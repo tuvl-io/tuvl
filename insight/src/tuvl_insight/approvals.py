@@ -3,6 +3,8 @@
 An approval is an ``action.approved`` ledger event naming the action, the target and the sha256 of
 what will be sent. The gated command finds a matching, current approval, records ``action.consumed``
 against it, and proceeds. A different artefact has a different digest, so it needs a new approval.
+An approval counts only while the ledger verifies up to the head recorded outside the project
+(:mod:`tuvl_insight.audit.ledger`): a line added by hand, a cut tail or a rewritten chain is refused.
 """
 
 from __future__ import annotations
@@ -50,8 +52,19 @@ def record(project: Path, action: str, digest: str, target: str, *, by: str) -> 
     )
 
 
+def ledger_trusted(project: Path) -> bool:
+    from tuvl_insight.audit import ledger
+
+    return ledger.recorded_head(project) is not None and ledger.verify(project).ok
+
+
 def find(project: Path, action: str, digest: str, target: str) -> dict[str, Any] | None:
-    """The newest current, unused approval for exactly this action, artefact and target."""
+    """The newest current, unused approval for exactly this action, artefact and target.
+
+    None when the ledger does not verify or no head is recorded for it.
+    """
+    if not ledger_trusted(project):
+        return None
     events = audit.read_events(project)
     used = {
         e.get("refs", {}).get("approval")
