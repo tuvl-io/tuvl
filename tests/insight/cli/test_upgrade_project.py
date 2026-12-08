@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import importlib.metadata
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -45,17 +47,25 @@ def _uv_lock(version: str) -> str:
     )
 
 
+#: the tuvl these tests run with: a project already on it has nothing left to do
+HERE = importlib.metadata.version("tuvl")
+
+
 def make(sample: Path, tmp_path: Path, version: str, *, extras: str = "standard") -> Path:
     """The sample project as an older tuvl wrote it: its pins, uv.lock and tuvl.lock."""
     project = tmp_path / "proj"
     shutil.copytree(sample, project, symlinks=True)
     py = project / "pyproject.toml"
-    text = py.read_text().replace('"tuvl>=2.2.0"', f'"tuvl>={version}"')
-    text = text.replace('"tuvl[standard]>=2.2.0"', f'"tuvl[{extras}]>={version}"')
+    # whatever version the sample was written with (this tuvl's own: 2.2.0, a beta, …)
+    text = re.sub(r'"tuvl>=[^"]+"', f'"tuvl>={version}"', py.read_text())
+    text = re.sub(r'"tuvl\[standard\]>=[^"]+"', f'"tuvl[{extras}]>={version}"', text)
     py.write_text(text)
     (project / "uv.lock").write_text(_uv_lock(version))
     lock = project / "tuvl.lock"
-    lock.write_text(lock.read_text().replace("tuvl: 2.2.0", f"tuvl: {version}"))
+    lock.write_text(re.sub(r"(?m)^tuvl: .*$", f"tuvl: {version}", lock.read_text()))
+    if version != HERE:  # an older tuvl wrote older skills
+        skill = project / ".agents" / "skills" / "tuvl-agent" / "SKILL.md"
+        skill.write_text(skill.read_text() + f"\n<!-- as tuvl {version} wrote it -->\n")
     return project
 
 
@@ -208,8 +218,8 @@ def test_a_2_1_1_project_checks_only_the_2_2_items(sample: Path, tmp_path: Path)
 
 
 def test_a_project_already_on_the_target_has_nothing_left(sample: Path, tmp_path: Path) -> None:
-    project = make(sample, tmp_path, "2.2.0")
-    code, doc = check(project, "2.2.0")
+    project = make(sample, tmp_path, HERE)
+    code, doc = check(project, HERE)
     assert code == 0, [f for f in doc["findings"] if f["status"] != "not_applies"]
     assert doc["plan"] == [] and doc["manual"] == []
 
@@ -362,6 +372,8 @@ def test_apply_without_uv_says_so(
     run = FakeRun("2.2.0b1")
     monkeypatch.setattr(upgrade_apply, "default_run", run)
     monkeypatch.setattr(upgrade_apply, "_which", lambda name: None)
+    # an older tool than the target: it cannot stand in for the project's own tuvl
+    monkeypatch.setattr(upgrade_apply, "_toolchain_version", lambda: "2.1.1")
     project = make(sample, tmp_path, "2.1.0")
     git_repo(project)
     done = runner.invoke(
@@ -378,15 +390,15 @@ def test_apply_without_uv_says_so(
 def test_a_failed_verification_exits_1(
     sample: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    run = FakeRun("2.2.0", fail="run tests")
+    run = FakeRun(HERE, fail="run tests")
     monkeypatch.setattr(upgrade_apply, "default_run", run)
     monkeypatch.setattr(upgrade_apply, "_which", lambda name: f"/fake/{name}")
-    project = make(sample, tmp_path, "2.2.0")
+    project = make(sample, tmp_path, HERE)
     lock = project / "tuvl.lock"
     lock.write_text(lock.read_text().replace("tuvl: 2.2.0", "tuvl: 2.1.1"))
     git_repo(project)
     done = runner.invoke(
-        app, ["upgrade", "project", "-d", str(project), "--to", "2.2.0", "--yes", "--json"]
+        app, ["upgrade", "project", "-d", str(project), "--to", HERE, "--yes", "--json"]
     )
     doc = json.loads(done.stdout)
     assert doc["manual"] == [] and doc["plan"] == ["tuvl-lock"]

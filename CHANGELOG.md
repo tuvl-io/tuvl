@@ -33,6 +33,10 @@ pip install "tuvl==2.2.0b1"                       # the production engine only
 
 **Read before upgrading from 2.1.1** (most projects change no YAML; the points below say where one has to):
 
+`tuvl upgrade project --to 2.2.0b1 --check` reports which of these points apply to a project, with the file and line
+(run it with the new tuvl: `uvx --from "tuvl[standard]==2.2.0b1" tuvl upgrade project --to 2.2.0b1 --check`).
+
+
 - **Connection settings that were ignored now apply.** If a `DataSource` or Redis `connection` already has a `url`,
   it is now used instead of `host`, `port` and the other parts. The same goes for `statement_cache_size` and `ssl`
   under a `DataSource`'s `pooling`.
@@ -115,6 +119,11 @@ pip install "tuvl==2.2.0b1"                       # the production engine only
   drops it.
 - A Test that expects `decisions.<id>.source: shadow` is now refused when it loads (it could never pass): expect the
   rule's `rule#<n>`.
+- **An http tool's `url` takes a value only in the part it was written in.** A URL that is a value as a whole
+  (`url: "{{ url }}"`) is refused when the step runs; a value in the path is one segment (a `/` in it is encoded), a
+  value in the query one value. Lint does not report it: `tuvl upgrade project --check` does.
+- **A `deploy/Dockerfile` kept from an earlier `tuvl ship` still installs the old tuvl.** Regenerate it with
+  `tuvl ship --no-image --force`.
 - **Tables with a `bigint` or `numeric` model field keep their old column type until you alter them.** The server
   does not change an existing column; it logs `models.column_type.differs` for each one at startup. Alter each in a
   maintenance window: `ALTER TABLE "<table>" ALTER COLUMN "<column>" TYPE BIGINT;` and

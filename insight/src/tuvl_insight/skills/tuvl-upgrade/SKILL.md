@@ -13,6 +13,18 @@ changing a database each wait for the person's go (stop format in `tuvl-agent`);
 
 ## 1. Where the project stands (read-only)
 
+Start with the command, run with the tuvl you are moving to (it reads the engine the project pins, so a 2.2 CLI
+checks a project still on 2.1.0):
+
+```bash
+uvx --from "tuvl[standard]==2.2.0b1" tuvl upgrade project --to 2.2.0b1 --check   # or --json
+```
+
+It reports every point below that applies, with the file and line, as automatic, a file edit, or for a person.
+Without `--check`, after the person's go, it applies the automatic group (pins, `uv lock`, skills, `tuvl.lock`) on
+a clean git tree and runs the checks of §5. The rest of this skill is what each point means and how to do it by
+hand; the greps below find the same things if the command cannot run.
+
 ```bash
 tuvl --version                                          # the tool on this machine
 grep -nE 'tuvl(-insight)?(\[[a-z,-]+\])? *[=<>~]' pyproject.toml
