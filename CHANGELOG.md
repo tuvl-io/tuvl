@@ -174,6 +174,18 @@ pip install "tuvl==2.2.0"                         # the production engine only
   development dependencies, which is where these were.
 - A bundle whose payload holds a name as both a file and a directory (`agents` and `agents/x.py`) is refused during
   verification (`path_conflict`), instead of failing midway through extraction.
+- **The `/dev` gate looks at the path the router matches.** With a root path (`UVICORN_ROOT_PATH`, which `tuvl dev`
+  passes on to uvicorn, or the app mounted under a prefix) `/x/dev/...` reached every dev route with no key and from
+  any address. The gate now takes the root path off first, covers `/dev` and `/dev/...` only (a route such as
+  `/devices/...` is no longer refused in dev mode), and refuses a WebSocket under `/dev` without the key.
+- **The Claude Code guard of the tuvl agent no longer answers "allow" for checks that run the project.** It skipped the
+  person's permission prompt for `tuvl lint`, `tuvl verify`, `tuvl check system`, `tuvl list` and `tuvl show`, which
+  import the project's Python or start the MCP commands it names. Only checks that load nothing of the project are
+  allowed now. On the Python 3.9 a Mac ships as `python3` the guard did not start at all, so nothing was denied or
+  asked about; it now starts there, and a guard that cannot decide blocks the command with a message.
+- **A release builds the tag it publishes.** A manual run of the release workflow built the head of the branch it was
+  started from; every checkout now takes the tag. tuvl is published only after both packages are built, the
+  publishing jobs run a pinned uv and a hash-pinned signer, and no release job restores an Actions cache.
 
 ### Added
 
@@ -343,6 +355,13 @@ pip install "tuvl==2.2.0"                         # the production engine only
 - **The third-party notices match the bundled Insight UI.** `THIRD_PARTY_LICENSES.txt` in `tuvl-insight` had not been
   regenerated after UI dependency updates, so up to 2.1.1 it listed older versions than the ones in the bundle (and the
   old licence of `argparse`).
+- **A save in Insight's Federation, Datasources, Redis and Models pages keeps what the form does not show.** The pages
+  rebuilt the file from their fields: a Federation save dropped `allowed_users`, `default_role` and `pkce` (any account
+  of the provider could then sign in) and could not save a `tuvl` provider; a datasource edit wrote an empty password
+  and reset the port and pool; a Redis save dropped the password and moved `db`; a model edit wrote a second file
+  (`purchaseorder.yaml` beside `purchase_order.yaml`) without `spec.access` and `spec.api`. A save now changes the
+  fields shown and keeps the rest of the document, a blank password means unchanged, an edit saves to the file it was
+  read from, and a default keeps its type. Comments in these files are still not kept.
 
 ---
 

@@ -90,8 +90,9 @@ published at [tuvl-io/tuvl-agents](https://github.com/tuvl-io/tuvl-agents) and t
 
 Every agent gets the `tuvl-agent` and `tuvl-install` skills. Claude Code also gets the tuvl agent itself: a main agent
 and three helpers on fixed models (haiku for look-ups, sonnet for building, opus for specs, reviews and plans), a
-capability banner, and a guard that lets read-only checks through, asks before installs, deploys, bundle signing, pushes and
-publishing, and blocks destructive commands.
+capability banner, and a guard that lets version checks through, asks before installs, deploys, bundle signing, pushes and
+publishing, and blocks destructive commands. Checks that load the project's code (`tuvl lint`, `tuvl verify`,
+`tuvl check system`) are left to the person's permission settings; a guard that cannot run blocks the command.
 
 The source is `plugins/tuvl/` in this repository, and tuvl-agents is a one-way copy of it. Every merge to `main`
 that touches the plugin is synced (`.github/workflows/sync-agents.yml`, `scripts/publish_agents.sh`); after a stable
