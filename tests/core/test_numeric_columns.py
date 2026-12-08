@@ -147,3 +147,30 @@ async def test_an_older_column_type_is_logged(
     assert 'ALTER TABLE "test_numeric_ledger" ALTER COLUMN "units" TYPE BIGINT' in {
         w["hint"] for w in warned
     }
+
+
+@pytest.mark.asyncio
+async def test_a_column_made_before_2_2_is_read_without_rounding(
+    client: AsyncClient,
+    pg_engine: AsyncEngine,  # noqa: F811
+) -> None:
+    async with pg_engine.begin() as conn:
+        await conn.execute(sa.text("DROP TABLE test_numeric_ledger"))
+        await conn.execute(
+            sa.text(
+                "CREATE TABLE test_numeric_ledger (id uuid PRIMARY KEY, units integer, "
+                "amount double precision NOT NULL, fee double precision, rate double precision)"
+            )
+        )
+        await conn.execute(
+            sa.text(
+                "INSERT INTO test_numeric_ledger VALUES "
+                "(gen_random_uuid(), 7, 0.000012345678901234, 0.00000000001, 1.5)"
+            )
+        )
+    [row] = (await client.get("/models/ledger/")).json()
+    assert row["amount"] == 0.000012345678901234
+    assert row["fee"] == 0.00000000001
+    made = await client.post("/models/ledger/", json={"units": 5, "amount": 0.3})
+    assert made.status_code in (200, 201), made.text
+    assert made.json()["amount"] == 0.3

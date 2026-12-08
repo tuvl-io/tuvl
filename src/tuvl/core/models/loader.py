@@ -134,6 +134,16 @@ class ExactNumeric(_sa.TypeDecorator[Decimal]):
                 return value
         return value
 
+    def result_processor(self, dialect: Any, coltype: Any) -> Any:
+        # A column made before 2.2 is still a float: SQLAlchemy's own conversion would round it to
+        # ten decimal places (1e-11 read as 0).
+        def exact(value: Any) -> Any:
+            if isinstance(value, float):
+                return Decimal(repr(value))
+            return Decimal(value) if isinstance(value, int) else value
+
+        return exact
+
 
 # Field types whose column the Python type alone does not pick: an ``int`` is INTEGER, a ``Decimal``
 # would need a precision.
