@@ -75,7 +75,7 @@ A [plugin bundle](bundles.md) carries the variables as names and flags in its ma
 
 ### Bundle keys
 
-Each is read when the matching option is not given. The value is the base64 key or the path of a file holding it.
+Each is read when the matching option is not given. The value is the base64 key, the path of a file holding it, or `env:NAME` (the key is read from the variable `NAME`).
 
 | Variable | Option | Read by |
 |---|---|---|

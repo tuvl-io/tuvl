@@ -140,7 +140,8 @@ what exists. Write your own notes below the marker at the end of a file; they su
 `verify spec` clean, tasks done, generated files current, no C-rule errors, a current `uv.lock`, a clean
 tree. Then `--format image` (the default) builds the image labelled with a hash of its runtime files and
 the commit, `--format archive` writes a reproducible `tar.gz` or `zip` you run with `uv` on a host without
-Docker, and `both` does both. Nothing is deployed; `tuvl deploy` sends the project to a tuvl cloud.
+Docker, `both` does both, and `--format bundle` writes a signed, optionally encrypted
+[plugin bundle](bundles.md) (`.tuvlpkg`) a host serves with `tuvl serve app --bundle`. Nothing is deployed; `tuvl deploy` sends the project to a tuvl cloud.
 
 ## CI
 
@@ -153,7 +154,7 @@ on errors (a scaffold or a half-built stack legitimately has pending steps), on 
 | You see | Because | Do |
 |---|---|---|
 | `No coding agent selected` | `.tuvl/agent.yaml` says `none` | `tuvl use agent claude` |
-| `X can review code through tuvl, but cannot draft or build yet` | that agent has no confined write mode | pick Claude Code, Codex or Gemini for this step |
+| `X can review code through tuvl, but cannot draft or build yet` | that agent has no confined write mode | pick Claude Code, Codex, Gemini or Antigravity for this step |
 | `IDEA-… is not committed on develop` | a draft starts from the base branch | `tuvl import idea --commit`, or commit `idea/` |
 | `is not on develop: merge the spec's pull request first` | codegen starts from the approved spec | merge the spec's PR, or `--base spec/SPEC-…` |
 | `is not approved` | a spec edited after approval is a draft again | `tuvl approve spec` |

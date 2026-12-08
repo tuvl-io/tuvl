@@ -163,8 +163,9 @@ before 2.2.0 covers the body only: it stays valid for development, S017 warns, a
 spec until it is approved again.
 The command needs a person at a terminal (no agent marker, a terminal on standard input and output);
 Insight's **Approve** does the same approval in the dev server once you type the one-time code shown in the terminal running `tuvl dev`, and the `spec.approved` ledger entry records
-`via: cli` or `via: insight`. `tuvl reject spec --reason` and `tuvl reopen spec` send it back. Anyone on the project may approve; the
-review of the commit that records it is the control. `tuvl list specs` shows each spec's state.
+`via: cli` or `via: insight`. Both refuse while `tuvl lint spec` has errors (the command's `--force` approves anyway), and the
+command refuses inside a coding agent's shell. `tuvl reject spec --reason` and `tuvl reopen spec` send it back. Any
+person on the project may approve; the review of the commit that records it is the control. `tuvl list specs` shows each spec's state.
 
 ```yaml
 kind: TaskPlan
@@ -267,10 +268,11 @@ tuvl lint spec && tuvl lint project --strict && tuvl generate code --check && tu
 
 - `tuvl serve mcp [-d <project>] [--allow-write]` serves the same operations over MCP (stdio): `validate`,
   `spec_check`, `spec_verify`, `spec_status`, `spec_diff`, `get_contract`, `list_agents`,
-  `explain_error`, `get_run`, `get_run_events`, `codegen`, `test`; with `--allow-write` also
+  `explain_error`, `get_run`, `get_run_events`, `codegen`, `test`, `bundle_preview`, `verify_bundle`; with `--allow-write` also
   `codegen_write`, `run_workflow`, `pin_fixture`. It refuses `TUVL_ENV=production`.
 - `.agents/skills/` (refreshed by `tuvl update skills [--diff]`, mirrored to `.claude/skills/`; `CLAUDE.md` and
   `GEMINI.md` import `AGENTS.md`, see [coding agents](coding-agents.md)): `tuvl-agent`, `tuvl-install`, `tuvl-spec`, `tuvl-plan`, `tuvl-task-loop`, `agent-code`, `agent-tool`, `agent-llm`, `agent-loop`,
-  `agent-decide`, `agent-human`, `agent-map`, `agent-parallel`, `tuvl-data`, `tuvl-test`, `tuvl-harden`, `tuvl-ship`, plus a root
+  `agent-decide`, `agent-human`, `agent-map`, `agent-parallel`, `tuvl-workflow`, `tuvl-data`, `tuvl-test`, `tuvl-review`, `tuvl-harden`,
+  `tuvl-ship`, `tuvl-ui`, `ui-auth`, `ui-data`, `ui-run`, `ui-approve`, plus a root
   `AGENTS.md` with the non-negotiable rules.
 - Every read command has `--json` with a documented schema (`/dev/schema/cli` in dev mode).

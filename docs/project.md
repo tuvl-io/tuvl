@@ -90,11 +90,11 @@ why verification cannot run when it cannot (no repository URL, an `http` URL, no
 {
   "id": "01a141a1-9446-74f6-81e4-bc37135cfcf1",
   "name": "screening", "author": "Jane Doe", "organization": "Acme", "organization_url": "https://acme.example", "type": "dev", "version": "0.1.0",
-  "description": "…", "license": "Apache-2.0", "repo": "https://…", "tuvl_version": "2.0.0"
+  "description": "…", "license": "Apache-2.0", "repo": "https://…", "tuvl_version": "2.2.0"
 }
 ```
 
-plus `organization` and, when set, `contact_email`. The Nest lists the name, version, organization (with its link), type, licence, description and, once verified, the repository link; the author and email stay private. The Nest keys the entry by the
+plus `contact_email` when the email is set. The Nest lists the name, version, organization (with its link), type, licence, description and, once verified, the repository link; the author and email stay private. The Nest keys the entry by the
 bare UUID; the check characters never leave your machine. The Nest is `https://nest.tuvl.io`, or `TUVL_NEST_URL` / `--nest` for a self-hosted one.
 
 ### Listing and labels
