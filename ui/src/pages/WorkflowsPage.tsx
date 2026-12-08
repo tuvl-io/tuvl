@@ -218,10 +218,10 @@ export function WorkflowsPage() {
     if (!/^[a-z][a-z0-9_]*$/.test(name)) { setError('workflow names are snake_case: letters, digits, _'); return }
     if (files.data?.includes(`${name}.yaml`)) { setError(`${name} already exists`); return }
     await writeText('workflows', `${name}.yaml`, group ? setWorkflowField(NEW_WORKFLOW(name), ['metadata', 'group'], group) : NEW_WORKFLOW(name))
-    await refreshDev(qc)
     setChosen(`${name}.yaml`)
     setNode(null)
     setBrowsing(false)
+    void refreshDev(qc) // the list and the checks catch up in the background
   }
   const groupOf = useMemo(() => {
     const m = new Map<string, string>()

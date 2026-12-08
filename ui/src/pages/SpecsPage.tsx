@@ -244,7 +244,7 @@ export function SpecsPage() {
               <button className={btn} disabled={statusTests && status.isFetching}
                 title={statusTests ? 'Run the offline tests again' : 'Without the tests a task stops at implemented: run the offline tests to see which tasks are tested'}
                 onClick={() => (statusTests ? void status.refetch() : setStatusTests(true))}>
-                {statusTests && status.isFetching ? 'Running tests…' : statusTests ? 'Tests run ↻' : 'Run tests'}
+                {statusTests && status.isFetching ? 'Running tests…' : statusTests ? 'Status with tests ↻' : 'Status with tests'}
               </button>
             )}
             {stale > 0 && <span className="text-amber-400">⚠ {stale} stale</span>}

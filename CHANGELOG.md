@@ -370,7 +370,7 @@ pip install "tuvl==2.2.0"                         # the production engine only
   `.yml` emptied the registry, uploaded artifacts were dropped) and swapped the decision providers for offline stubs
   while tests ran. They now run in a Python process of their own: identical requests share one run, a result is reused
   until a project file changes, and a check is stopped when its caller goes or its timeout passes. Lighter reads run
-  in a thread. The Specs page derives task status without tests (**Run tests** runs them); the Workflows page and the
+  in a thread. The Specs page derives task status without tests (**Status with tests** runs them); the Workflows page and the
   spec editor show "Loading" until a file arrives instead of a false YAML error and an empty editor whose save
   overwrote the file. `tuvl dev` also reloads on `*.yml` and stops in-flight checks after 5 s on a reload.
 
