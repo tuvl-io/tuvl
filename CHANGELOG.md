@@ -81,6 +81,11 @@ pip install "tuvl==2.2.0"                         # the production engine only
   for `tuvl ship`.
 - **Documents under the top-level `deploy/` folder are no longer loaded** by `tuvl dev` or `tuvl serve app` (lint
   never read them and no package held them). Keep workflows and models in the project's own folders.
+- **`tuvl ship` refuses a few layouts it used to pack.** Delete `deploy/Dockerfile.dockerignore` (the root
+  `.dockerignore` is the one ignore file), replace symbolic links in the shipped folders with the files, and move a
+  local store whose `root` is in a shipped folder (`./storage/uploads`) under `./data/`. Where `uv` is not installed
+  or `uv lock --check` fails, `--format archive` and `--format bundle` now stop (the image warns) instead of taking
+  `uv.lock` as current. A `.dockerignore` pattern such as `agents/*.py` no longer matches files in subfolders.
 
 ### Security
 
@@ -458,6 +463,16 @@ pip install "tuvl==2.2.0"                         # the production engine only
   checkout without ever being linted, while no image, archive or bundle held it. An agent that exits or raises
   anything on import is now a lint error, and the engine and lint walk the same files: the top-level `deploy/` is
   skipped by both, a `deploy/` folder deeper in the project is read by both.
+- **What `tuvl ship` checks is what it packs.** docker reads `deploy/Dockerfile.dockerignore` instead of the root
+  `.dockerignore`, which is the only one tuvl read, so with that file present V027 was green and the build context
+  was the whole folder, `.env` and `specs/` included. The archive read through a symbolic link that the check judged
+  by its name (`agents/settings.txt -> ../.env` shipped the secrets); a local store rooted in an allowlisted folder
+  (`./storage/uploads`) shipped callers' files; `uv.lock` counted as current when `uv` was missing, failed or timed
+  out; the walk left out `deploy`, `.venv`, `node_modules` and `.git` at every depth, and a pattern's `*` crossed
+  `/`. Ship now refuses `deploy/Dockerfile.dockerignore`, any symbolic link in what ships (the archive never reads
+  through one) and a local store root inside a packed folder; a lock nobody could check is reported as such (an
+  error for the archive and the bundle); the names are skipped only at the top of the project, and patterns match
+  as docker's do.
 
 ---
 

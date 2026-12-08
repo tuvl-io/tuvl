@@ -473,7 +473,7 @@ Severity: **E** error, **W** warning (error under `--strict`). `tuvl lint projec
 | V024 | E (ship) | `tuvl.lock` missing or stale |
 | V025 | E | `code` agent `run` not registered, or its signature doesn't match the generated schema |
 | V026 | E | Decision provider not installed, or unpinned hosted decision model (W) |
-| V027 | E (ship) | The image build context isn't the tuvl allowlist, or would contain development files |
+| V027 | E (ship) | The image build context isn't the tuvl allowlist, or would contain development files, a symbolic link or a local store's root; or `deploy/Dockerfile.dockerignore` exists (docker would read it instead of the root `.dockerignore`) |
 | V028 | E | A model reference (`llm`, `loop`, `decide.model.ref`) is not a defined AgentModel or a provider/model id |
 | V029 | W / E (ship) | A model's credentials aren't declared: literal `api_key`, or an unknown provider without `api_key` |
 | V030 | E | A `tool: storage` agent names a store that no `kind: Storage` file declares |

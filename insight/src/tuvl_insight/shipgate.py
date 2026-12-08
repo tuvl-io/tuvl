@@ -177,14 +177,14 @@ def runtime_hash(project: Path, files: list[str]) -> str:
 
 
 def uv_lock_current(project: Path) -> str | None:
-    """Why ``uv.lock`` cannot be trusted (missing or stale); ``None`` when it is current or uv is absent."""
+    """Why ``uv.lock`` cannot be trusted; ``None`` only when uv answered that it is current."""
     import shutil
 
     if not (project / "uv.lock").is_file():
         return "uv.lock is missing: run `uv lock`"
     uv = shutil.which("uv")
     if uv is None:
-        return None
+        return "uv is not installed, so nothing checked that uv.lock is current: install uv"
     try:
         done = subprocess.run(
             [uv, "lock", "--check"],
@@ -194,6 +194,6 @@ def uv_lock_current(project: Path) -> str | None:
             timeout=120,
             check=False,
         )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return None if getattr(done, "returncode", 0) == 0 else "uv.lock is out of date: run `uv lock`"
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"could not check uv.lock with `uv lock --check`: {exc}"
+    return None if done.returncode == 0 else "uv.lock is out of date: run `uv lock`"

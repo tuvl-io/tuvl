@@ -6,7 +6,7 @@ Helm chart under ``deploy/``, then builds (and optionally pushes) the image.
 
 from __future__ import annotations
 
-import fnmatch
+import functools
 import json
 import os
 import re
@@ -141,7 +141,10 @@ _DEV_DIRS = (
 )
 _DEV_FILES = (".tuvl/.dev-session", ".tuvl/agent.yaml", ".tuvl/dev-telemetry.yaml")
 _DEV_KIND = re.compile(r"^kind:\s*(Test|TaskPlan)\s*$", re.MULTILINE)
+#: skipped at the top of the project only, as docker's context holds them anywhere deeper
 _WALK_SKIP = frozenset({".git", ".venv", "node_modules", "__pycache__", "deploy"})
+#: docker reads `<Dockerfile>.dockerignore` instead of the root `.dockerignore` when it exists
+_DOCKERFILE_IGNORE = "deploy/Dockerfile.dockerignore"
 
 
 def _ignore_rules(dockerignore: Path) -> list[tuple[bool, str]]:
@@ -151,34 +154,100 @@ def _ignore_rules(dockerignore: Path) -> list[tuple[bool, str]]:
         line = raw.strip()
         if line and not line.startswith("#"):
             negate = line.startswith("!")
-            rules.append((negate, line.lstrip("!").rstrip("/")))
+            rules.append((negate, line.lstrip("!").strip("/")))
     return rules
+
+
+@functools.lru_cache(maxsize=256)
+def _pattern(pattern: str) -> re.Pattern[str]:
+    """A .dockerignore pattern as docker reads it: `*` and `?` stay within one path segment."""
+    out, i = "", 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out, i = out + "(?:.*/)?", i + 3
+        elif pattern.startswith("**", i):
+            out, i = out + ".*", i + 2
+        elif pattern[i] == "*":
+            out, i = out + "[^/]*", i + 1
+        elif pattern[i] == "?":
+            out, i = out + "[^/]", i + 1
+        elif pattern[i] == "[" and "]" in pattern[i + 1 :]:
+            end = pattern.index("]", i + 1)
+            body = pattern[i + 1 : end]
+            out, i = out + "[" + ("^" + body[1:] if body.startswith("!") else body) + "]", end + 1
+        else:
+            out, i = out + re.escape(pattern[i]), i + 1
+    return re.compile(out + r"\Z")
 
 
 def _matches(rel: str, pattern: str) -> bool:
     parts = rel.split("/")
-    prefixes = ["/".join(parts[: i + 1]) for i in range(len(parts))]
-    if pattern.startswith("**/"):
-        tail = pattern[3:]
-        suffixes = ["/".join(parts[i:]) for i in range(len(parts))]
-        return any(fnmatch.fnmatchcase(x, tail) for x in suffixes + parts)
-    return any(fnmatch.fnmatchcase(x, pattern) for x in prefixes)
+    rx = _pattern(pattern.strip("/"))
+    return any(rx.match("/".join(parts[: i + 1])) for i in range(len(parts)))
+
+
+def _included(rel: str, rules: list[tuple[bool, str]]) -> bool:
+    """Whether docker sends *rel*: the last rule that matches decides."""
+    included = True
+    for negate, pattern in rules:
+        if _matches(rel, pattern):
+            included = negate
+    return included
+
+
+def _walk_context(project_dir: Path, rules: list[tuple[bool, str]]) -> tuple[list[str], list[str]]:
+    """``(files, links)`` the build context sends: regular files, and symbolic links (files or folders)."""
+    files: list[str] = []
+    links: list[str] = []
+    for root, dirs, names in os.walk(project_dir):
+        here = Path(root)
+        if here == project_dir:
+            dirs[:] = [d for d in dirs if d not in _WALK_SKIP]
+        for d in list(dirs):
+            if (here / d).is_symlink():
+                dirs.remove(d)
+                rel = (here / d).relative_to(project_dir).as_posix()
+                if _included(rel, rules):
+                    links.append(rel)
+        for name in names:
+            rel = (here / name).relative_to(project_dir).as_posix()
+            if _included(rel, rules):
+                (links if (here / name).is_symlink() else files).append(rel)
+    return sorted(files), sorted(links)
 
 
 def _image_files(project_dir: Path, rules: list[tuple[bool, str]]) -> list[str]:
-    """Project files the build context sends, by Docker's last-match-wins rule."""
-    files = []
-    for root, dirs, names in os.walk(project_dir):
-        dirs[:] = [d for d in dirs if d not in _WALK_SKIP]
-        for name in names:
-            rel = Path(root, name).relative_to(project_dir).as_posix()
-            included = True
-            for negate, pattern in rules:
-                if _matches(rel, pattern):
-                    included = negate
-            if included:
-                files.append(rel)
-    return sorted(files)
+    """Project files the build context sends, by Docker's last-match-wins rule (links left out)."""
+    return _walk_context(project_dir, rules)[0]
+
+
+def _packed_store_roots(project_dir: Path, rules: list[tuple[bool, str]]) -> list[str]:
+    """Local stores whose root is a folder the image and the archive would hold."""
+    import yaml
+
+    from tuvl.storage import ConfigError, parse_store
+
+    out = []
+    project = project_dir.resolve()
+    for path in sorted((project_dir / "storage").glob("*.y*ml")):
+        try:
+            data = yaml.safe_load(path.read_text())
+            name, spec = parse_store(data if isinstance(data, dict) else {})
+        except (OSError, yaml.YAMLError, ConfigError):
+            continue
+        if spec.provider != "local" or "${" in spec.root:
+            continue
+        root = Path(spec.root).expanduser()
+        root = (root if root.is_absolute() else project / root).resolve()
+        if not root.is_relative_to(project):
+            continue
+        rel = root.relative_to(project).as_posix()
+        if rel == "." or _included(f"{rel}/upload", rules):
+            out.append(
+                f"store '{name}' keeps callers' files in {spec.root}, which would ship with the "
+                "release: put its root under ./data/ (the default is ./data/storage)"
+            )
+    return out
 
 
 _RUNTIME_DOCUMENT = re.compile(r"^kind:\s*(RoleSeed|EnvConfig)\s*$", re.MULTILINE)
@@ -217,12 +286,22 @@ def _check_image_context(project_dir: Path) -> list[str]:
     dockerignore = project_dir / ".dockerignore"
     rules = _ignore_rules(dockerignore) if dockerignore.exists() else []
     problems = []
+    if (project_dir / _DOCKERFILE_IGNORE).exists():
+        problems.append(
+            f"{_DOCKERFILE_IGNORE} exists: docker would read it instead of the root .dockerignore "
+            "that tuvl checks; keep one ignore file, the root .dockerignore, and delete it"
+        )
     if not rules or rules[0] != (False, "*"):
         problems.append(
             ".dockerignore is not an allowlist (its first rule must be `*`) — development files "
             "would enter the image; run `tuvl ship --force` to regenerate it"
         )
-    files = _image_files(project_dir, rules)
+    files, links = _walk_context(project_dir, rules)
+    problems += [
+        f"symbolic link in the image: {rel} (copy the file or folder it points at instead)"
+        for rel in links
+    ]
+    problems += _packed_store_roots(project_dir, rules)
     for rel in files:
         dev = (
             Path(rel).name in _DEV_NAMES
