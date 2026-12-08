@@ -70,7 +70,7 @@ ENGINE_SURFACE: dict[str, str] = {
     "tuvl.extras": "the production extras, which `ship` pins",
     # ── running things for the developer ──
     "tuvl.runtime.code": "load the project's Python agents, to lint, test, replay and show them",
-    "tuvl.runtime.tool": "open an MCP session to list a server's tools when generating the lock",
+    "tuvl.runtime.tool": "open an MCP session to list a server's tools when generating the lock; the url parts an http tool renders, for `upgrade project`",
     "tuvl.runtime.host": "the running host: the canvas, probes and replay talk to it",
     "tuvl.runtime.journal": "read a run's journal for pin and replay",
     "tuvl.runtime.queue": "the work queue the in-process test runner drives",

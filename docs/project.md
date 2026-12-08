@@ -63,7 +63,8 @@ tuvl show project [--json]            # the record; description rendered as Mark
 tuvl set project author "Jane Doe"
 tuvl set project description @about.md          # read from a file
 cat README.md | tuvl set project description -  # or stdin
-tuvl upgrade project [--name N] [--new-id]
+tuvl upgrade project [--name N] [--new-id]   # create project.yaml
+tuvl upgrade project --to VERSION [--check] [--json] [--yes] [--agent]
 tuvl register project [--nest URL] [--remote NAME] [--no-verify] [--keep-tag] [-y]
 ```
 
@@ -74,16 +75,52 @@ Listing is **optional and developer-only**: `register project` exists only where
 installed, never in a production install. There is no account and no sign-in; see
 [Listing and labels](#listing-and-labels).
 
-## Upgrading a project to 2.2
+## Upgrading a project
 
-`tuvl upgrade project` only creates `project.yaml`; moving a project and its deployment to a newer tuvl is a
-procedure, written down as the `tuvl-upgrade` skill (`.agents/skills/tuvl-upgrade/SKILL.md` after
-`tuvl update skills` with 2.2 installed, or `insight/src/tuvl_insight/skills/tuvl-upgrade/SKILL.md` in this
-repository). It finds what the project uses, pins `tuvl` and `tuvl-insight` together, regenerates `tuvl.lock` and
-a kept `deploy/Dockerfile`, walks the changes of every version passed, has the person re-approve specs and make the
-database changes (tenant policies, `BIGINT`/`NUMERIC` columns) after a backup, and ends with the checks and the way
-back. The source of each step is the changelog's "Read before upgrading from 2.0.x", "from 2.1.0" and "from 2.1.1"
-lists.
+`tuvl upgrade project --to VERSION` brings a project to a newer tuvl. The CLI and the project's engine
+are separate installs: the command reads the engine the project pins (`uv.lock` first, then `.venv`,
+then the lowest version `pyproject.toml` allows) and says so when it cannot tell. Run it with the tuvl
+you are moving to, so it knows that version's upgrade items. A project on 2.1.0, checked against the
+beta:
+
+```bash
+uvx --from "tuvl[standard]==2.2.0b1" tuvl upgrade project --to 2.2.0b1 --check
+```
+
+It checks one item per change between the two versions (the "Read before upgrading" lists of the
+changelog) and reports each as applies, does not apply or cannot tell, with the file and line, in
+three groups:
+
+- **Automatic**: the `tuvl` / `tuvl-insight` pins in `pyproject.toml` (released together; the removed
+  extras become `standard`; a pre-release target adds `tuvl-insight` beside `tuvl[standard]`), `uv lock`
+  and `uv sync`, `.tuvl/project.yaml`, `tuvl update skills` and `tuvl generate lock --no-mcp`
+  (`tuvl.lock` records the tuvl version).
+- **File edits**, for you or your coding agent: tuvl pins in CI, Dockerfiles and requirements files, a
+  `deploy/Dockerfile` kept from an older `tuvl ship` (regenerate it with `tuvl ship --no-image --force`),
+  documents under `deploy/` or `data/`, `deploy/Dockerfile.dockerignore`, symbolic links in shipped
+  folders, guardrail keywords the engine refuses, http tool URLs built from values, Tests that expect
+  `source: shadow`, scripts that approve specs.
+- **For a person**, printed and never done: `ALTER TABLE` for `bigint` and `numeric` columns, local
+  store roots outside `./data/`, specs to approve again, row-level security in multi-tenant mode,
+  `roles:manage` holders, `token_env` in `.tuvl/dev-telemetry.yaml`.
+
+Without `--check` it shows the plan, asks (or `--yes`), and applies the automatic group only; it
+refuses a git working tree with uncommitted changes unless `--allow-dirty`, so the upgrade is one diff
+to review (a branch such as `upgrade/tuvl-2.2.0b1` is a good place). The automatic steps that need the
+new engine, and the verification after them (`tuvl lint project`, `tuvl lint spec`,
+`tuvl verify lock --no-mcp`, `tuvl run tests`, all offline), run as `uv run tuvl …` in the project's
+own environment after `uv sync`; without `uv` and a `uv.lock` the command prints them instead. It never
+runs `tuvl ship`, touches a database, deploys or approves.
+
+`--agent` hands the remaining file edits to your coding agent (`tuvl use agent`), as `tuvl generate code`
+does, with the same consent (`--consent`); the prompt names the `tuvl-upgrade` skill and each finding,
+and leaves the steps for a person alone. Nothing is committed. `--json` writes one document (findings,
+plan, applied, verification) to stdout. Exit codes: 0 nothing left, 1 manual steps remain (or a fix or
+a check failed), 2 an error or a refusal.
+
+The `tuvl-upgrade` skill (`.agents/skills/tuvl-upgrade/SKILL.md` after `tuvl update skills`) is the same upgrade
+written for a coding agent and a person: it starts from this command's report and adds what each step means and how
+to check it by hand.
 
 ## Insight
 

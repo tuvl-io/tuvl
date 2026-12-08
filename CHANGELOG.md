@@ -313,6 +313,12 @@ pip install "tuvl==2.2.0b1"                       # the production engine only
 
 ### Added
 
+- **`tuvl upgrade project --to VERSION`** brings a project to a newer tuvl: it reads the engine the project
+  pins (not the CLI's version), checks every "Read before upgrading" item between the two with the file and line,
+  applies only the safe file changes (pins, `uv lock`, `project.yaml`, skills, `tuvl.lock`), verifies with the
+  project's own tuvl, prints what a person has to do (database, approvals), and with `--agent` hands the remaining
+  file edits to the coding agent. `--check` reports only; `--json`. See
+  [docs/project.md](docs/project.md#upgrading-a-project).
 - **Central IAM: tuvl as an OpenID provider** ([docs/sso.md](docs/sso.md)). `TUVL_OIDC_ISSUER` turns an
   application into an OpenID Connect provider (authorization code flow with PKCE, discovery, userinfo,
   RP-initiated logout) with a built-in sign-in page in the tuvl theme and single sign-on across applications.

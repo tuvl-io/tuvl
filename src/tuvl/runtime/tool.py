@@ -305,7 +305,7 @@ async def _read_capped(response: httpx.Response, limit: int) -> bytes:
     return b"".join(chunks)
 
 
-_SLOT = "\x00"
+URL_SLOT = "\x00"
 _LABEL = re.compile(r"[A-Za-z0-9-]+")
 _HOST = re.compile(r"([A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.?|\[[0-9A-Fa-f:.]+\])(:[0-9]{1,5})?")
 _PORT = re.compile(r"[0-9]{1,5}")
@@ -319,9 +319,9 @@ class _RenderedUrl:
     host_anchored: bool  # fixed, or the workflow wrote the domain the values sit under
 
 
-def _url_parts(skeleton: str) -> tuple[list[str], str]:
-    """The URL component each placeholder (``_SLOT``) of *skeleton* sits in, and the host's text."""
-    places = [i for i, c in enumerate(skeleton) if c == _SLOT]
+def url_parts(skeleton: str) -> tuple[list[str], str]:
+    """The URL component each placeholder (``URL_SLOT``) of *skeleton* sits in, and the host's text."""
+    places = [i for i, c in enumerate(skeleton) if c == URL_SLOT]
     start = skeleton.find("://")
     if start < 0:
         return ["scheme"] * len(places), ""
@@ -343,7 +343,7 @@ def _url_parts(skeleton: str) -> tuple[list[str], str]:
         elif i < host_start:
             kinds.append("userinfo")
         elif i < host_end:
-            kinds.append("host" if host == _SLOT else "label")
+            kinds.append("host" if host == URL_SLOT else "label")
         elif i < auth_end:
             kinds.append("port")
         elif i < min(query, fragment):
@@ -367,8 +367,8 @@ def _render_url(tool: Any, view: dict[str, Any], agent: str) -> _RenderedUrl:
     exprs = [p for p in parts if isinstance(p, Expression)]
     if len(exprs) != sum(isinstance(p, Expression) for p in raw):
         raise EngineError("tool_args_invalid", f"{where}: a ${{VAR}} in the url holds {{{{ }}}}")
-    skeleton = "".join(p if isinstance(p, str) else _SLOT for p in parts)
-    kinds, host = _url_parts(skeleton)
+    skeleton = "".join(p if isinstance(p, str) else URL_SLOT for p in parts)
+    kinds, host = url_parts(skeleton)
     values: list[str] = []
     for expr, kind in zip(exprs, kinds, strict=True):
         text = _to_text(expr.evaluate(view))
@@ -398,22 +398,22 @@ def _render_url(tool: Any, view: dict[str, Any], agent: str) -> _RenderedUrl:
     filled_path = _fill(skeleton[:path_end], values).split("://", 1)[-1]
     slotted_path = skeleton[:path_end].split("://", 1)[-1]
     for segment, mark in zip(filled_path.split("/")[1:], slotted_path.split("/")[1:], strict=False):
-        if _SLOT in mark and segment in (".", ".."):
+        if URL_SLOT in mark and segment in (".", ".."):
             raise EngineError(
                 "tool_args_invalid", f"{where}: a value cannot be the segment {segment!r}"
             )
-    shown = _fill("".join(p if isinstance(p, str) else _SLOT for p in raw), values)
-    tail = host.rsplit(_SLOT, 1)[-1]
+    shown = _fill("".join(p if isinstance(p, str) else URL_SLOT for p in raw), values)
+    tail = host.rsplit(URL_SLOT, 1)[-1]
     return _RenderedUrl(
         url=url,
         shown=shown,
-        host_fixed=_SLOT not in host,
-        host_anchored=_SLOT not in host or (tail.startswith(".") and tail.count(".") >= 2),
+        host_fixed=URL_SLOT not in host,
+        host_anchored=URL_SLOT not in host or (tail.startswith(".") and tail.count(".") >= 2),
     )
 
 
 def _fill(skeleton: str, values: list[str]) -> str:
-    pieces = skeleton.split(_SLOT)
+    pieces = skeleton.split(URL_SLOT)
     return pieces[0] + "".join(v + p for v, p in zip(values, pieces[1:], strict=False))
 
 
