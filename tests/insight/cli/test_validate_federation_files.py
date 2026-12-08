@@ -44,3 +44,27 @@ def test_one_file_per_provider_is_fine(tmp_path: Path) -> None:
     result = ValidateResult()
     _validate_federation(files, tmp_path, result)
     assert not result.errors and not result.warnings
+
+
+def test_unknown_spec_fields_are_a_warning(tmp_path: Path) -> None:
+    path = tmp_path / "old.yaml"
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "kind": "FederationProvider",
+                "metadata": {"name": "old"},
+                "spec": {
+                    "provider": "google",
+                    "client_id": "x",
+                    "client_secret": "y",
+                    "role_mapping": {"admins": "admin"},
+                },
+            }
+        )
+    )
+    result = ValidateResult()
+    _validate_federation([path], tmp_path, result)
+    assert not result.errors
+    assert [w.message for w in result.warnings] == [
+        "[old] unknown spec field(s): role_mapping — the engine ignores them"
+    ]

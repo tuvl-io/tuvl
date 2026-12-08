@@ -580,6 +580,9 @@ pip install "tuvl==2.2.0"                         # the production engine only
 - **`tuvl lint project` reads a file with several YAML documents.** The engine loads every document of such a file,
   but lint reported it as a parse error and checked none of them. Each document is now checked as the engine reads
   it; a finding names the document (`workflows/all.yaml#2`) and gives the file's line number.
+- **A federation provider's unknown `spec` fields are reported.** The engine ignored them without a word, so a
+  misspelt `allowed_domain` or an old `role_mapping` looked as if it applied. The provider still loads;
+  `auth.federation.unknown_fields` is logged with the field names, and `tuvl lint project` warns about them.
 
 ---
 

@@ -726,10 +726,15 @@ def _validate_federation(files: list[Path], project_dir: Path, result: ValidateR
         spec = data.get("spec") or {}
         if not spec.get("provider"):
             result.warn(label, f"[{name}] spec.provider not set")
-        from tuvl.core.auth.federation_loader import provider_problems
+        from tuvl.core.auth.federation_loader import provider_problems, unknown_spec_fields
 
         for problem in provider_problems(data):
             result.error(label, f"[{name}] {problem}")
+        if unknown := unknown_spec_fields(data):
+            result.warn(
+                label,
+                f"[{name}] unknown spec field(s): {', '.join(unknown)} — the engine ignores them",
+            )
 
     return known
 
