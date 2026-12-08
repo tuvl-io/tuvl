@@ -351,16 +351,26 @@ async def abort_run(
     requests cancelled and goes back to the queue, so a worker ends it. The caller holds the row lock
     of *run_id* (or is ending it) and commits."""
     runs = SystemRun.__table__  # type: ignore[attr-defined]
-    tree = sa.select(runs.c.id).where(runs.c.parent_run_id == run_id).cte("tree", recursive=True)
-    tree = tree.union_all(sa.select(runs.c.id).where(runs.c.parent_run_id == tree.c.id))
+    tree = (
+        sa.select(runs.c.id, sa.literal(1).label("depth"))
+        .where(runs.c.parent_run_id == run_id)
+        .cte("tree", recursive=True)
+    )
+    tree = tree.union_all(
+        sa.select(runs.c.id, (tree.c.depth + 1).label("depth")).where(
+            runs.c.parent_run_id == tree.c.id
+        )
+    )
+    # Locked shallowest first, as every other lock on a run (the route, the suspending step, the run
+    # that ends) takes the run before anything under it: two runs of one tree ending at once cannot
+    # each hold what the other waits for.
     rows = (
         await queue._execute(
             session,
             sa.select(runs.c.id, runs.c.status)
-            .where(
-                runs.c.id.in_(sa.select(tree.c.id)),
-                runs.c.status.not_in(TERMINAL_STATUSES),
-            )
+            .join(tree, tree.c.id == runs.c.id)
+            .where(runs.c.status.not_in(TERMINAL_STATUSES))
+            .order_by(tree.c.depth, runs.c.id)
             .with_for_update(of=runs),
         )
     ).all()
