@@ -129,3 +129,36 @@ async def test_an_ended_run_is_not_touched_by_its_parents_abort(db: AsyncEngine)
     await _abort(db, parent)
     finished = await get(db, done)
     assert finished.status == "completed" and finished.control is None
+
+
+async def test_an_abort_whose_compensation_fails_is_reported_as_failed(db: AsyncEngine) -> None:
+    """The status and the journal agree: the run ends `failed`, so the event (and the webhook) is `run_failed`."""
+    from tests.runtime.test_runner import code, script
+
+    @script("charged")
+    async def _(view: dict, ctx: EngineContext) -> AgentResult:
+        return AgentResult("default", outputs={"ref": "c-1"})
+
+    @script("refund_breaks")
+    async def _(view: dict, ctx: EngineContext) -> AgentResult:
+        return AgentResult("error", error_type="http_error", message="refund service down")
+
+    doc = workflow(
+        code(
+            "charged",
+            {"default": "review", "error": "END"},
+            outputs={"ref": "str"},
+            compensate="refund_breaks",
+        ),
+        {**_review(), "inputs": {}, "human": {"title": "Check", "route_on": "approved"}},
+        code("refund_breaks", {"default": "END"}, inputs={"ref": "str"}),
+    )
+    waiting = await run(db, doc)
+    assert waiting.status == "waiting_human"
+    await _abort(db, waiting.id)
+    await drive(db, doc)
+    final = await get(db, waiting.id)
+    assert final.status == "failed" and final.error["compensation"] == "failed"  # type: ignore[index]
+    async with AsyncSession(db) as s:
+        kinds = [e.type for e in await journal.events(s, final.id)]
+    assert "run_failed" in kinds and "run_aborted" not in kinds
