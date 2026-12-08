@@ -128,7 +128,9 @@ def test_rotation_signs_with_both_secrets() -> None:
 
 
 @pytest.mark.parametrize(
-    "header", ["", "v1=abc", "t=abc,v1=abc", f"t={int(time.time())}", "t=1,t=2,v1=x"]
+    "header",
+    ["", "v1=abc", "t=abc,v1=abc", f"t={int(time.time())}", "t=1,t=2,v1=x"],
+    ids=["empty", "no-timestamp", "bad-timestamp", "no-signature", "two-timestamps"],
 )
 def test_malformed_headers_never_verify(header: str) -> None:
     assert not signing.verify(header, BODY, [SECRET])

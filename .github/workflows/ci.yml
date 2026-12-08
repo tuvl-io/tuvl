@@ -41,6 +41,7 @@ jobs:
   quality:
     name: Lint & Test (Python ${{ matrix.python }})
     runs-on: ${{ github.event.repository.private && fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') || 'ubuntu-latest' }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -101,8 +102,9 @@ jobs:
         run: make typecheck
 
       - name: Run tests
-        # No -q so failure context is captured in the CI log. Coverage is measured on one interpreter.
-        run: uv run pytest tests/ ${{ matrix.python == '3.13' && '--cov=src/tuvl --cov-report=' || '' }}
+        # One worker per core, each with a database of its own (tests/conftest.py). No -q so failure
+        # context is captured in the CI log. Coverage is measured on one interpreter.
+        run: uv run pytest tests/ -n auto ${{ matrix.python == '3.13' && '--cov=src/tuvl --cov-report=' || '' }}
 
       # Floors, not targets: a few points under what the suite measures today (runtime 91%, core/auth 82%),
       # so a change that stops exercising the durable runtime or the auth code is noticed.
@@ -112,13 +114,52 @@ jobs:
           uv run coverage report --include='src/tuvl/runtime/*' --fail-under=88
           uv run coverage report --include='src/tuvl/core/auth/*' --fail-under=78
 
-      # The engine is the production wheel: its tests must pass with no tuvl-insight installed.
-      # (tests/insight/ is then not collected and tests marked requires_insight are skipped.)
-      - name: Run the engine tests without tuvl-insight
+
+  # The engine is the production wheel: its tests must pass with no tuvl-insight installed (tests/insight/ is
+  # then not collected and tests marked requires_insight are skipped). A packaging boundary, so one interpreter
+  # is enough; a job of its own, so it runs beside the full suite instead of after it.
+  engine-only:
+    name: Engine tests without tuvl-insight
+    runs-on: ${{ github.event.repository.private && fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    env:
+      TUVL_ENV: development
+      TUVL_DEV_MODE: "true"
+      TUVL_ALLOW_DEV_AUTH: "true"
+      TUVL_TEST_PG_URL: postgresql+asyncpg://tuvl:tuvl@localhost:${{ vars.CI_PG_PORT || '5432' }}/tuvl_test
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: ${{ vars.CI_PG_PORT || '5432' }}
+      POSTGRES_DB: tuvl_test
+      POSTGRES_USER: tuvl
+      POSTGRES_PASSWORD: tuvl
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Use this runner's Postgres
+        if: runner.environment == 'self-hosted'
         run: |
-          uv sync --python ${{ matrix.python }} --group dev --extra mcp --extra redis --extra vector --extra otel-grpc
+          port="${TUVL_CI_PG_PORT:-${{ vars.CI_PG_PORT }}}"
+          echo "POSTGRES_PORT=$port" >> "$GITHUB_ENV"
+          echo "TUVL_TEST_PG_URL=postgresql+asyncpg://tuvl:tuvl@localhost:$port/tuvl_test" >> "$GITHUB_ENV"
+      - name: Start PostgreSQL and Redis
+        if: runner.os == 'Linux'
+        run: scripts/ci_services.sh tuvl_test
+      - name: Set up uv (with cache)
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          version: "0.13.10"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+      - name: Set up Python
+        if: runner.environment != 'self-hosted'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Install the engine without tuvl-insight
+        run: |
+          uv sync --python 3.14 --group dev --extra mcp --extra redis --extra vector --extra otel-grpc
           uv run python -c "import importlib.util as u; assert u.find_spec('tuvl_insight') is None"
-          uv run pytest tests/
+      - name: Run the engine tests
+        run: uv run pytest tests/ -n auto
 
   fresh-install:
     # Installs the built wheel without uv.lock, the way `uv tool install tuvl` does: catches a
