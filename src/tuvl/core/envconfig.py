@@ -113,7 +113,8 @@ ENGINE_CATALOG: dict[str, EnvVar] = dict(
         ),
         _v(
             "TUVL_REQUIRE_REDIS",
-            "Refuse to start when a configured Redis is unreachable, instead of degrading to per-process state.",
+            "Refuse to start when a configured Redis is unreachable, instead of keeping sessions and sign-in "
+            "state in Postgres.",
             default="false",
         ),
         _v(

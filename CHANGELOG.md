@@ -560,6 +560,13 @@ pip install "tuvl==2.2.0"                         # the production engine only
   `rules`; in shadow mode the source is the rule's and the model's proposal is under a `shadow` key, so such a Test
   could never pass. It is now refused when it loads, with a message that says what to expect instead; `rules` (no rule
   matched) is now accepted. `docs/decide.md` lists the real values and the `shadow` key.
+- **Insight names commands and settings that exist.** The Settings page said to restart with `tuvl run` (it runs a
+  workflow; the engine restarts with `tuvl dev`, or `tuvl serve app` in production) and to fix a malformed project id
+  with `tuvl project init --new-id` (it is `tuvl upgrade project --new-id`). Its Redis panel said that without Redis
+  OAuth state and token revocations live in each worker's memory, so Redis was required for more than one worker;
+  since 2.1 they are in Postgres, shared by every worker. The IAM page named a `tuvl_dev_mode` setting; it now says to
+  start with `tuvl dev`, which sets `TUVL_DEV_MODE` and `TUVL_ALLOW_DEV_AUTH`. The `TUVL_REQUIRE_REDIS` description
+  no longer speaks of per-process state.
 
 ---
 
