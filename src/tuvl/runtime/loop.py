@@ -27,6 +27,7 @@ import asyncio
 import contextlib
 import contextvars
 import datetime as _dt
+import hashlib
 import json
 from dataclasses import asdict, dataclass, field
 from typing import Any
@@ -333,8 +334,19 @@ async def _execute(
             return False, "child runs are not available"
         if ctx.depth + 1 > policy_depth:
             return False, f"nesting depth {ctx.depth + 1} exceeds policy.max_depth {policy_depth}"
+        # the same call in a later attempt of this step (or again after a tool timeout) follows the
+        # child it already started instead of starting another
+        digest = hashlib.sha256(
+            json.dumps(to_jsonable_python(args), sort_keys=True, default=str).encode()
+        ).hexdigest()[:16]
         try:
-            child = await ctx.run_child(ctx.run_id, tool.name, args, ctx.principal)
+            child = await ctx.run_child(
+                ctx.run_id,
+                tool.name,
+                args,
+                ctx.principal,
+                key=f"{ctx.idempotency_key}:{tool.name}:{digest}",
+            )
         except ValueError as exc:
             return False, str(exc)
         state.tokens += child.tokens_used
@@ -609,18 +621,20 @@ async def _loop_engine(agent: Any, view: dict[str, Any], ctx: EngineContext) -> 
             else:
                 edited = decision.get("decision") == "edit"
                 args = decision.get("args") if edited else resumed.payload["args"]
-                await _run_call(
+                outcome = await _run_approved(
                     agent,
                     ctx,
+                    resumed,
                     tool,
                     call,
                     args,
                     state,
                     sessions,
                     max_depth,
-                    approved=True,
                     edited_from=resumed.payload["args"] if edited else None,
                 )
+                if outcome is not None:
+                    return outcome
         else:
             user = (
                 _input_block(agent, view if _ALLOW_SECURE.get() else _masked(view))
@@ -850,12 +864,63 @@ async def _run_call(
     return await _finish_call(agent, ctx, tool, call, args, state, ok, value, edited_from)
 
 
-async def _begin_call(
-    ctx: EngineContext, tool: Tool, args: Any, state: LoopState, approved: bool
-) -> None:
+async def _run_approved(
+    agent: Any,
+    ctx: EngineContext,
+    request: SystemApproval,
+    tool: Tool,
+    call: dict[str, Any],
+    args: Any,
+    state: LoopState,
+    sessions: dict[str, Any],
+    max_depth: int,
+    edited_from: dict[str, Any] | None,
+) -> AgentResult | None:
+    """Run the call a person approved, once. Its outcome is committed with the request, together with
+    the call's writes, before the loop goes on: a later attempt of this step (a retry, a lost lease, a
+    crash) reads the outcome back instead of running the call again."""
+    done = (request.payload or {}).get("consumed")
+    if done is not None:
+        _count_call(tool, done["args"], state)
+        return await _finish_call(
+            agent, ctx, tool, call, done["args"], state, done["ok"], done["value"],
+            done["edited_from"],
+        )  # fmt: skip
+    try:
+        args = _validate_args(tool, args)  # edited arguments are validated again
+    except (ValueError, ValidationError) as exc:
+        _observe(state, call, False, f"invalid arguments: {str(exc)[:400]}")
+        return None
+    await _begin_call(ctx, tool, args, state, True)
+    ok, value = await _timed_execute(tool, args, ctx, sessions, state, max_depth)
+    consumed = {
+        "args": to_jsonable_python(args),
+        "ok": ok,
+        "value": to_jsonable_python(value),
+        "edited_from": edited_from,
+    }
+    await queue._execute(
+        ctx.session,
+        sa.update(_APPROVALS)
+        .where(_APPROVALS.c.id == request.id)
+        .values(payload={**(request.payload or {}), "consumed": consumed}),
+    )
+    await ctx.session.commit()
+    return await _finish_call(agent, ctx, tool, call, args, state, ok, value, edited_from)
+
+
+def _count_call(tool: Tool, args: Any, state: LoopState) -> None:
     state.tool_calls += 1
     state.calls_by_tool[tool.name] = state.calls_by_tool.get(tool.name, 0) + 1
     state.effects[tool.effect] = state.effects.get(tool.effect, 0) + 1
+    signature = f"{tool.name}({json.dumps(to_jsonable_python(args), sort_keys=True, default=str)})"
+    state.signatures[signature] = state.signatures.get(signature, 0) + 1
+
+
+async def _begin_call(
+    ctx: EngineContext, tool: Tool, args: Any, state: LoopState, approved: bool
+) -> None:
+    _count_call(tool, args, state)
     await ctx.emit(
         "tool_call",
         payload={
@@ -866,8 +931,6 @@ async def _begin_call(
             "approved": approved,
         },
     )
-    signature = f"{tool.name}({json.dumps(to_jsonable_python(args), sort_keys=True, default=str)})"
-    state.signatures[signature] = state.signatures.get(signature, 0) + 1
 
 
 async def _timed_execute(

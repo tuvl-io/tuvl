@@ -1,5 +1,5 @@
 # ruff: noqa: F811 — fixtures are imported by name from test_loop_engine
-"""An operator's abort inside a loop ends the run as ``aborted``."""
+"""A loop runs an approved tool call once, and an operator's abort inside a loop ends the run as ``aborted``."""
 
 from __future__ import annotations
 
@@ -27,6 +27,7 @@ from tuvl import llm as llm_client
 from tuvl.contract.schema import WorkflowDocument
 from tuvl.runtime import human, queue
 from tuvl.runtime.code import AGENT_REGISTRY
+from tuvl.runtime.loop import decide_tool
 from tuvl.runtime.models import SystemApproval, SystemRun
 
 pytestmark = pytest.mark.asyncio
@@ -63,6 +64,42 @@ async def _approvals(db: AsyncEngine, run_id: Any) -> list[SystemApproval]:
             .order_by(SystemApproval.created_at)
         )  # type: ignore[call-overload,arg-type]
         return [r[0] for r in rows.all()]
+
+
+async def test_an_approved_tool_call_runs_once_when_the_step_is_retried(
+    pg_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    SENT.clear()
+    monkeypatch.setitem(AGENT_REGISTRY, "refund", _pay)
+    slow = llm_client.Timeout("the provider did not answer")
+    _turns(
+        monkeypatch,
+        [call("issue_refund", amount=900)],  # needs approval
+        slow,  # after the approved call the next turn times out: the step is retried
+        [call("finish", outcome="resolved", resolution="handled")],
+    )
+    wfs = workflows(
+        budget={
+            "max_iterations": 6,
+            "max_tool_calls": 6,
+            "timeout": "30s",
+            "retry": {"attempts": 2},
+        }
+    )
+    run = await start(pg_engine, wfs)
+    assert run.status == "waiting_approval" and SENT == []
+    request = await _pending(pg_engine, run.id)
+    async with AsyncSession(pg_engine) as s:
+        await decide_tool(s, request.id, "approve", LEAD)
+        await s.commit()
+    await drive(pg_engine, wfs, owner="w2")
+    final = await get(pg_engine, run.id)
+    assert final.status == "completed", final.error
+    assert SENT == [900]  # one approval, one payment
+    calls = await events(pg_engine, run.id, "tool_call")
+    assert [c["approved"] for c in calls] == [True]
+    [approval] = await _approvals(pg_engine, run.id)
+    assert approval.payload["consumed"]["value"]["outputs"] == {"refund_id": "rf-900"}
 
 
 async def _abort_then(db: AsyncEngine, run_id: Any, control: dict[str, Any] | None) -> None:
@@ -155,3 +192,56 @@ async def test_a_control_request_on_a_queued_run_is_kept_for_the_worker(
     assert (await get(pg_engine, run_id)).control == human.ABORT
     await drive(pg_engine, wfs, owner="w1")
     assert (await get(pg_engine, run_id)).status == "aborted"
+
+
+async def test_a_retried_step_follows_the_child_its_workflow_tool_started(
+    pg_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    SENT.clear()
+    monkeypatch.setitem(AGENT_REGISTRY, "refund", _pay)
+    child = WorkflowDocument.model_validate(
+        {
+            "kind": "Workflow",
+            "version": "tuvl/v2",
+            "metadata": {"name": "refund_flow", "description": "Issue a refund"},
+            "spec": {
+                "trigger": {"input": {"amount": "int"}},
+                "agents": [
+                    {
+                        "id": "pay",
+                        "description": "pay",
+                        "engine": "code",
+                        "code": {"run": "refund"},
+                        "inputs": {"amount": "int"},
+                        "outputs": {"refund_id": "str"},
+                        "routes": {"default": "END"},
+                    }
+                ],
+                "outputs": {"default": {"body": "{{ refund_id }}"}},
+            },
+        }
+    )
+    slow = llm_client.Timeout("the provider did not answer")
+    _turns(
+        monkeypatch,
+        [call("refund_flow", amount=75)],
+        slow,  # the step is retried; the model asks for the same call again
+        [call("refund_flow", amount=75)],
+        [call("finish", outcome="resolved", resolution="child ok")],
+    )
+    wfs = workflows(
+        tools=[{"workflow": "refund_flow"}],
+        extra={"refund_flow": child},
+        budget={
+            "max_iterations": 6,
+            "max_tool_calls": 6,
+            "timeout": "30s",
+            "retry": {"attempts": 2},
+        },
+    )
+    run = await start(pg_engine, wfs)
+    assert run.status == "completed", run.error
+    assert SENT == [75]  # one child, one payment
+    async with AsyncSession(pg_engine) as s:
+        kids = (await s.exec(sa.select(SystemRun).where(SystemRun.parent_run_id == run.id))).all()  # type: ignore[call-overload,arg-type]
+    assert len(kids) == 1

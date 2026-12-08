@@ -93,6 +93,10 @@ re-executes the in-flight agent. Per-agent semantics are **at-least-once**, made
 - `tool: http` — `idempotency: auto` sends a stable `Idempotency-Key`;
 - `code` — `ctx.idempotency_key`, and `ctx.db` writes commit with the checkpoint;
 - MCP and other external calls — at-least-once; give write/destructive ones a `compensate` (V015).
+- a loop tool call a person approved runs **once**: its outcome is committed with the request (and the call's writes)
+  before the loop goes on, and a later attempt of the step reads it back instead of calling again;
+- a loop's `workflow:` tool starts its child under a key of the step, the tool and its arguments: the same call in a
+  later attempt follows that child instead of starting another.
 
 A human agent's idempotency key counts finished steps, so it is stable across suspend and resume.
 

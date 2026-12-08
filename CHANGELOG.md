@@ -373,6 +373,13 @@ pip install "tuvl==2.2.0"                         # the production engine only
   in a thread. The Specs page derives task status without tests (**Status with tests** runs them); the Workflows page and the
   spec editor show "Loading" until a file arrives instead of a false YAML error and an empty editor whose save
   overwrote the file. `tuvl dev` also reloads on `*.yml` and stops in-flight checks after 5 s on a reload.
+- **A loop runs a tool call a person approved once.** The decided request stayed the newest record of its step,
+  so any later attempt of the step (a retry after a model timeout, a worker restarted by a deploy, a crash) restored
+  the loop from it and ran the approved call again, without a new approval: one approval, two payments. The call's
+  outcome is now committed with the request, together with the call's writes, before the loop goes on, and a later
+  attempt reads it back. A loop's `workflow:` tool also starts its child run under a key of the step, the tool and
+  its arguments, so the same call in a later attempt (or again after a tool timeout) follows that child instead of
+  starting a second one.
 - **An abort always aborts.** `POST /api/runs/{id}/abort` answered `200` and could still leave the run going:
   - a steer or pause sent before a worker read the abort replaced it (the run completed, or a run that waited for a
     person was left waiting with no request anyone could decide); a pause or steer is now refused with `409` while
