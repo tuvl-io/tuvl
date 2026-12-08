@@ -81,6 +81,7 @@ dev = [
     "pytest-timeout>=2.3.0",
     "pytest-cov>=6.0.0",  # coverage floors for runtime/ and core/auth/ in CI
     "aiosqlite>=0.20.0",  # core tests run the engine against in-memory SQLite
+    "pytest-xdist>=3.8.0",
 ]
 
 [project.scripts]

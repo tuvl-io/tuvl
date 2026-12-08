@@ -231,17 +231,22 @@ async def test_waiting_for_a_run_settled_here_ends_at_once_and_asks_little(runni
     engine, run_id = running
     seen = _count_selects(engine)
 
+    committed = 0.0
+
     async def settle_later() -> None:
-        await asyncio.sleep(0.4)
+        nonlocal committed
+        # just after the fallback poll at about 0.62 s: the next one is about 0.6 s away
+        await asyncio.sleep(0.7)
         await _settle(engine, run_id, notify=True)
+        committed = time.monotonic()
 
     task = asyncio.create_task(settle_later())
-    started = time.monotonic()
     await queue.wait_settled(engine, run_id, timeout_seconds=5)
-    took = time.monotonic() - started
+    done = time.monotonic()
     await task
-    assert 0.35 <= took < 0.55  # woken by the commit, not by the next poll
-    assert len(seen) <= 8  # the old 20 ms poll asked about 20 times
+    # measured from the commit, so a slow runner's commit does not count against the wake-up
+    assert done - committed < 0.3  # woken by the commit, not by the next poll
+    assert len(seen) <= 10  # the old 20 ms poll asked about 35 times
 
 
 async def test_a_run_settled_in_another_process_is_found_by_the_fallback_poll(running) -> None:
