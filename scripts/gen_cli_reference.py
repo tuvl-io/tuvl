@@ -9,7 +9,9 @@ cannot be missing from the docs. tests/cli/test_cli_reference.py fails when this
 
 from __future__ import annotations
 
+import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -56,13 +58,37 @@ This page is generated from the command line itself (`python scripts/gen_cli_ref
 command and every option that exists. [CLI reference](cli.md) says what each command is for.
 
 - `-d/--project-dir` defaults to the current directory on every command that works on a project.
-- `-u/--url` (`TUVL_URL`) and `-t/--token` (`TUVL_TOKEN`) are how the commands that talk to a running server find it.
+- `-u/--url` (`TUVL_URL`) and `--token` (`TUVL_TOKEN`) are how the commands that talk to a running server find it.
 - Options written `--x/--no-x` are on/off switches; the one shown in **Default** is on unless you switch it.
 - Commands marked *toolchain* need the developer toolchain (`uv tool install "tuvl[standard]"`).
 """
 
-TOOLCHAIN = {"init", "dev", "ship", "deploy"}
-TOP_LEVEL_HEADING = TOOLCHAIN
+TOP_LEVEL_HEADING = {"init", "dev", "ship", "deploy"}
+
+# Lists the command paths the CLI has without tuvl-insight: what is missing from it needs the toolchain.
+_ENGINE_ONLY = """
+import json, typer, tuvl.extras
+tuvl.extras.toolchain_installed = lambda: False
+from tuvl.cli import app
+def walk(cmd, path, out):
+    if hasattr(cmd, "list_commands"):
+        for name in cmd.list_commands(None):
+            sub = cmd.get_command(None, name)
+            if sub is not None and not getattr(sub, "hidden", False):
+                walk(sub, [*path, name], out)
+    else:
+        out.append(" ".join(path))
+found = []
+walk(typer.main.get_command(app), [], found)
+print(json.dumps(found))
+"""
+
+
+def _engine_commands() -> set[str]:
+    done = subprocess.run(  # noqa: S603 - this interpreter and a fixed script
+        [sys.executable, "-c", _ENGINE_ONLY], capture_output=True, text=True, check=True
+    )
+    return set(json.loads(done.stdout))
 
 
 def _is_group(cmd: Any) -> bool:
@@ -74,7 +100,7 @@ def _clean(text: str) -> str:
     return " ".join(text.split()).replace("|", "\\|")
 
 
-def _commands() -> dict[str, Any]:
+def _commands(groups: dict[str, Any] | None = None) -> dict[str, Any]:
     from typer._click.core import Context
 
     from tuvl.cli import app
@@ -84,6 +110,10 @@ def _commands() -> dict[str, Any]:
 
     def walk(cmd: Any, path: list[str], ctx: Any) -> None:
         if _is_group(cmd):
+            if groups is not None and path and any(
+                getattr(p, "param_type_name", "") == "option" for p in cmd.params
+            ):
+                groups[" ".join(path)] = cmd
             for name in sorted(cmd.list_commands(ctx)):
                 sub = cmd.get_command(ctx, name)
                 if sub is not None and not getattr(sub, "hidden", False):
@@ -135,8 +165,20 @@ def _option_row(p: Any) -> tuple[str, str, str, str] | None:
     return shown, value, shown_default, note
 
 
+def _options(cmd: Any) -> list[tuple[str, str, str, str]]:
+    return [
+        r
+        for r in (
+            _option_row(p) for p in cmd.params if getattr(p, "param_type_name", "") == "option"
+        )
+        if r
+    ]
+
+
 def render() -> str:
-    cmds = _commands()
+    groups: dict[str, Any] = {}
+    cmds = _commands(groups)
+    toolchain = set(cmds) - _engine_commands()
     by_verb: dict[str, list[str]] = {}
     for path in cmds:
         by_verb.setdefault(path.split()[0], []).append(path)
@@ -153,9 +195,14 @@ def render() -> str:
                 top_level_printed = True
         elif not single:
             out.append(f"\n## `tuvl {verb}`\n")
+            if verb in groups:
+                out.append(f"Options for every `tuvl {verb}` command:\n")
+                out.append("| Option | Value | Default | What it does |\n|---|---|---|---|")
+                out.extend(f"| {a} | {b} | {c} | {d} |" for a, b, c, d in _options(groups[verb]))
+                out.append("")
         for path in by_verb[verb]:
             cmd = cmds[path]
-            tag = " *(toolchain)*" if path in TOOLCHAIN else ""
+            tag = " *(toolchain)*" if path in toolchain else ""
             args = [
                 f"<{p.name}>" if p.required else f"[{p.name}]"
                 for p in cmd.params
@@ -167,15 +214,7 @@ def render() -> str:
             )
             if args:
                 out.append("Arguments: " + " ".join(f"`{a}`" for a in args) + "\n")
-            rows = [
-                r
-                for r in (
-                    _option_row(p)
-                    for p in cmd.params
-                    if getattr(p, "param_type_name", "") == "option"
-                )
-                if r
-            ]
+            rows = _options(cmd)
             if rows:
                 out.append("| Option | Value | Default | What it does |\n|---|---|---|---|")
                 out.extend(f"| {a} | {b} | {c} | {d} |" for a, b, c, d in rows)
