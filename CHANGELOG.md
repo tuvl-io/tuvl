@@ -467,7 +467,7 @@ pip install "tuvl==2.2.0"                         # the production engine only
   ([#134](https://github.com/tuvl-io/tuvl/issues/134)). With `sdp-cop.yaml` and a leftover `sdp-cop.yaml.yaml`
   both naming `sdp-cop`, the last file loaded won, so sign-in could send an old `client_id`. Now the first file
   (in name order) is used, the other is ignored with `auth.federation.duplicate_provider` naming both, a save
-  that would create a second definition is refused, and `tuvl validate` reports both files. **Check `federation/`
+  that would create a second definition is refused, and `tuvl lint project` reports both files. **Check `federation/`
   for `*.yaml.yaml` files** left by older versions: delete them or merge them into the provider's own file.
 - **The agent plugin passes Antigravity's strict validation.** Antigravity and Gemini CLI now share
   `rules/AGENTS.md`, and Antigravity reads the root `plugin.json`, so it shows the plugin with a generic icon. The

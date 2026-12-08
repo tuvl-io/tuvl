@@ -1,7 +1,7 @@
-# tuvl 2.0 — Agentic Manual
+# tuvl 2.x — Agentic Manual
 
 > **Audience:** developers and coding agents authoring tuvl projects.
-> **Contract:** this manual is the ground truth for tuvl 2.0 documents. Never invent kinds, engines,
+> **Contract:** this manual is the ground truth for tuvl 2.x documents. Never invent kinds, engines,
 > fields or signals that are not described here. When in doubt, ask tuvl: `tuvl lint project --json`,
 > `tuvl list tasks --json`, or the `tuvl serve mcp` tools.
 > `tuvl lint project`, `tuvl list tasks` and `tuvl serve mcp` are developer tools: they need `tuvl[standard]` ([Core and Insight](core-and-insight.md)).
@@ -64,6 +64,7 @@ store's `root` has to be under `./data/`, hidden, or outside the project.
 | `AgentModel` | `spec.type: llm` (default) or `decision` ([decide](decide.md)) |
 | `DataSource`, `RedisConfig` | Connections |
 | `EmbeddingRegistry` / `EmbeddingConfig`, `CollectionRegistry` / `CollectionConfig` | Vector search |
+| `Storage` | A file store (`storage/`) for `tool.use: storage` and `ctx.storage(name)` ([storage](storage.md)) |
 | `FederationProvider` | OAuth/OIDC login; `provider: tuvl` signs in through a central tuvl IAM ([sso](sso.md)) |
 | `OIDCClient` | An application that signs in through this app as an OpenID provider ([sso](sso.md)) |
 | `RoleSeed` | Roles a fresh production database starts with, applied once on the first boot ([auth](auth.md#production-iam)) |
@@ -86,7 +87,6 @@ carry `version: tuvl/v2`; a workflow in the old `steps:` format fails to load.
 | `guardrail` | YAML | `guardrails.{input,output,tools}` |
 | `hook` | YAML | agent/workflow `hooks` (observe-only) |
 | `mcp` | YAML | `tool.use: mcp`, loop MCP tools |
-| `Storage` | YAML (`storage/`) | `tool.use: storage`, `ctx.storage(name)` — see `docs/storage.md` |
 | `judge` | YAML | output guardrails, tests, supervisor ([judges](judges.md)) |
 | `rules` | YAML | `decide.rules: artifact://…` (reusable decision tables) |
 
@@ -168,6 +168,7 @@ spec:
   outputs:                               # named ends
     default:  { status: 200, body: { refund_id: "{{ refund.id }}" } }
     rejected: { status: 200, body: { status: rejected } }
+    missing:  { status: 404, body: { error: order not found } }
     failed:   { status: 500, rollback: true, body: { error: refund failed } }
   policy:   { max_tokens_per_run: 5000 } # §7
   supervisor: { ... }                    # default supervisor for loop agents
@@ -286,10 +287,21 @@ An agent emits exactly one signal per invocation:
 | `map` | `partial` (a normal signal: only with `on_error: collect`, when routed); an item failing in `fail` mode is `error` (`map_item_failed`) |
 | `parallel` | `partial` (only with `on_error: collect`, when routed); a branch failing in `fail` mode is `error` (`parallel_branch_failed`) |
 
-`error` carries an `error_type` in the journal: `contract_violation`, `no_rule_matched`,
-`decision_model_unavailable`, `judge_unavailable`, `judge_uncertain`, `tool_args_invalid`,
-`http_error`, `db_error`, `mcp_error`, `storage_error`, `code_exception`, `compensation_failed`, `policy_violation`,
-`lease_lost`, `approval_expired`, `map_item_failed`, `map_too_many_items`, `max_depth`.
+`budget.timeout` on a `code`, `tool`, `map` or `parallel` agent ends it with `error` (`error_type: timeout`); only
+`llm` and `loop` have a `timeout` signal to route.
+
+`error` carries an `error_type` in the journal and on the failed run:
+
+- **contract and decisions:** `contract_violation`, `unrouted_signal`, `no_rule_matched`, `decision_model_unavailable`,
+  `judge_unavailable`, `judge_uncertain`, `tool_args_invalid`, `permission_denied`, `policy_violation`;
+- **calls:** `timeout`, `rate_limit`, `transient`, `parse_error`, `http_error`, `destination_refused`, `db_error`,
+  `mcp_error`, `storage_error`, `storage_config`, `too_large`, a store's own codes (`not_found`, `conflict`,
+  `forbidden`, `auth`, `unsupported`, `config`) when not routed, `code_exception`, `<engine>_error` (such as
+  `llm_error`) for an unexpected failure, `engine_unavailable`;
+- **runs:** `map_item_failed`, `map_too_many_items`, `parallel_branch_failed`, `max_depth`, `executor_crashed`,
+  `workflow_changed`, `workflow_not_found`, `aborted`, `compensation_interrupted`.
+
+A compensator that fails keeps the run's original `error_type` and adds `compensation: "failed"`.
 
 ---
 
@@ -371,7 +383,8 @@ Only `code` agents need Python. Everything else is configured in YAML. Details a
   external"); `tuvl lint project` prints it with the **worst-case tokens per run** (the maximum over paths
   of summed `max_tokens`, including guardrail judges and child workflows).
 - Required budgets (V011): `llm` → `max_tokens`, `timeout`; `loop` → `max_iterations`, `max_tokens`,
-  `max_tool_calls`, `timeout`; `decide` with an LLM-backed model → `max_tokens`, `timeout`.
+  `max_tool_calls`, `timeout`; `decide` with a model → `timeout`, plus `max_tokens` when the model is an
+  `llm`-type AgentModel.
 
 ```yaml
 policy:
@@ -398,7 +411,7 @@ spec:
   as: { user: u-customer }                 # the caller: the run's principal (ctx.principal)
   input: { order_id: "00000000-0000-0000-0000-000000000040", reason: damaged, message: "Arrived broken" }
   mocks:                                   # model, external and human steps only — typed against the contract
-    classify: { outputs: { category: damaged } }
+    reply: { outputs: { text: "Your refund of 40 is on its way." } }
   replay: tests/fixtures/refund_flow/small-refund.journal.json   # serve recorded model/tool results
   expect:
     end: default                           # or wait: human | approval
@@ -465,14 +478,14 @@ Severity: **E** error, **W** warning (error under `--strict`). `tuvl lint projec
 | V009 | W | Two agents on one path write the same key |
 | V010 | W / E (ship) | `pending` agent present |
 | V011 | E | Missing required budget fields |
-| V012 | E | `decide`: enum ≠ normal route keys; rule `then` not in enum; model without `low_confidence` route |
+| V012 | E | `decide`: enum ≠ normal route keys; rule `then` not in enum; model without `low_confidence` route (W: model without an `error` route) |
 | V013 | W | Model-only decision feeds a write/destructive effect without a human/approval/compensate |
 | V014 | E | Loop tool source unresolved; MCP tool without `allow`; nesting too deep (W: MCP schema differs from lock) |
 | V015 | W | Write/destructive tool without `compensate` when the run continues; declared effect weaker than derived |
 | V016 | E | `human`: form ≠ outputs; bad `route_on`; `expires` without `expired` route |
 | V017 | E | Artifact ref unresolved or wrong type (W: unpinned) |
 | V018 | E | Model used by `tool: db`/`ctx.db` not in `spec.models`; pinned model version disabled |
-| V019 | E | `public: true` with scope/group; invalid cron; MCP export without description |
+| V019 | E | `public: true` with scope/group; invalid cron; scheduled `input` that does not match `trigger.input`; MCP export without description |
 | V020 | E | Policy violation (worst-case tokens, bounded cap, human-before-destructive, secure field to a model) |
 | V021 | E | `transaction: per_run` with human/approval/async |
 | V022 | E | End body references a key not produced on every path; undeclared end |
@@ -490,17 +503,17 @@ Severity: **E** error, **W** warning (error under `--strict`). `tuvl lint projec
 | V034 | E | A `kind: Storage` file is invalid: provider fields, a literal secret instead of `${ENV}`, or a non-https endpoint |
 | V035 | E | `map`: `over` is not a list input; the workflow is unknown, is this workflow, or lacks the `as`/`with` inputs; a required child input is not supplied |
 | V036 | E | `map`: the mapped workflow has a `human` or `pending` agent, or a loop tool that needs approval |
+| V037 | E / W | File uploads: `http.upload` without a `file` input, an unknown, read-only or too-small store, a `file` nested deeper than `file` / `list[file]`, or a `file` input with MCP export (E); a `file` input on a route with no `upload`, or a public upload (W) |
+| V038 | E / W | A webhook's `stages` names an agent the workflow does not have (E); `allow_private` lets it reach internal addresses and plain http (W) |
 | V039 | E | `llm.stream_tokens` with an output guardrail, or `stream_field` missing, ambiguous or not a `str` output |
 | V040 | E | `parallel`: a branch is not read-only (a write or destructive tool, a code agent with a write effect, an MCP tool) |
 | V041 | E | `parallel`: a branch reads an input the step does not take, two branches produce the same output, or the step's outputs are not exactly the branches' (optional with `on_error: collect`) |
 | V042 | E | `parallel` under `transaction: per_run` |
-| V043 | E | `memory`: an owner named from input on a public trigger; `write` names a field the agent does not have or one that carries secure model fields |
+| V043 | E / W | `memory`: an owner named from input on a public trigger; an unknown collection; `write` names a field the agent does not have or one that carries secure model fields |
 | V044 | E | `RoleSeed`: malformed, a role listed twice, or an invalid role name or scope |
 | V045 | E | `EnvConfig`: malformed, a variable declared twice, or a secret / required variable that has a default |
 | V046 | E | A `${VAR}` or `os.environ` read names a variable no `EnvConfig` declares (only once the project has an `EnvConfig`) |
 | V047 | W | An `EnvConfig` variable nothing in the project refers to |
-| V038 | E / W | A webhook's `stages` names an agent the workflow does not have (E); `allow_private` lets it reach internal addresses and plain http (W) |
-| V037 | E / W | File uploads: `http.upload` without a `file` input, an unknown, read-only or too-small store, a `file` nested deeper than `file` / `list[file]`, or a `file` input with MCP export (E); a `file` input on a route with no `upload`, or a public upload (W) |
 
 `tuvl serve mcp`'s `explain_error` tool explains any code.
 

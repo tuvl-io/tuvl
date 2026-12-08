@@ -739,7 +739,7 @@ class Runner:
             if await queue.release(
                 s, state.run.id, lease.owner, final, error=error, current_agent=agent_id
             ):
-                kind = "run_aborted" if status == "aborted" else "run_failed"
+                kind = "run_aborted" if final == "aborted" else "run_failed"
                 if status == "aborted":
                     await human.abort_run(s, state.run.id, descendants_only=True)
                 await journal.append_event(

@@ -29,7 +29,7 @@ starts a [terminal UI](cli.md#servers) that runs the same commands.
 | **IAM**, **Federation** | Users, roles, scopes and groups; Google, GitHub, Microsoft, custom or central tuvl IAM sign-in providers, with the issuer (`provider: tuvl`), allowed domains and GitHub users, default role and PKCE; a save that the server would refuse (no issuer for `tuvl`, allowed users for another provider) is stopped with the reason |
 | **API Docs** | The OpenAPI generated from your workflows' contracts |
 | **Audit** | The local audit ledger and, when developer telemetry is on, the **Team** view of what everyone did |
-| **Settings** | API access (which routes the production server exposes), developer telemetry, the project's identity and its listing in Nest |
+| **Settings** | The project's identity and its listing in Nest, Environment (the project's variables), developer telemetry, Redis, Telemetry (OpenTelemetry export) and API access (which routes the production server exposes) |
 
 Project-wide checks behind these pages (validation, task status, spec verification, codegen and the offline tests)
 run in a Python process of their own, so the dev server keeps answering while one runs and the workflows it serves

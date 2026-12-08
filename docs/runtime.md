@@ -1,6 +1,6 @@
 # Runtime and journal
 
-tuvl 2.0 runs every workflow on a **durable runner**: one deterministic loop that walks the graph,
+tuvl 2.x runs every workflow on a **durable runner**: one deterministic loop that walks the graph,
 invokes engines and records everything. There is no master process — any worker can continue any
 run, because run state lives in Postgres, not in worker memory.
 
@@ -8,7 +8,7 @@ run, because run state lives in Postgres, not in worker memory.
 
 | Table (`tuvl_system_` prefix) | Contents |
 |---|---|
-| `runs` | id, workflow name + content hash, status, trigger (`http`, `api`, `schedule`, `mcp`, `child`, `child:<agent>:<item>` for a `map` item, `dev`), principal, tenant, parent run, current agent, lease owner + expiry, tokens used, output, error |
+| `runs` | id, workflow name + content hash, status, trigger (`http`, `api`, `schedule:<slot>` or `schedule:<slot>:<tenant>`, `mcp`, `child:<key>` for a child run (`child:<agent>:<item>` for a `map` item), `tool` for a child started without a key, `dev`, `probe`, `test`), principal, tenant, parent run, current agent, lease owner + expiry, tokens used, output, error |
 | `run_events` | The **journal**: append-only `(run_id, seq)` events with type, agent, payload, tokens and latency |
 | `run_checkpoints` | The context after each completed agent — the resume state |
 | `approvals` | Open human forms and tool-call approvals: run, agent, kind, payload, required group, expiry |
@@ -54,8 +54,10 @@ Statuses: `queued`, `running`, `waiting_human`, `waiting_approval`, `paused`, `c
 
 ### Health and readiness
 
-- `GET /health` is the **liveness** probe. It answers `503` only when the worker's poll loop is gone, or has made no
-  poll attempt for `TUVL_WORKER_STALL_SECONDS` (300): a restart helps then. A database outage does not fail it.
+- `GET /health` is the **liveness** probe. It answers `503` only when the worker's poll loop, the scheduler or the
+  webhook dispatcher (where this process runs them) has stopped, or has not come round for `TUVL_WORKER_STALL_SECONDS`
+  (300): a restart helps then. A database outage does not fail it. In dev mode the body also carries `started`, the
+  time the process started, so a client can tell when `tuvl dev` has restarted it.
 - `GET /ready` is the **readiness** probe. It answers `503` before the runtime has started, while the primary database
   does not answer within two seconds, and once shutdown has begun, so the load balancer stops sending traffic first.
   In production the body says only `ready` or `unavailable`. The Helm chart's `readinessProbe` uses it and the
@@ -86,7 +88,7 @@ the worker that owns the run now.
 
 ## Crash recovery
 
-An expired lease returns a run to `queued`; the next claimer resumes from the last checkpoint and
+An expired lease makes a run claimable again (it keeps its status, `running` or `compensating`); the next claimer resumes from the last checkpoint and
 re-executes the in-flight agent. Per-agent semantics are **at-least-once**, made safe by:
 
 - `tool: db` on the primary datasource — writes commit with the checkpoint (exactly-once);
@@ -105,14 +107,16 @@ A human agent's idempotency key counts finished steps, so it is stable across su
 | `spec.transaction` | Semantics | Constraints |
 |---|---|---|
 | `per_agent` (default) | Each agent's writes commit with its checkpoint. Cross-agent atomicity comes from compensation | — |
-| `per_run` | One transaction for the whole run, each step in a savepoint; committed with the run's end, rolled back on failure. No checkpoints — a crash reruns the run | No `human`, approvals or async triggers; sync only (V021) |
+| `per_run` | One transaction for the whole run, each step in a savepoint; committed with the run's end, rolled back on failure. No checkpoints — a crash reruns the run | No `human`, approvals or async triggers; sync only (V021); no `parallel` (V042) |
 
 ## Compensation
 
 Reaching an end with `rollback: true`, an unhandled `error`, or an abort runs the `compensate` agent
-of every **completed** agent that declares one, in **reverse completion order**. Each compensator
-receives the original agent's inputs and outputs. A failing compensator makes the run `failed`
-(`compensation_failed`); the rest still run. Success ends as `compensated`.
+of every **completed** agent that declares one, in **reverse completion order**. A compensator reads its own declared
+`inputs` from the run context. When every compensator succeeds, a failed run ends as `compensated`, an aborted run
+stays `aborted`, and a rolled-back end ends as `compensated`. A failing compensator does not stop the rest; the run
+then ends `failed`, keeping its original `error_type` with `compensation: "failed"` added to the error (a rolled-back
+end still journals `run_completed`).
 
 A compensating run holds its lease like any other: its heartbeat goes on (the status is `compensating`) and a
 compensator that takes longer than the lease does not let another worker take the run. When a worker is lost half
@@ -132,8 +136,9 @@ Every event: `{ run_id, seq, ts, type, agent_id, engine, tokens, latency_ms, pay
 `compensation_completed` · `run_completed` · `run_failed` · `run_aborted`
 
 Read them with `GET /api/runs/{id}/events` (SSE: replay, then live), `tuvl follow run`, the Insight
-Runs page, or `RunHandle.events()` in `@tuvl/client`. Checkpoints keep real values (they are the
-resume state); secure fields are redacted on export.
+Runs page, or `RunHandle.events()` in `@tuvl/client`. Events are redacted when they are written (secure fields, and
+secret variable values in an event's `message` and `error`); a payload larger than 64 KiB is stored as `{ "_truncated": true, "bytes": <size> }`.
+Checkpoints and the run input keep real values (they are the resume state) and are redacted on export.
 
 ## Keeping the tables small
 

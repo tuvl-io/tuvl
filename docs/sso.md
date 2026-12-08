@@ -63,7 +63,7 @@ mounts:
 | `GET /oidc/authorize` | `response_type=code`, PKCE `S256` required, `state`, `nonce`, `prompt=none\|login`, `max_age` |
 | `POST /oidc/login` | the sign-in form posts here (`GET /oidc/authorize` shows it) |
 | `POST /oidc/token` | `authorization_code` and `refresh_token`; `client_secret_basic` or `client_secret_post` |
-| `GET /oidc/userinfo` | claims for the access token's scopes |
+| `GET /oidc/userinfo` (or `POST`) | claims for the access token's scopes |
 | `GET /oidc/logout` | ends the single sign-on session (`client_id` or `id_token_hint`, `post_logout_redirect_uri`, `state`) |
 | `POST /oidc/roles` | an application publishes its roles (client credentials) |
 

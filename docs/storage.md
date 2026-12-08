@@ -154,10 +154,12 @@ spec:
       note: str?             # other parts are text; a list or object is sent as JSON text
   agents:
     - id: read
+      description: Read the uploaded invoice
       engine: tool
       tool: { use: storage, store: inbox, op: get, key: "{{ invoice.key }}", as: base64 }
       inputs: { invoice: file }
       outputs: { content: str }
+      routes: { default: END, not_found: END.failed, error: END.failed }
 ```
 
 A `file` value has `store`, `key`, `name`, `size`, `content_type` and `sha256`. `{{ invoice.key }}` works
@@ -195,7 +197,7 @@ the upload settings.
 | Secrets | `${ENV}` references only; never in logs, spans, the journal or errors. Presigned URLs are not journaled |
 | Read-only | Enforced by the validator and again by the client |
 | Destructive | `delete` has the `destructive` effect, so `policy.require_human_before` and loop-tool approval apply |
-| Logs | `httpx` request logs have `sig`, `X-Amz-Signature` and token query values redacted |
+| Logs | `httpx` request lines are not logged (its logger is at `WARNING`); as a backstop, the log filter redacts `sig`, `X-Amz-Signature` and token query values |
 
 ## Validation
 
@@ -227,7 +229,7 @@ connection and browses objects read-only. New stores are YAML files in `storage/
 
 ## Operations
 
-- **Retries.** Connection errors, timeouts, 429 and 5xx are retried up to three times with backoff;
+- **Retries.** Connection errors, timeouts, 429 and 5xx are tried up to three times in all (two retries) with backoff;
   these operations are idempotent, and exclusive writes use a precondition
   (`If-None-Match: *`, `ifGenerationMatch=0`) so a retry cannot overwrite.
 - **Telemetry.** Each call is an OpenTelemetry span `storage <op>` with the provider, store and op.

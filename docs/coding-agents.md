@@ -120,3 +120,7 @@ that touches the plugin is synced (`.github/workflows/sync-agents.yml`, `scripts
 release reaches PyPI, the release workflow tags tuvl-agents with the plugin as released. To get the plugin that
 matches one release, install that tag. The plugin's two skills are copies of the shipped ones and its versions follow
 `make bump`; `tests/test_agent_plugin.py` checks both.
+
+`plugins/tuvl/claude-directory/` is a second Claude Code edition, for Anthropic's plugin directory: the same agent and
+skills with no hooks or scripts, so it has no start-up banner and no command guard. Its version also follows
+`make bump`.

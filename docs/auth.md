@@ -226,7 +226,7 @@ Provider YAMLs can be managed at runtime via `/auth/admin/federation` (list/get/
 
 ## 6. The IAM Model
 
-Four tables, defined in `tuvl/core/auth/models.py`. All primary keys are UUIDs, safe to embed in tokens.
+The four core tables, defined in `tuvl/core/auth/models.py` (the same file holds the password-link, sign-in-throttle, session-end and revocation tables; the OpenID provider's are in `tuvl/core/oidc/models.py`). All primary keys are UUIDs, safe to embed in tokens.
 
 ```
 tuvl_system_iam_users                 tuvl_system_iam_roles
@@ -268,7 +268,7 @@ Users and roles are administered under `/auth/admin/users` and `/auth/admin/role
 | MCP export | `/mcp` | `mcp:connect`, plus each exported workflow's own trigger gates (`tools/list` hides what the caller can't run) |
 | Runs | `GET /api/runs*` | signed in: your own runs (whoever started a run may follow it); `runs:read` reads (and lists) **any** run of the caller's tenant, which is what a webhook receiver or a dashboard holds; `iam:admin` reads all |
 | Run control | `POST /api/runs/{id}/pause\|resume\|abort\|steer` | `runs:control` |
-| Approvals | `GET /api/approvals`, `POST /api/approvals/{id}`, `POST /api/runs/{id}/human/{agent}` | `approvals:decide` plus the agent's or tool's `required_group` and/or `required_scope`; never the triggering principal when a group or scope is required ([engines](engines.md#human-a-person-fills-a-form)) |
+| Approvals | `GET /api/approvals`, `POST /api/approvals/{id}`, `POST /api/runs/{id}/human/{agent}` | `approvals:decide` plus the agent's or tool's `required_group` and/or `required_scope`; never the triggering principal when a group or scope is required ([engines](engines.md#human--a-person-fills-a-form)) |
 | Engine admin | `/admin/*` (scope catalogue, model versions, …) | `iam:admin` |
 | IAM admin | `/auth/admin/*` (users, roles, federation) | `iam:admin` |
 | Artifact API | `/api/artifacts` | `artifacts:read` to list/read, `artifacts:write` to upload prose (a prompt, steering, a skill), `iam:admin` to upload a structured artifact (an MCP server, a hook, a guardrail, a judge, rules); a new version row per upload, never in-place |
@@ -282,7 +282,7 @@ Notes:
 - **Workflow gates are metadata-only.** Exactly `metadata.required_scope` and `metadata.required_group` gate a workflow — nothing inside `agents:` changes trigger auth. `required_group` names an IAM role; membership in that single group is required (alongside the scope, when both are declared). `iam:admin` bypasses both.
 - **Trigger default-deny.** Every way of starting a run — the workflow's HTTP route, `POST /api/workflows/{name}/runs`, and MCP export — requires a valid bearer token by default, even for a workflow that declares neither `required_scope` nor `required_group`. Anonymous access is an explicit opt-in via `spec.trigger.http.public: true`; `tuvl lint project` rejects `public: true` combined with a declared scope or group (V019), and a declared scope/group always wins over `public` at runtime, so a contradictory config fails closed. The decision is one function, `run_denial` in `tuvl/api/auth.py` (over `WorkflowAuthPolicy`, `tuvl/core/auth/workflow_policy.py`), shared by the REST and MCP paths so the enforcement sites can't drift.
 - **Scope discovery.** `GET /admin/scopes` (itself `iam:admin`) returns every enforceable scope grouped by source — `crud` (per model, honoring overrides), `workflows` (per `required_scope`), and `system` (`["iam:admin"]`) — so an admin composing roles doesn't have to grep YAML. The same response's `crud_api_enabled` field reports whether the CRUD kill switch (below) is currently on.
-- **Run visibility.** A principal sees and operates only its own runs unless it holds `iam:admin`; a run it can't read is a 404, not a 403, so ids don't leak.
+- **Run visibility.** A principal reads its own runs; `runs:read` reads any run of its tenant, `runs:control` controls any run, and `iam:admin` passes both. A run it can't read is a 404, not a 403, so ids don't leak.
 - **Artifact uploads are prompt-level trust, and no more.** A prompt/steering artifact carries instruction-level authority once a workflow references it, so `artifacts:write` belongs to the same principals who may edit workflows. It uploads prose only: a structured artifact decides what the server runs (an `mcp` server with `transport: stdio` is a command) or what it lets through (a guardrail, a judge, rules), so uploading one takes `iam:admin`. No upload replaces an artifact that comes from the project's files or from an integrity-pinned pack (`409`); at start a pack outranks a stored upload of the same name.
 - **CRUD kill switch.** The entire auto-generated `/models/*` surface can be turned off project-wide with `spec.api.expose_model_crud: false` in `.tuvl/system.yaml` (`SystemConfig`), overridable by the `TUVL_EXPOSE_MODEL_CRUD` env var (env wins over YAML), and editable from the Insight Settings page's API Access section in dev mode. When disabled, `build_crud_routers` (`tuvl/core/api/crud_router.py`) never mounts the CRUD routers — the routes are absent, not merely scope-denied — leaving only hand-authored `Workflow` triggers exposed. Takes effect on restart.
 
@@ -300,7 +300,7 @@ metadata:
 
 ## 8. One IAM Implementation
 
-The entire IAM surface — bootstrap, login, session lifecycle, user/role CRUD, federation-provider admin — has exactly one implementation: `tuvl/core/auth/iam_service.py`. It takes a plain DB session and Python inputs and returns plain results or raises a typed `IamError`; it has no FastAPI types. `tuvl/core/auth/router.py` is a **thin REST adapter** over it, mapping each `IamError` subclass to an HTTP status (`NotFoundError` → 404, `ConflictError` → 409, `AuthenticationError` → 401, `ValidationError` → 400, `ParseError` → 422, `PersistenceError` → 500). The security-relevant behavior lives in the service: login timing-equalization (`iam_service.login` always performs one bcrypt comparison, even against `DUMMY_PW_HASH` for a missing/passwordless account), the federation-provider path sanitizer (`iam_service.safe_federation_path`), and threadpool-offloaded bcrypt and file I/O. The Insight UI calls these REST endpoints directly.
+The entire IAM surface — bootstrap, login, session lifecycle, user/role CRUD, federation-provider admin — has exactly one implementation: `tuvl/core/auth/iam_service.py`. It takes a plain DB session and Python inputs and returns plain results or raises a typed `IamError`; it has no FastAPI types. `tuvl/core/auth/router.py` is a **thin REST adapter** over it, mapping each `IamError` subclass to an HTTP status (`NotFoundError` → 404, `ConflictError` → 409, `AuthenticationError` → 401 (`ThrottledError` → 429), `ForbiddenError` → 403, `ValidationError` → 422, `ParseError` → 422, `PersistenceError` → 500). The security-relevant behavior lives in the service: login timing-equalization (`iam_service.login` always performs one bcrypt comparison, even against `DUMMY_PW_HASH` for a missing/passwordless account), the federation-provider path sanitizer (`iam_service.safe_federation_path`), and threadpool-offloaded bcrypt and file I/O. The Insight UI calls these REST endpoints directly.
 
 ---
 
@@ -308,11 +308,11 @@ The entire IAM surface — bootstrap, login, session lifecycle, user/role CRUD, 
 
 ### Dev mode (`tuvl dev`)
 
-`tuvl dev` generates a per-session security key of the form `XXXX-XXXX-XXXX-XXXX` (uppercase letters + digits, ~83 bits of entropy; `tuvl/cli/session.py`) and persists it to `.tuvl/.dev-session` with mode 0600. The CLI exports `TUVL_DEV_MODE=true`, `TUVL_ALLOW_DEV_AUTH=true`, and `TUVL_DEV_API_KEY=<key>` into the engine process.
+`tuvl dev` generates a per-session security key of the form `XXXX-XXXX-XXXX-XXXX` (uppercase letters + digits, ~83 bits of entropy; `tuvl_insight/cli/session.py`) and persists it to `.tuvl/.dev-session` with mode 0600. The CLI exports `TUVL_DEV_MODE=true`, `TUVL_ALLOW_DEV_AUTH=true`, and `TUVL_DEV_API_KEY=<key>` into the engine process.
 
 What the dev key does:
 
-- **Gates the dev surfaces.** `/dev/*` (the dev API Insight uses: project files, validate, codegen, specs, dev runs, breakpoints, judges) is mounted only in dev mode and guarded by a pure-ASGI middleware (`tuvl/core/dev/middleware.py`) enforcing an IP allowlist plus the dev key as bearer token. `--allow-host` (`TUVL_ALLOWED_HOSTS`) applies to every route of the dev server, not only `/dev/*`. An unset key fails closed — an empty key never authenticates. Breakpoints, step mode and context editing exist only there.
+- **Gates the dev surfaces.** `/dev/*` (the dev API Insight uses: project files, validate, codegen, specs, dev runs, breakpoints, judges) is mounted only in dev mode and guarded by a pure-ASGI middleware (`tuvl/core/dev/middleware.py`) enforcing an IP allowlist plus the dev key as bearer token. It matches the path the router sees (without the server's root path): `/dev` and `/dev/...` only, so a route such as `/devices` is not taken for it; a WebSocket to `/dev` is closed (code 1008) unless it passes the same checks. `--allow-host` (`TUVL_ALLOWED_HOSTS`) applies to every route of the dev server, not only `/dev/*`. An unset key fails closed — an empty key never authenticates. Breakpoints, step mode and context editing exist only there.
 - **Acts as a superuser credential.** In dev mode, `verify_token` accepts the raw dev key — compared with `hmac.compare_digest` — and map it to synthetic claims for user `dev`, group `dev`, scope `iam:admin`, minted once per process. The same key therefore works for `/dev/*`, `/auth/admin/*`, and every scoped route.
 - **`--auto-login`** sets `TUVL_DEV_AUTO_LOGIN=1`, which makes the Insight index page embed the key in a `<meta name="tuvl-dev-key">` tag so the UI skips its security screen. Off by default. The key is embedded only when the request comes from this machine (a loopback client address) and is addressed as `localhost` or by a loopback address; a browser on another machine, or a page that reaches the server through a DNS name, pastes the key instead.
 
@@ -373,6 +373,9 @@ It asks for an administrator's email and password (prompted, `--password-stdin`,
 | `check` | Is every scope the project enforces granted by an active role? Exits 1 if not. Run it after a release that adds a scope. |
 | `reset-admin <email>` | Break-glass: makes the user an active administrator with a new password and restores the `superadmin` role. Asks for no login, so only use it when no administrator can sign in. |
 | `export` | Developer toolchain only: the live roles as a `RoleSeed`. |
+| `publish-roles [--provider NAME]` | Send this module's roles to its central tuvl IAM (the federation files with `provider: tuvl`, [sso](sso.md)). |
+| `clients list` | The project's `OIDCClient` applications and how many roles each published. |
+| `app-roles list [--client]` · `show <email>` · `assign` · `revoke` · `grant` · `ungrant` | The roles client applications published: who holds them (`assign` / `revoke <email> <client> <role>`), and which role here carries one (`grant` / `ungrant <role> <client> <app_role>`). |
 
 The service refuses a change that would leave no active administrator (a user holding an active role with `iam:admin`): disabling or deleting the last such role, revoking `iam:admin` from it, removing its last member, or disabling or deleting the last such user. A database that never had an administrator is not locked. `tuvl iam` changes appear in the logs as `auth.iam.cli` events with the acting administrator.
 
@@ -472,6 +475,7 @@ Rules of thumb: 401 always carries `WWW-Authenticate: Bearer` and means "re-auth
 | `tuvl/core/auth/federation.py` | Federated login (OAuth authorization-code and device flows) and the `/auth/admin/federation` provider admin |
 | `tuvl/core/auth/seed.py` | `kind: RoleSeed` and the once-only first-boot seed (roles + `TUVL_BOOTSTRAP_ADMIN_*` administrator) |
 | `tuvl/cli/commands/iam.py` | `tuvl iam`: the production IAM command line |
+| `tuvl/core/oidc/` | The OpenID provider: discovery, `/oidc/*`, client registry, ID-token keys, app roles and `/auth/admin/oidc/*` ([sso](sso.md)) |
 | `tuvl/core/auth/federation_loader.py` | `kind: FederationProvider` YAML loader and registry |
 | `tuvl/core/api/crud_router.py` | CRUD scope/group derivation, enforcement, `build_crud_routers` kill-switch gate |
 | `tuvl/core/auth/workflow_policy.py` | `WorkflowAuthPolicy` — default-deny and `public` |
@@ -482,6 +486,6 @@ Rules of thumb: 401 always carries `WWW-Authenticate: Bearer` and means "re-auth
 | `tuvl/core/system_config.py` | `expose_model_crud` — `.tuvl/system.yaml` / `TUVL_EXPOSE_MODEL_CRUD` resolution for the CRUD kill switch |
 | `tuvl/core/api/admin_router.py` | `/admin/*` guard, `GET /admin/scopes` |
 | `tuvl/core/dev/middleware.py` | `/dev/*` dev-key + IP-allowlist gate |
-| `tuvl/cli/session.py`, `tuvl/cli/commands/dev.py` | Dev security key generation and session file |
+| `tuvl_insight/cli/session.py`, `tuvl_insight/cli/commands/dev.py` | Dev security key generation and session file |
 | `tuvl/cli/commands/keys.py` | `tuvl generate key` |
 | `tests/core/test_auth_router.py`, `tests/core/test_iam_rest.py` | Behavior pins for login, token lifecycle, and IAM admin |
