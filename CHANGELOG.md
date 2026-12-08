@@ -192,6 +192,12 @@ pip install "tuvl==2.2.0"                         # the production engine only
   `tests/fixtures/`. They now carry `*****`, as the checkpoints do; the run row keeps the real values. A replay
   starts from the fixture's input, so it runs with `*****` in a secure input, as the recorded agent results
   already had it.
+- **A `decide` agent's model and agent `memory` see secure fields as `*****`, as `llm` and `loop` prompts do.** A
+  decision model (an LLM provider or a System One server) received the agent's inputs as they were, and the text
+  `llm.memory` / `loop.memory` stores was built from the unmasked inputs: a `secure: true` input named in
+  `memory.write` was stored and sent to the embedding model in clear, then recalled into later prompts and the
+  `memory_recalled` event as plain text no mask recognises. Both now mask unless `policy.allow_secure_to_llm`; a
+  `decide` agent's rules still evaluate the real values. Memories stored before this release are not rewritten.
 
 ### Added
 
