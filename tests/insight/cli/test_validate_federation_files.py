@@ -1,0 +1,46 @@
+"""`tuvl validate` names a provider defined twice and a doubled .yaml file name (#133, #134)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import yaml
+
+from tuvl_insight.cli.commands.validate import ValidateResult, _validate_federation
+
+
+def _write(path: Path, name: str, client_id: str) -> Path:
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "kind": "FederationProvider",
+                "metadata": {"name": name},
+                "spec": {"provider": "custom", "client_id": client_id, "client_secret": "x"},
+            }
+        )
+    )
+    return path
+
+
+def test_a_provider_in_two_files_is_an_error(tmp_path: Path) -> None:
+    fed = tmp_path / "federation"
+    fed.mkdir()
+    files = [
+        _write(fed / "sdp-cop.yaml", "sdp-cop", "cop-client"),
+        _write(fed / "sdp-cop.yaml.yaml", "sdp-cop", "sdp-cop"),
+    ]
+    result = ValidateResult()
+    _validate_federation(files, tmp_path, result)
+    errors = [str(e) for e in result.errors]
+    warnings = [str(w) for w in result.warnings]
+    assert any("also defined in" in e and "sdp-cop.yaml" in e for e in errors), errors
+    assert any("rename it to one .yaml" in w for w in warnings), warnings
+
+
+def test_one_file_per_provider_is_fine(tmp_path: Path) -> None:
+    fed = tmp_path / "federation"
+    fed.mkdir()
+    files = [_write(fed / "a.yaml", "a", "x"), _write(fed / "b.yaml", "b", "y")]
+    result = ValidateResult()
+    _validate_federation(files, tmp_path, result)
+    assert not result.errors and not result.warnings

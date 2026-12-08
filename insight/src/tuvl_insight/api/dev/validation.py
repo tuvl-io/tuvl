@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from tuvl.core.dev.project import project_dir
 from tuvl_insight.api.dev.files import _area_path
+from tuvl_insight.api.dev.jobs import project_check
 
 router = APIRouter()
 
@@ -17,16 +19,9 @@ router = APIRouter()
 
 
 @router.post("/validate", summary="Validate the project (tuvl lint project --json)")
-async def validate() -> dict[str, Any]:
-    from tuvl_insight.cli.commands.validate import run_validation
-
-    result, *_ = run_validation(project_dir(), echo=False)
-    return {
-        "valid": not result.errors,
-        "errors": [i.to_json() for i in result.errors],
-        "warnings": [i.to_json() for i in result.warnings],
-        "profiles": result.profiles,
-    }
+async def validate(request: Request) -> dict[str, Any]:
+    result: dict[str, Any] = await project_check(request, "validate")
+    return result
 
 
 class DraftRequest(BaseModel):
@@ -35,37 +30,41 @@ class DraftRequest(BaseModel):
     text: str
 
 
+def _draft_copy(project: Path, target: Path, text: str, into: Path) -> Path:
+    import shutil
+
+    copy = into / project.name
+    ignore = shutil.ignore_patterns(
+        ".git", ".venv", "node_modules", "__pycache__", ".tuvl", "deploy"
+    )
+    shutil.copytree(project, copy, ignore=ignore)
+    (copy / target).parent.mkdir(parents=True, exist_ok=True)
+    (copy / target).write_text(text)
+    return copy
+
+
 @router.post(
     "/validate/draft",
     summary="Validate the project as if a file held this text (nothing is written)",
 )
-async def validate_draft(request: DraftRequest) -> dict[str, Any]:
-    import shutil
+async def validate_draft(request: Request, draft: DraftRequest) -> dict[str, Any]:
     import tempfile
 
-    from tuvl.core.config import use_project
-    from tuvl_insight.cli.commands.validate import run_validation
+    from tuvl_insight.isolated import CheckError, run_check
 
     project = project_dir()
-    target = _area_path(request.area, request.name).relative_to(project.resolve())
-    ignore = shutil.ignore_patterns(
-        ".git", ".venv", "node_modules", "__pycache__", ".tuvl", "deploy"
-    )
-    try:
-        with tempfile.TemporaryDirectory(prefix="tuvl-draft-") as tmp:
-            copy = Path(tmp) / project.name
-            shutil.copytree(project, copy, ignore=ignore)
-            (copy / target).parent.mkdir(parents=True, exist_ok=True)
-            (copy / target).write_text(request.text)
-            result, *_ = run_validation(copy, echo=False)
-    finally:
-        use_project(project)  # validation may point the process at the copy
-    return {
-        "valid": not result.errors,
-        "errors": [i.to_json() for i in result.errors],
-        "warnings": [i.to_json() for i in result.warnings],
-        "profiles": result.profiles,
-    }
+    target = _area_path(draft.area, draft.name).relative_to(project.resolve())
+    with tempfile.TemporaryDirectory(prefix="tuvl-draft-") as tmp:
+        copy = await asyncio.to_thread(_draft_copy, project, target, draft.text, Path(tmp))
+        try:
+            result: dict[str, Any] = await run_check(
+                "validate",
+                {"project": str(copy), "draft": True},
+                is_disconnected=request.is_disconnected,
+            )
+        except CheckError as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.detail) from exc
+    return result
 
 
 @router.get(
@@ -90,10 +89,9 @@ class CodegenRequest(BaseModel):
 
 
 @router.post("/codegen", summary="tuvl generate code (dry run unless write)")
-async def codegen(request: CodegenRequest) -> dict[str, Any]:
-    from tuvl_insight import codegen as generator
-
-    return generator.run(project_dir(), write=request.write)
+async def codegen(request: Request, body: CodegenRequest) -> dict[str, Any]:
+    result: dict[str, Any] = await project_check(request, "codegen", write=body.write)
+    return result
 
 
 class TestRequest(BaseModel):
@@ -104,15 +102,6 @@ class TestRequest(BaseModel):
 
 
 @router.post("/tests/run", summary="tuvl run tests --json")
-async def run_tests(request: TestRequest) -> dict[str, Any]:
-    from tuvl_insight.cli.commands.test import _run
-
-    results, warnings = await _run(
-        project_dir(), live=request.live, allow_uncertain=False, only=request.only, strict=False
-    )
-    return {
-        "passed": all(r.status == "passed" for r in results),
-        "stubbed": [r.name for r in results if r.status == "stubbed"],
-        "tests": [r.to_json() for r in results],
-        "warnings": warnings,
-    }
+async def run_tests(request: Request, body: TestRequest) -> dict[str, Any]:
+    result: dict[str, Any] = await project_check(request, "tests", only=body.only, live=body.live)
+    return result

@@ -14,7 +14,7 @@ const auth = new TuvlAuth({ baseUrl: BASE });
 | `auth.getOAuthLoginUrl("google" \| "github" \| "microsoft")` | send the browser there; the provider returns to `TUVL_OAUTH_UI_REDIRECT_URL#token=…` |
 | `readOAuthToken({ clear: true })` | on that landing page: the token from the URL fragment, then removed from the address bar and history; `undefined` when the page was not reached by a sign-in |
 | `auth.setPassword(linkToken, password)` | the page a set-password link opens (`#/set-password?token=…`); `400` for a used, expired or wrong link, `422` for a password that breaks the rules |
-| `auth.getMe(token)` | `{ user_id, groups, scopes }` from the server; fails for a revoked token or ended session |
+| `auth.getMe(token)` | `{ user_id, groups, scopes }` and, from tuvl 2.2.0, `email`, `first_name`, `last_name`, `federated_provider`, `created_at`; fails for a revoked token or ended session |
 | `auth.refresh(token)` | a new `{ access_token }` |
 | `auth.logout(token)` | ends the session |
 | `auth.bootstrap(...)` | never part of a product UI: a production server does not mount it (the first admin comes from `TUVL_BOOTSTRAP_ADMIN_*`) |
@@ -28,6 +28,15 @@ const auth = new TuvlAuth({ baseUrl: BASE });
    `isTokenExpired` is true when the token is expired or within 30 s of it. Refresh needs a token that is still valid and revokes the old one,
    so store the new token everywhere at once and never refresh twice in parallel.
 5. Sign out → `auth.logout(token)`, then drop the token from memory and storage.
+
+## Central sign-in (a tuvl IAM for several apps)
+From tuvl 2.2.0. When the project has a `provider: tuvl` federation file (say `central`), users sign in at the organisation's tuvl IAM:
+- The sign-in button opens `${BASE}/auth/oauth/central/start` (`getOAuthLoginUrl` takes any provider name); the landing page reads the token as above.
+- Password sign-in (`loginWithPassword`) answers `403` there unless the file says `local_login: admins` or `all`: do not show the password form.
+- Roles come from the IAM at every sign-in and refresh; a `401` from `refresh` with "Signed out at the sign-in provider" means sign in again,
+  a `503` means the IAM is unreachable (offer a retry).
+- Sign out: `auth.logout(token)`, then send the browser to `${BASE}/auth/oauth/central/logout?post_logout_redirect_uri=<your page>` to end the
+  single sign-on session too. Details: https://github.com/tuvl-io/tuvl/blob/main/docs/sso.md
 
 ## Status handling
 - `401`: no token, or it expired or was revoked (logout, refresh, a deactivated user) → show sign-in. An expired token cannot be refreshed; do not retry in a loop.

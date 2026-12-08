@@ -26,10 +26,13 @@ from __future__ import annotations
 import base64
 import contextlib
 import json
+import re
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from datetime import timedelta
 from functools import partial
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 import sqlalchemy as sa
@@ -38,7 +41,7 @@ from pydantic_core import to_jsonable_python
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import SQLModel
 
-from tuvl.contract.tel import compile_expr
+from tuvl.contract.tel import Expression, _to_text, compile_expr, compile_template
 from tuvl.runtime.engines import (
     AgentResult,
     EngineContext,
@@ -195,8 +198,16 @@ async def _http(agent: Any, view: dict[str, Any], ctx: EngineContext) -> AgentRe
     where = f"agent '{agent.id}'"
     # ${VAR} is read from the workflow's own text, before any input is rendered into it: a value
     # that arrives through {{ }} is data and must never be read as an environment reference.
-    url = str(render(_env(tool.url, f"{where} url"), view))
-    shown = str(render(tool.url, view))  # what the journal and errors say: ${VAR} left as written
+    rendered = _render_url(tool, view, where)
+    url, shown = rendered.url, rendered.shown
+    if not rendered.host_anchored and (
+        "${" in tool.url or any("${" in v for v in tool.headers.values())
+    ):
+        raise EngineError(
+            "destination_refused",
+            f"{tool.method} {shown}: the host comes from a value, so the url and headers must not "
+            "carry ${VAR} values; name the host's domain in the url",
+        )
     headers = {
         k: str(render(_env(v, f"{where} header '{k}'"), view)) for k, v in tool.headers.items()
     }
@@ -211,7 +222,9 @@ async def _http(agent: Any, view: dict[str, Any], ctx: EngineContext) -> AgentRe
         raise EngineError("tool_args_invalid", f"{tool.method} {shown}: not a valid URL") from exc
     if query:  # httpx replaces a URL's own query when params are given, so merge them here
         target = target.copy_merge_params(query)
-    target, headers, extensions = await _destination(tool, target, headers, shown)
+    target, headers, extensions = await _destination(
+        tool, target, headers, shown, host_fixed=rendered.host_fixed
+    )
 
     await ctx.emit("tool_call", payload={"use": "http", "method": tool.method, "url": shown})
     limit = settings.tuvl_http_tool_max_bytes
@@ -292,15 +305,120 @@ async def _read_capped(response: httpx.Response, limit: int) -> bytes:
     return b"".join(chunks)
 
 
-def _host_is_dynamic(template: str) -> bool:
-    """Whether the host of a url template comes from a ``{{ }}`` placeholder: a caller, or a model, chose it."""
-    _, scheme, rest = template.partition("://")
-    authority = rest.split("/", 1)[0].split("?", 1)[0] if scheme else template
-    return "{{" in authority
+_SLOT = "\x00"
+_LABEL = re.compile(r"[A-Za-z0-9-]+")
+_HOST = re.compile(r"([A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.?|\[[0-9A-Fa-f:.]+\])(:[0-9]{1,5})?")
+_PORT = re.compile(r"[0-9]{1,5}")
+
+
+@dataclass(frozen=True)
+class _RenderedUrl:
+    url: str
+    shown: str  # ${VAR} left as written: what the journal and errors say
+    host_fixed: bool  # no value in the host
+    host_anchored: bool  # fixed, or the workflow wrote the domain the values sit under
+
+
+def _url_parts(skeleton: str) -> tuple[list[str], str]:
+    """The URL component each placeholder (``_SLOT``) of *skeleton* sits in, and the host's text."""
+    places = [i for i, c in enumerate(skeleton) if c == _SLOT]
+    start = skeleton.find("://")
+    if start < 0:
+        return ["scheme"] * len(places), ""
+    auth = start + 3
+    auth_end = next((i for i in range(auth, len(skeleton)) if skeleton[i] in "/?#"), len(skeleton))
+    host_start = auth + skeleton[auth:auth_end].rfind("@") + 1
+    hostport = skeleton[host_start:auth_end]
+    bracket = hostport.find("]") + 1
+    colon = hostport.find(":", bracket)
+    host_end = host_start + (colon if colon >= 0 else len(hostport))
+    rest = skeleton[auth_end:]
+    query = auth_end + (rest.find("?") if "?" in rest.split("#", 1)[0] else len(rest))
+    fragment = auth_end + (rest.find("#") if "#" in rest else len(rest))
+    host = skeleton[host_start:host_end]
+    kinds = []
+    for i in places:
+        if i < start:
+            kinds.append("scheme")
+        elif i < host_start:
+            kinds.append("userinfo")
+        elif i < host_end:
+            kinds.append("host" if host == _SLOT else "label")
+        elif i < auth_end:
+            kinds.append("port")
+        elif i < min(query, fragment):
+            kinds.append("path")
+        elif i < fragment:
+            kinds.append("query")
+        else:
+            kinds.append("fragment")
+    return kinds, host
+
+
+def _render_url(tool: Any, view: dict[str, Any], agent: str) -> _RenderedUrl:
+    """Render an http tool's url so that each value stays in the part of the URL it was written in.
+
+    A value in the host is a host name (the whole host) or one label (part of it), and a port is
+    digits; a value in the path is one segment, in the query or the fragment one encoded piece.
+    A value cannot name the scheme or user info. Anything else is refused, never rewritten."""
+    where = f"{tool.method} {tool.url}"
+    raw = compile_template(tool.url).parts
+    parts = compile_template(_env(tool.url, f"{agent} url")).parts
+    exprs = [p for p in parts if isinstance(p, Expression)]
+    if len(exprs) != sum(isinstance(p, Expression) for p in raw):
+        raise EngineError("tool_args_invalid", f"{where}: a ${{VAR}} in the url holds {{{{ }}}}")
+    skeleton = "".join(p if isinstance(p, str) else _SLOT for p in parts)
+    kinds, host = _url_parts(skeleton)
+    values: list[str] = []
+    for expr, kind in zip(exprs, kinds, strict=True):
+        text = _to_text(expr.evaluate(view))
+        if kind == "scheme":
+            raise EngineError(
+                "tool_args_invalid",
+                f"{where}: the url must begin with a scheme written in the workflow (https://)",
+            )
+        if kind == "userinfo":
+            raise EngineError(
+                "tool_args_invalid", f"{where}: a value cannot fill a url's user info"
+            )
+        rule = {"host": _HOST, "label": _LABEL, "port": _PORT}.get(kind)
+        if rule is not None:
+            if not rule.fullmatch(text):
+                described = {"host": "a host name", "label": "a host label", "port": "a port"}
+                raise EngineError(
+                    "tool_args_invalid", f"{where}: {text!r} is not {described[kind]}"
+                )
+            values.append(text)
+        else:
+            values.append(quote(text, safe=""))
+    url = _fill(skeleton, values)
+    path_end = next(
+        (i for i in range(skeleton.find("://") + 3, len(skeleton)) if skeleton[i] in "?#"), None
+    )
+    filled_path = _fill(skeleton[:path_end], values).split("://", 1)[-1]
+    slotted_path = skeleton[:path_end].split("://", 1)[-1]
+    for segment, mark in zip(filled_path.split("/")[1:], slotted_path.split("/")[1:], strict=False):
+        if _SLOT in mark and segment in (".", ".."):
+            raise EngineError(
+                "tool_args_invalid", f"{where}: a value cannot be the segment {segment!r}"
+            )
+    shown = _fill("".join(p if isinstance(p, str) else _SLOT for p in raw), values)
+    tail = host.rsplit(_SLOT, 1)[-1]
+    return _RenderedUrl(
+        url=url,
+        shown=shown,
+        host_fixed=_SLOT not in host,
+        host_anchored=_SLOT not in host or (tail.startswith(".") and tail.count(".") >= 2),
+    )
+
+
+def _fill(skeleton: str, values: list[str]) -> str:
+    pieces = skeleton.split(_SLOT)
+    return pieces[0] + "".join(v + p for v, p in zip(values, pieces[1:], strict=False))
 
 
 async def _destination(
-    tool: Any, target: httpx.URL, headers: dict[str, str], shown: str
+    tool: Any, target: httpx.URL, headers: dict[str, str], shown: str, *, host_fixed: bool
 ) -> tuple[httpx.URL, dict[str, str], dict[str, Any]]:
     """Refuse a destination that must not be reached.
 
@@ -317,7 +435,7 @@ async def _destination(
             "destination_refused",
             f"{tool.method} {shown}: a cloud-metadata address is never a destination",
         )
-    if not _host_is_dynamic(tool.url):
+    if host_fixed:
         return target, headers, {}
     port = target.port or (443 if target.scheme == "https" else 80)
     try:

@@ -140,7 +140,8 @@ def write_project(root: Path, *, dev_files: bool = True) -> Path:
     for rel, text in {**FILES, **(DEV_FILES if dev_files else {})}.items():
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(textwrap.dedent(text))
+        # the same bytes on every platform: the vector's hashes are over them
+        path.write_text(textwrap.dedent(text), encoding="utf-8", newline="\n")
     return root
 
 

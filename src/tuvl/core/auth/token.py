@@ -7,6 +7,7 @@ Claims::
     groups  the user's IAM role names
     scopes  the permissions those roles grant, e.g. "requisition:write"
     tenant  the tenant id (multi-tenant deployments only)
+    idp     the central tuvl IAM the session started at; a refresh asks it again
     iat     issued at, seconds with millisecond precision
     exp     expiry, seconds — omitted only when ``ttl_seconds`` is 0/None
     jti     a unique token id
@@ -50,6 +51,7 @@ def mint_token(
     scopes: list[str],
     ttl_seconds: int | None = None,
     tenant_id: str | None = None,
+    idp: str | None = None,
 ) -> str:
     """A signed access token for *user_id* with these groups and scopes.
 
@@ -79,6 +81,9 @@ def mint_token(
     }
     if tenant_id is not None:
         claims["tenant"] = tenant_id
+    if idp is not None:
+        _assert_safe(idp, "idp")
+        claims["idp"] = idp
     if ttl_seconds:
         claims["exp"] = int(now) + ttl_seconds
     keys = get_key_manager()

@@ -296,14 +296,18 @@ spec:
     - { name: national_id, type: string, secure: true }
 ```
 
-- are **redacted** (`"*****"`) in journal events, SSE streams, run exports, pinned fixtures and the
-  Insight views; checkpoints and a run's input keep real values because they are the resume state;
+- are **redacted** (`"*****"`) in journal events, SSE streams, run exports (the run's input, output and error
+  as well as the checkpoints), pinned fixtures and the Insight views; checkpoints and a run's input keep real
+  values in the database because they are the resume state, so a replay of a pinned fixture runs with `*****`
+  in a secure input;
 - are never span attributes (tuvl puts no context values on spans);
 - are **left out of CRUD responses** unless the caller holds `<model>:read_secure` or `iam:admin`, in the
   record and in related records an `?include=` embeds (`docs/auth.md`);
-- are **not sent to models** (`llm`, `loop`) unless `policy.allow_secure_to_llm: true`: a secure field in a
-  model agent's inputs is a V020 error, and at run time the value is replaced by `*****` in the prompt (its
-  template and its input block) and in every tool result a loop agent reads. This masks by field *name*, because
+- are **not sent to models** (`llm`, `loop`, a `decide` agent's model) unless `policy.allow_secure_to_llm: true`:
+  a secure field in a model agent's inputs is a V020 error, and at run time the value is replaced by `*****` in the
+  prompt (its template and its input block), in every tool result a loop agent reads, in the inputs a decision
+  model or server receives (a `decide` agent's rules still see the real value) and in the text `memory` stores,
+  embeds and recalls into later prompts. This masks by field *name*, because
   the data a prompt or a tool result carries has no model attached: a key that shares a secure field's name is
   masked wherever it appears. The CRUD API uses the per-model registry, so there a field is hidden only in the model
   that declares it `secure`.

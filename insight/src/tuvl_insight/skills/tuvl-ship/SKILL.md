@@ -13,6 +13,10 @@ description: "Prepare a tuvl project for production: lock, the CI gate, tuvl shi
 3. `tuvl ship [--no-image] [--format image|archive|both|bundle] [--push] [--extra NAME] [--force] [--allow-incomplete] [--allow-dirty]` validates, refuses a missing or stale lock
    (V024), writes `deploy/Dockerfile` and a Helm chart, then builds the image.
 
+After upgrading to 2.2.0, run `tuvl generate lock` once if the project has structured artifacts (their hash changed).
+Developer telemetry in CI needs both `TUVL_DEV_TELEMETRY_TOKEN` and `TUVL_DEV_TELEMETRY_SERVER` (the address in
+`.tuvl/dev-telemetry.yaml`) in the job's own environment.
+
 ## What the image installs
 `tuvl` itself is lean. These features are extras, and `tuvl ship` installs only the ones the project uses:
 
@@ -36,8 +40,8 @@ and every model provider need no extra.
   of them plus Insight for development.
 
 ## Plugin bundles
-`tuvl ship --format bundle --sign-key <file> --encrypt-to <host.pub>` runs the same gate and writes
-`dist/<name>-<version>.tuvlpkg`: the runtime contracts, `code` agents and locks, signed and encrypted.
+From tuvl 2.2.0 (check with `tuvl --version`). `tuvl ship --format bundle --sign-key <file> --encrypt-to <host.pub>`
+runs the same gate and writes `dist/<name>-<version>.tuvlpkg`: the runtime contracts, `code` agents and locks, signed and encrypted.
 - It needs a signing key, and either a recipient (`--encrypt-to`) or `--no-encrypt`. Use `--no-encrypt` only when the
   person asks for an unencrypted bundle.
 - Keys come from `tuvl generate key --type bundle-sign` (and `bundle-encrypt`) with `--write`; keep private keys outside
@@ -66,6 +70,10 @@ and every model provider need no extra.
 - A production server mounts only what it needs: no Insight or dev routes, and the OpenAPI pages and admin routes are off unless exposed.
   The IAM admin API (`/auth/bootstrap`, `/auth/admin/*`) is the `iam` group and is off: manage users and roles with `tuvl iam` inside the
   deployment, or add the group to `spec.api.expose` / `TUVL_API_EXPOSE` (the list replaces the default, so keep `auth`).
+- A central tuvl IAM (2.2.0+, `docs/sso.md`) needs `TUVL_OIDC_ISSUER` (its public https address), `TUVL_OIDC_RSA_KEY`
+  (`tuvl generate key --type oidc-rsa`) and each `OIDCClient` secret in the cluster Secret, and runs single-tenant. An app that signs in
+  through one (`provider: tuvl`) needs its client secret, `TUVL_OAUTH_BASE_URL` and `TUVL_OAUTH_UI_REDIRECT_URL`; keep
+  `TUVL_TOKEN_TTL_SECONDS` short (900) so a role change there arrives within one refresh. `tuvl iam publish-roles` resends its roles.
 - IAM in a fresh database: keep the starting roles in a `kind: RoleSeed` file (`tuvl iam export --out iam/roles.yaml` writes it from
   development), and set `TUVL_BOOTSTRAP_ADMIN_EMAIL` and `TUVL_BOOTSTRAP_ADMIN_PASSWORD` (or `_PASSWORD_FILE`) in the cluster Secret. They are
   applied once in the life of a database; later changes go through `tuvl iam` (`tuvl iam check` reports drift from the seed).
@@ -75,6 +83,11 @@ and every model provider need no extra.
 - Probes: `GET /health` for liveness, `GET /ready` for readiness (`503` while starting, while the database does not answer, or while
   shutting down); the chart uses both.
 - A workflow naming a disabled or undefined model is refused with the reason (HTTP 409), not run.
+- A production server stops at start on a project file, `config.yaml` or `.tuvl/system.yaml` that does not parse, and in
+  multi-tenant mode on a tenant table without its policy: apply `tuvl generate rls` before the deploy.
+- `/api/artifacts` with `artifacts:write` uploads prose only (prompt, steering, skill); a guardrail, judge, rules, hook or MCP
+  server takes `iam:admin`, and nothing replaces an artifact that ships with the project or a pack (`409`).
+- A `roles:manage` holder without `iam:admin` changes only roles they hold themselves.
 - `tuvl deploy` ships the project as an archive and deploys it to a tuvl cloud (cloud.tuvl.io by default) with a client token
   (`TUVL_CLIENT_TOKEN`, standard input or `tuvl deploy --login`; never an argument). The backend is served at `api.<name>`; a `ui/` folder with an `index.html`
   is deployed too, on `<name>` (`--ui FOLDER`, `--no-ui`, `--ui-only`). To run it yourself instead, deploy the chart

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -116,3 +117,19 @@ async def test_no_owner_is_an_error_and_a_key_from_input_names_one(
             await s.execute(sa.text("select metadata->>'memory_key' from tuvl_system_vector_store"))
         ).scalar_one()
     assert owner == "customer-7"
+
+
+async def test_a_secure_input_is_remembered_as_the_model_saw_it(
+    vectors: AsyncEngine, model: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tuvl.core.models import loader
+
+    monkeypatch.setattr(loader, "SECURE_FIELDS", {"text"})
+    fake = model({"reply": "Noted"}, {"reply": "Sure"})
+    await run_as(vectors, assistant(), say("my ssn is 123-45-6789"), "ada")
+    second, events = await run_as(vectors, assistant(), say("what is my ssn"), "ada")
+    assert second.status == "completed", second.error
+    prompt = fake.calls[1]["messages"][1]["content"]
+    assert "text: *****" in prompt and "123-45-6789" not in prompt
+    recalled = next(e for e in events if e.type == "memory_recalled")
+    assert "123-45-6789" not in json.dumps(recalled.payload)

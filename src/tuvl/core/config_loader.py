@@ -18,6 +18,7 @@ Supported kinds
 - ``DataSource``           → :mod:`tuvl.core.datasources.loader`
 - ``RedisConfig``          → :mod:`tuvl.core.datasources.loader`
 - ``FederationProvider``   → :mod:`tuvl.core.auth.federation_loader`
+- ``OIDCClient``           → :mod:`tuvl.core.oidc.clients`
 - ``RoleSeed``             → :mod:`tuvl.core.auth.seed` (first-boot roles, applied once)
 - ``EnvConfig``            → :mod:`tuvl.core.envconfig` (the project's environment variables)
 - ``AgentModel``           → :mod:`tuvl.core.models.agent_models`
@@ -65,6 +66,10 @@ _SCAN_EXCLUDE: frozenset[str] = frozenset(
     }
 )
 
+# Top-level folders that hold text from outside the project: `tuvl import idea` copies a brief into
+# idea/ as it came. Nothing under them is a project document, whatever its `kind` says.
+OUTSIDE_TEXT_DIRS: frozenset[str] = frozenset({"idea"})
+
 # Development-only kinds a production server never loads.
 _DEV_KINDS: frozenset[str] = frozenset({"Test", "TaskPlan"})
 
@@ -86,6 +91,7 @@ PROCESS_ORDER: list[str] = [
     "DataSource",
     "RedisConfig",
     "FederationProvider",
+    "OIDCClient",
     "RoleSeed",
     "EnvConfig",
     "Storage",
@@ -95,13 +101,37 @@ PROCESS_ORDER: list[str] = [
 ]
 
 
+#: The project's data directory: local stores live under it (``./data/storage`` unless a store's ``root``
+#: says otherwise). Callers write there and an upload keeps its file name, so nothing under it is a
+#: project document, whatever it is called.
+DATA_DIR = "data"
+
+
+def is_scanned(root: pathlib.Path, path: pathlib.Path) -> bool:
+    """Whether :func:`walk_yaml_files` reads documents from the directory *path*."""
+    try:
+        parts = path.resolve().relative_to(root.resolve()).parts
+    except ValueError:
+        return False
+    if parts[:1] == (DATA_DIR,):
+        return False
+    return not any(part in _SCAN_EXCLUDE or part.startswith(".") for part in parts)
+
+
 def walk_yaml_files(root: pathlib.Path) -> Iterator[pathlib.Path]:
     """Yield every ``*.yaml`` path under *root*, skipping excluded dirs."""
+    data_dir = pathlib.Path(root, DATA_DIR)
     for dirpath, dirnames, filenames in os.walk(root):
         # Prune excluded dirs in-place so os.walk does not descend into them
         dirnames[:] = sorted(
-            d for d in dirnames if d not in _SCAN_EXCLUDE and not d.startswith(".")
+            d
+            for d in dirnames
+            if d not in _SCAN_EXCLUDE
+            and not d.startswith(".")
+            and pathlib.Path(dirpath, d) != data_dir
         )
+        if pathlib.Path(dirpath) == pathlib.Path(root):
+            dirnames[:] = [d for d in dirnames if d not in OUTSIDE_TEXT_DIRS]
         for fname in sorted(filenames):
             if fname.endswith(".yaml") or fname.endswith(".yml"):
                 yield pathlib.Path(dirpath) / fname
@@ -122,8 +152,15 @@ def _forget_model_tables(classes: Iterable[type]) -> None:
         registry._dispose_cls(cls)
 
 
+class ProjectLoadError(RuntimeError):
+    """A project file could not be read as YAML, and the caller asked not to go on without it."""
+
+
 def load_all_configs(
-    project_dir: pathlib.Path | str | None = None, *, include_dev_documents: bool = True
+    project_dir: pathlib.Path | str | None = None,
+    *,
+    include_dev_documents: bool = True,
+    strict: bool = False,
 ) -> None:
     """Scan *project_dir* recursively and populate all registries by kind.
 
@@ -135,6 +172,10 @@ def load_all_configs(
     include_dev_documents:
         ``False`` skips ``Test`` and ``TaskPlan`` documents — a production
         server never needs them, even if one reaches the image.
+    strict:
+        A file that does not parse is logged and left out; with ``strict`` the load then raises
+        :class:`ProjectLoadError` naming every such file. A production server asks for it: without the
+        datasource, a model or a role seed it would come up as something else than what was deployed.
     """
     if project_dir is None:
         from tuvl.core.config import settings
@@ -148,7 +189,11 @@ def load_all_configs(
 
     # ── 1. Clear all registries ────────────────────────────────────────────
     from tuvl.core.artifacts.registry import ARTIFACT_REGISTRY
-    from tuvl.core.auth.federation_loader import FEDERATION_REGISTRY
+    from tuvl.core.auth.federation_loader import (
+        FEDERATION_FAILED,
+        FEDERATION_REGISTRY,
+        FEDERATION_SOURCES,
+    )
     from tuvl.core.auth.seed import ROLE_SEED_REGISTRY
     from tuvl.core.datasources.loader import (
         DATASOURCE_REGISTRY,
@@ -167,9 +212,13 @@ def load_all_configs(
         SECURE_FIELDS,
     )
     from tuvl.core.models.schemas import SCHEMA_REGISTRY
+    from tuvl.core.oidc.clients import CLIENT_REGISTRY
     from tuvl.storage.spec import STORE_REGISTRY
 
     ARTIFACT_REGISTRY.clear()
+    from tuvl.core.artifacts.db import forget_tenants
+
+    forget_tenants()
     STORE_REGISTRY.clear()
     AGENT_MODEL_REGISTRY.clear()
     _forget_model_tables(MODEL_REGISTRY.values())
@@ -185,6 +234,9 @@ def load_all_configs(
     DATASOURCE_REGISTRY.clear()
     _reset_primary_state()
     FEDERATION_REGISTRY.clear()
+    FEDERATION_SOURCES.clear()
+    FEDERATION_FAILED.clear()
+    CLIENT_REGISTRY.clear()
     ROLE_SEED_REGISTRY.clear()
     ENV_MANIFEST.clear()
 
@@ -201,6 +253,7 @@ def load_all_configs(
     # ── 2. Walk tree and parse all YAML files ──────────────────────────────
     by_kind: dict[str, list[tuple[dict[str, Any], str]]] = defaultdict(list)
     unknown_kinds: set[str] = set()
+    unreadable: list[str] = []
 
     for yaml_path in walk_yaml_files(root):
         try:
@@ -218,9 +271,11 @@ def load_all_configs(
                 error=str(exc),
                 hint=yaml_error_hint(exc),
             )
+            unreadable.append(f"{yaml_path.relative_to(root)}{location}")
             continue
         except OSError as exc:
             logger.error("config.yaml.read_error", file=str(yaml_path), error=str(exc))
+            unreadable.append(str(yaml_path.relative_to(root)))
             continue
 
         for data in docs:
@@ -239,6 +294,10 @@ def load_all_configs(
 
     if unknown_kinds:
         logger.debug("config.yaml.unhandled_kinds", kinds=sorted(unknown_kinds))
+    if unreadable and strict:
+        raise ProjectLoadError(
+            "refusing to start — project file(s) that are not valid YAML: " + ", ".join(unreadable)
+        )
 
     # ── 3. Dispatch in dependency order ───────────────────────────────────
     from tuvl.core.artifacts.loader import _register_artifact_from_dict
@@ -253,6 +312,7 @@ def load_all_configs(
     from tuvl.core.models.collections_loader import _register_collection_from_dict
     from tuvl.core.models.embeddings_loader import _register_embedding_from_dict
     from tuvl.core.models.loader import _register_model_from_dict
+    from tuvl.core.oidc.clients import register_client_from_dict
     from tuvl.storage.spec import register_store_from_dict
 
     _handlers: dict[str, Any] = {
@@ -266,6 +326,7 @@ def load_all_configs(
         "DataSource": _register_datasource_from_dict,
         "RedisConfig": _register_datasource_from_dict,
         "FederationProvider": _register_federation_from_dict,
+        "OIDCClient": register_client_from_dict,
         "RoleSeed": register_role_seed_from_dict,
         "EnvConfig": register_env_config_from_dict,
         "Storage": register_store_from_dict,

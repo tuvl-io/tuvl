@@ -9,6 +9,7 @@
  "GET /auth/jwks.json": "jwks",
  "GET /auth/me": "get_me",
  "GET /auth/oauth/{provider}/callback": "oauth_callback",
+ "GET /auth/oauth/{provider}/logout": "oauth_logout",
  "GET /auth/oauth/{provider}/start": "oauth_start",
  "GET /health": "health",
  "GET /ready": "ready",

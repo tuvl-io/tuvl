@@ -51,6 +51,7 @@ trigger:
 - A JSON body or query cannot name a file (422): the only way to get a reference is to upload. Limits answer 413 (size), 400 (count), 415 (type).
 - V037: `upload` with no `file` input is an error, and so are an unknown or read-only store, a `file` nested deeper than `file` / `list[file]`, and a `file`
   input on a workflow exported over MCP; a `file` input on a route with no `upload`, or a public upload, only warns.
+- Only an upload route may take more than `TUVL_MAX_BODY_BYTES`; elsewhere a larger body is `413`, whatever its content type.
 - Files of a refused request are deleted; files of a started run stay: put a lifecycle rule on the prefix.
 
 ## Ends (`spec.outputs`)

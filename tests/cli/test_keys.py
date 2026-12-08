@@ -102,3 +102,23 @@ def test_generate_write_force_replaces_only_the_key_line_in_place(tmp_path: Path
     assert lines[0] == "FOO=1"
     assert lines[1].startswith(f"{_ENV_VAR}=")
     assert lines[2] == "BAR=2"
+
+
+def test_generate_oidc_rsa_prints_one_line_a_dotenv_parser_reads() -> None:
+    import io
+
+    import dotenv
+
+    from tuvl.core.oidc.keys import ENV_VAR, _load
+
+    res = runner.invoke(app, ["generate", "key", "--type", "oidc-rsa"])
+    assert res.exit_code == 0, res.output
+    lines = [line for line in res.output.splitlines() if line.startswith(f"{ENV_VAR}=")]
+    assert len(lines) == 1
+    line = lines[0]
+    assert not any(0x2500 <= ord(c) <= 0x257F for c in line)
+    assert "BEGIN PRIVATE KEY" in line
+    assert line.endswith('-----END PRIVATE KEY-----"')
+    value = dotenv.dotenv_values(stream=io.StringIO(line))[ENV_VAR]
+    assert value is not None
+    assert _load(value).key_size >= 2048

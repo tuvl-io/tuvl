@@ -70,16 +70,68 @@ async def test_the_boot_check_says_nothing_outside_multi_tenant_mode(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr("tuvl.core.bootstrap.LOCKED_DEPLOYMENT_MODE", "single_tenant")
-    assert await rls.warn_if_role_bypasses_rls() is None
+    assert await rls.check_tenant_isolation_at_boot(production=True) == []
 
 
-async def test_the_boot_check_reports_a_role_that_bypasses_in_multi_tenant_mode(
+async def _answer(value: object):  # noqa: ANN202
+    return value
+
+
+@pytest.mark.parametrize(
+    ("bypass", "missing", "said"),
+    [
+        ("it is a superuser", [], "ignores row-level security because it is a superuser"),
+        (None, ["invoice", "order"], "no tenant policy on invoice, order"),
+    ],
+)
+async def test_a_production_start_refuses_a_database_that_does_not_isolate_tenants(
+    monkeypatch: pytest.MonkeyPatch, bypass: str | None, missing: list[str], said: str
+) -> None:
+    monkeypatch.setattr("tuvl.core.bootstrap.LOCKED_DEPLOYMENT_MODE", "multi_tenant")
+    monkeypatch.setattr(rls, "primary_role_bypass_reason", lambda: _answer(bypass))
+    monkeypatch.setattr(rls, "find_tables_missing_rls_policy", lambda: _answer(missing))
+    with pytest.raises(rls.TenantIsolationError, match=said):
+        await rls.check_tenant_isolation_at_boot(production=True)
+    [problem] = await rls.check_tenant_isolation_at_boot(
+        production=False
+    )  # development: it says so
+    assert said in problem
+
+
+async def test_a_start_goes_on_when_every_tenant_table_is_policed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr("tuvl.core.bootstrap.LOCKED_DEPLOYMENT_MODE", "multi_tenant")
+    monkeypatch.setattr(rls, "primary_role_bypass_reason", lambda: _answer(None))
+    monkeypatch.setattr(rls, "find_tables_missing_rls_policy", lambda: _answer([]))
+    assert await rls.check_tenant_isolation_at_boot(production=True) == []
 
-    async def superuser() -> str:
-        return "it is a superuser"
 
-    monkeypatch.setattr(rls, "primary_role_bypass_reason", superuser)
-    assert await rls.warn_if_role_bypasses_rls() == "it is a superuser"
+async def test_the_generated_policies_apply_to_a_table_named_like_a_reserved_word(
+    pg: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A model named Order has the table "order"; Invoice_Lines keeps its case."""
+    tables = ["order", "Invoice_Lines", "p2_plain"]
+    monkeypatch.setattr(rls, "_user_tenant_tables", lambda: tables)
+    monkeypatch.setattr(rls, "_SYSTEM_TENANT_TABLES", ())
+    async with pg.begin() as conn:
+        for name in tables:
+            await conn.execute(text(f'DROP TABLE IF EXISTS "{name}"'))
+            await conn.execute(text(f'CREATE TABLE "{name}" (id int, tenant_id varchar)'))
+    try:
+        async with pg.begin() as conn:
+            assert await rls.unprotected_tables(conn, tables) == sorted(tables)
+            sql = "\n".join(
+                line for line in rls.generate_rls_sql().splitlines() if not line.startswith("--")
+            )
+            for statement in filter(None, (part.strip() for part in sql.split(";"))):
+                await conn.execute(text(statement))
+            assert await rls.unprotected_tables(conn, [*tables, "no_such_table"]) == []
+            # a policy alone protects nothing: the table has to enforce it, on its owner too
+            await conn.execute(text('ALTER TABLE "order" NO FORCE ROW LEVEL SECURITY'))
+            await conn.execute(text("ALTER TABLE p2_plain DISABLE ROW LEVEL SECURITY"))
+            assert await rls.unprotected_tables(conn, tables) == ["order", "p2_plain"]
+    finally:
+        async with pg.begin() as conn:
+            for name in tables:
+                await conn.execute(text(f'DROP TABLE IF EXISTS "{name}"'))

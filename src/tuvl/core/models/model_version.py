@@ -55,6 +55,16 @@ class ModelVersion(SQLModel, table=True):
         return config
 
 
+async def _table_exists() -> bool:
+    from tuvl.core.datasources.postgres import _PRIMARY_DS, _engines_rw
+
+    async with _engines_rw[_PRIMARY_DS].connect() as conn:
+        found: bool = await conn.run_sync(
+            lambda c: sa.inspect(c).has_table(ModelVersion.__tablename__)
+        )
+    return found
+
+
 async def apply_db_enabled_overrides() -> None:
     """Apply admin-toggled ``enabled`` flags to the in-memory model registries.
 
@@ -73,13 +83,13 @@ async def apply_db_enabled_overrides() -> None:
 
     from sqlalchemy import select
 
-    try:
-        async with _sessions_rw[_PRIMARY_DS]() as session:
-            result = await session.execute(select(ModelVersion))
-            rows = list(result.scalars().all())
-    except Exception as exc:
-        logger.info("model_versions.overrides.skipped", reason=str(exc.__class__.__name__))
+    # on a first start the table is not there yet; any other failure is one, or a version an
+    # administrator turned off would be live again without a word
+    if not await _table_exists():
         return
+    async with _sessions_rw[_PRIMARY_DS]() as session:
+        result = await session.execute(select(ModelVersion))
+        rows = list(result.scalars().all())
 
     for row in rows:
         cfg = loader.MODEL_VERSION_REGISTRY.get(row.name, {}).get(row.schema_version)
@@ -89,10 +99,22 @@ async def apply_db_enabled_overrides() -> None:
         if bool(row.enabled) == yaml_enabled:
             continue
         if row.enabled:
-            loader._register_model_from_dict(
-                {**cfg, "enabled": True},
-                filename=f"<admin-toggle {row.name}@{row.schema_version}>",
-            )
+            try:
+                loader._register_model_from_dict(
+                    {**cfg, "enabled": True},
+                    filename=f"<admin-toggle {row.name}@{row.schema_version}>",
+                    replace=True,
+                )
+            except RuntimeError as exc:
+                # e.g. it shares a table with an enabled version of another shape: the toggle is not
+                # applied, and the server still starts so that an administrator can undo it
+                logger.error(
+                    "model_versions.override.refused",
+                    model=row.name,
+                    schema_version=row.schema_version,
+                    error=str(exc),
+                )
+                continue
             logger.info(
                 "model_versions.override.activated",
                 model=row.name,
@@ -124,43 +146,41 @@ async def sync_model_versions() -> None:
 
     Safe to call when no primary datasource is configured (no-op).
     """
-    from tuvl.core.datasources.postgres import (
-        _PRIMARY_DS,
-        _engines_rw,
-        _sessions_rw,
-    )
+    from tuvl.core.datasources.postgres import _PRIMARY_DS, _engines_rw
     from tuvl.core.models.loader import MODEL_VERSION_REGISTRY
 
     if not _engines_rw or _PRIMARY_DS not in _engines_rw:
         logger.info("model_versions.sync.skipped", reason="no primary datasource")
         return
 
-    from sqlalchemy import select
+    from tuvl.core.datasources.postgres import _schema_transaction
 
-    async with _sessions_rw[_PRIMARY_DS]() as session:
+    table = ModelVersion.__table__  # type: ignore[attr-defined]
+    # under the schema lock: replicas that start together would each insert the same rows
+    async with _schema_transaction(_engines_rw[_PRIMARY_DS]) as conn:
         existing = {
-            (r.name, r.schema_version): r
-            for r in (await session.execute(select(ModelVersion))).scalars()
+            (row.name, row.schema_version)
+            for row in await conn.execute(sa.select(table.c.name, table.c.schema_version))
         }
         for name, versions in MODEL_VERSION_REGISTRY.items():
             for schema_version, config in versions.items():
-                row = existing.get((name, schema_version))
-                config_json = json.dumps(config)
-
-                if row is None:
-                    session.add(
-                        ModelVersion(
+                # default=str: YAML reads ``default: 2024-01-01`` as a date
+                config_json = json.dumps(config, default=str)
+                if (name, schema_version) in existing:
+                    await conn.execute(
+                        sa.update(table)
+                        .where(table.c.name == name, table.c.schema_version == schema_version)
+                        .values(config_json=config_json)
+                    )
+                else:
+                    await conn.execute(
+                        sa.insert(table).values(
                             name=name,
                             schema_version=schema_version,
                             enabled=bool(config.get("enabled", True)),
                             config_json=config_json,
                         )
                     )
-                else:
-                    row.config_json = config_json
-                    session.add(row)
-
-        await session.commit()
 
     total = sum(len(v) for v in MODEL_VERSION_REGISTRY.values())
     logger.info("model_versions.sync.complete", count=total)

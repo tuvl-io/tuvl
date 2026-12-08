@@ -229,6 +229,36 @@ async def test_me_returns_identity_groups_and_scopes(iam_db, rest_app):
     assert body["user_id"] == str(user.id)
     assert body["groups"] == ["viewer"]
     assert body["scopes"] == ["thing:read"]
+    assert body["email"] == "me@example.com"
+    assert body["federated_provider"] is None
+    assert body["created_at"]
+
+
+async def test_me_returns_the_current_profile(iam_db, rest_app):
+    async with AsyncSession(iam_db, expire_on_commit=False) as session:
+        user, _ = await iam_service.create_user(
+            session,
+            email="ada@example.com",
+            password="pw123456",
+            is_active=True,
+            first_name="Ada",
+            last_name="Lovelace",
+        )
+        token = await iam_service.build_token_for_user(session, user)
+        await iam_service.update_user(session, user.id, last_name="King")
+
+    body = (await _rest(rest_app, "GET", "/auth/me", headers=_auth(token))).json()
+    assert (body["first_name"], body["last_name"]) == ("Ada", "King")
+
+
+async def test_me_has_no_profile_for_a_subject_that_is_not_a_user(iam_db, rest_app):
+    for subject in ("service:billing", str(uuid.uuid4())):
+        token = mint_token(subject, [], ["thing:read"], ttl_seconds=120)
+        resp = await _rest(rest_app, "GET", "/auth/me", headers=_auth(token))
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["user_id"] == subject and body["scopes"] == ["thing:read"]
+        assert body["email"] is None and body["created_at"] is None
 
 
 async def test_me_rejects_missing_token(rest_app):
@@ -286,6 +316,62 @@ async def test_federation_admin_crud_round_trip(isolated_federation_dir):
     with pytest.raises(HTTPException) as exc:
         await federation.get_federation_provider("acme", admin_user)
     assert exc.value.status_code == 404
+
+
+def _provider(name: str, client_id: str) -> dict:
+    return {
+        "kind": "FederationProvider",
+        "metadata": {"name": name},
+        "spec": {"provider": "google", "client_id": client_id, "client_secret": "shh"},
+    }
+
+
+async def test_federation_save_takes_the_provider_name_not_a_file_name(isolated_federation_dir):
+    # Insight sent `sdp-cop.yaml`, which older versions stored as federation/sdp-cop.yaml.yaml (#133)
+    admin_user = TokenUser(user_id="admin-1", scopes=[ADMIN_SCOPE])
+    with pytest.raises(HTTPException) as exc:
+        await federation.save_federation_provider(
+            "sdp-cop.yaml", _provider("sdp-cop.yaml", "cop-client"), admin_user
+        )
+    assert exc.value.status_code == 400 and "not a file name" in exc.value.detail
+    assert not list((isolated_federation_dir / "federation").glob("*"))
+
+
+async def test_federation_save_refuses_a_provider_another_file_defines(isolated_federation_dir):
+    import yaml
+
+    admin_user = TokenUser(user_id="admin-1", scopes=[ADMIN_SCOPE])
+    fed = isolated_federation_dir / "federation"
+    fed.mkdir()
+    (fed / "old-copy.yaml").write_text(yaml.safe_dump(_provider("sdp-cop", "stale")))
+    with pytest.raises(HTTPException) as exc:
+        await federation.save_federation_provider(
+            "sdp-cop", _provider("sdp-cop", "cop-client"), admin_user
+        )
+    assert exc.value.status_code == 400 and "old-copy.yaml" in exc.value.detail
+    # saving the same file again is fine
+    await federation.save_federation_provider("old-copy", _provider("old-copy", "x"), admin_user)
+
+
+def test_a_second_file_for_the_same_provider_is_ignored_not_preferred(tmp_path):
+    # #134: a stale `sdp-cop.yaml.yaml` used to win over the edited `sdp-cop.yaml`
+    import yaml
+
+    from tuvl.core.auth import federation_loader
+
+    fed = tmp_path / "federation"
+    fed.mkdir()
+    (fed / "sdp-cop.yaml").write_text(yaml.safe_dump(_provider("sdp-cop", "cop-client")))
+    (fed / "sdp-cop.yaml.yaml").write_text(yaml.safe_dump(_provider("sdp-cop", "sdp-cop")))
+    snapshot = dict(FEDERATION_REGISTRY)
+    try:
+        federation_loader.load_all_federation_providers(fed)
+        assert FEDERATION_REGISTRY["sdp-cop"]["spec"]["client_id"] == "cop-client"
+        assert federation_loader.FEDERATION_SOURCES["sdp-cop"] == "sdp-cop.yaml"
+    finally:
+        FEDERATION_REGISTRY.clear()
+        FEDERATION_REGISTRY.update(snapshot)
+        federation_loader.FEDERATION_SOURCES.clear()
 
 
 # ── Bootstrap ───────────────────────────────────────────────────────────────

@@ -46,6 +46,18 @@ scopes_app = typer.Typer(name="scopes", help="Scopes the project enforces.", no_
 iam_app.add_typer(roles_app, name="roles")
 iam_app.add_typer(users_app, name="users")
 iam_app.add_typer(scopes_app, name="scopes")
+clients_app = typer.Typer(
+    name="clients",
+    help="Applications that sign in through this OpenID provider.",
+    no_args_is_help=True,
+)
+app_roles_app = typer.Typer(
+    name="app-roles",
+    help="Roles client applications published here, and who holds them (OpenID provider).",
+    no_args_is_help=True,
+)
+iam_app.add_typer(clients_app, name="clients")
+iam_app.add_typer(app_roles_app, name="app-roles")
 
 
 @dataclass
@@ -641,3 +653,194 @@ else:
         hidden=True,
         context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
     )(_hint("iam export"))
+
+
+# ── Central IAM: OpenID clients and their roles ───────────────────────────────
+
+
+def _oidc() -> Any:
+    from tuvl.core.oidc import service
+
+    return service
+
+
+@clients_app.command("list")
+def clients_list(ctx: typer.Context) -> None:
+    """List the project's OIDCClient applications and how many roles each published."""
+
+    async def op(session: Any, _actor: str | None) -> list[Any]:
+        return list(await _oidc().catalogue(session))
+
+    published = _execute(ctx, op)
+    from tuvl.core.oidc.clients import CLIENT_REGISTRY
+
+    table = Table("Client", "Redirect URIs", "ID token", "Roles")
+    for client in sorted(CLIENT_REGISTRY.values(), key=lambda c: c.client_id):
+        roles = sum(1 for r in published if r.client_id == client.client_id and not r.retired)
+        table.add_row(
+            client.client_id, "\n".join(client.redirect_uris), client.id_token_alg, str(roles)
+        )
+    console.print(table)
+
+
+@app_roles_app.command("list")
+def app_roles_list(
+    ctx: typer.Context,
+    client: Annotated[
+        str | None, typer.Option("--client", help="Only this client's roles.")
+    ] = None,
+) -> None:
+    """List the roles client applications published."""
+
+    async def op(session: Any, _actor: str | None) -> list[Any]:
+        return list(await _oidc().catalogue(session, client))
+
+    table = Table("Client", "Role", "Description", "Scopes")
+    for row in _execute(ctx, op):
+        table.add_row(
+            row.client_id,
+            row.name + (" [yellow](retired)[/yellow]" if row.retired else ""),
+            row.description or "",
+            ", ".join(row.scopes) or "[dim]none[/dim]",
+        )
+    console.print(table)
+
+
+@app_roles_app.command("show")
+def app_roles_show(
+    ctx: typer.Context, email: Annotated[str, typer.Argument(help="User email.")]
+) -> None:
+    """The client roles a user holds, directly or through their roles."""
+
+    async def op(session: Any, _actor: str | None) -> dict[str, list[str]]:
+        user = await _user(session, email)
+        return dict(await _oidc().user_app_roles(session, user.id))
+
+    held = _execute(ctx, op)
+    if not held:
+        console.print(f"{email} holds no client roles.")
+    for client_id, roles in held.items():
+        console.print(f"{client_id}: {', '.join(roles)}")
+
+
+def _lookup(exc: LookupError) -> typer.Exit:
+    return _fail(str(exc))
+
+
+@app_roles_app.command("assign")
+def app_roles_assign(
+    ctx: typer.Context,
+    email: Annotated[str, typer.Argument(help="User email.")],
+    client: Annotated[str, typer.Argument(help="Client id, e.g. hr.")],
+    role: Annotated[str, typer.Argument(help="A role the client published.")],
+) -> None:
+    """Give a user a client application's role."""
+
+    async def op(session: Any, actor: str | None) -> None:
+        user = await _user(session, email)
+        try:
+            await _oidc().assign_app_role(session, user.id, client, role)
+        except LookupError as exc:
+            raise _lookup(exc) from None
+        _audit(actor, "app-roles assign", f"{email} {client}:{role}")
+
+    _execute(ctx, op)
+    _done(f"{email} holds {client}:{role} (from their next sign-in or refresh there).")
+
+
+@app_roles_app.command("revoke")
+def app_roles_revoke(
+    ctx: typer.Context,
+    email: Annotated[str, typer.Argument(help="User email.")],
+    client: Annotated[str, typer.Argument(help="Client id.")],
+    role: Annotated[str, typer.Argument(help="Client role.")],
+) -> None:
+    """Take a client role from a user (a role that carries it still gives it)."""
+
+    async def op(session: Any, actor: str | None) -> bool:
+        user = await _user(session, email)
+        removed = bool(await _oidc().revoke_app_role(session, user.id, client, role))
+        _audit(actor, "app-roles revoke", f"{email} {client}:{role}")
+        return removed
+
+    if not _execute(ctx, op):
+        raise _fail(f"{email} does not hold {client}:{role} directly.")
+    _done(f"{email} no longer holds {client}:{role} directly.")
+
+
+@app_roles_app.command("grant")
+def app_roles_grant(
+    ctx: typer.Context,
+    role: Annotated[str, typer.Argument(help="A role of this provider, e.g. finance-team.")],
+    client: Annotated[str, typer.Argument(help="Client id.")],
+    app_role: Annotated[str, typer.Argument(help="The client's role it carries.")],
+) -> None:
+    """Make a role here carry a client role: everyone holding it gets that role in the client."""
+
+    async def op(session: Any, actor: str | None) -> None:
+        found = await _role(session, role)
+        try:
+            await _oidc().grant_to_role(session, found.id, client, app_role)
+        except LookupError as exc:
+            raise _lookup(exc) from None
+        _audit(actor, "app-roles grant", f"{role} -> {client}:{app_role}")
+
+    _execute(ctx, op)
+    _done(f"'{role}' carries {client}:{app_role}.")
+
+
+@app_roles_app.command("ungrant")
+def app_roles_ungrant(
+    ctx: typer.Context,
+    role: Annotated[str, typer.Argument(help="A role of this provider.")],
+    client: Annotated[str, typer.Argument(help="Client id.")],
+    app_role: Annotated[str, typer.Argument(help="The client role.")],
+) -> None:
+    """Stop a role here carrying a client role."""
+
+    async def op(session: Any, actor: str | None) -> bool:
+        found = await _role(session, role)
+        removed = bool(await _oidc().ungrant_from_role(session, found.id, client, app_role))
+        _audit(actor, "app-roles ungrant", f"{role} -> {client}:{app_role}")
+        return removed
+
+    if not _execute(ctx, op):
+        raise _fail(f"'{role}' does not carry {client}:{app_role}.")
+    _done(f"'{role}' no longer carries {client}:{app_role}.")
+
+
+@iam_app.command("publish-roles")
+def publish_roles(
+    ctx: typer.Context,
+    provider: Annotated[
+        str | None, typer.Option("--provider", help="Only this federation provider.")
+    ] = None,
+) -> None:
+    """Send this module's roles to its central tuvl IAM (federation files with provider: tuvl).
+
+    Asks for no sign-in: it changes no access here, and a module signed in through a central IAM
+    usually has no local password to sign in with."""
+    from tuvl.core.oidc import connector
+
+    async def op(session: Any, actor: str | None) -> list[tuple[str, Any]]:
+        names = connector.tuvl_providers()
+        if provider is not None:
+            if provider not in names:
+                raise _fail(f"'{provider}' is not a provider: tuvl federation file.")
+            names = [provider]
+        if not names:
+            raise _fail("No federation file has provider: tuvl.")
+        results = []
+        for name in names:
+            try:
+                results.append((name, await connector.publish_roles(session, name)))
+            except connector.ProviderError as exc:
+                raise _fail(f"{name}: {exc}") from None
+        _audit(actor, "publish-roles", ", ".join(names))
+        return results
+
+    for name, result in _execute(ctx, op, auth=False):
+        _done(
+            f"{name}: {result.get('roles', 0)} roles published "
+            f"({result.get('added', 0)} new, {result.get('retired', 0)} retired)."
+        )

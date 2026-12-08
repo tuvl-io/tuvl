@@ -522,18 +522,34 @@ async def control_run(
 ) -> dict[str, Any]:
     if action not in ("pause", "resume", "abort", "steer"):
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"unknown action '{action}'")
-    run = await _readable_run(request, run_id, scope=RUNS_CONTROL)
+    await _readable_run(request, run_id, scope=RUNS_CONTROL)
     host = get_host()
-    if run.status in TERMINAL_STATUSES:
-        raise HTTPException(status.HTTP_409_CONFLICT, f"run is already {run.status}")
     async with AsyncSession(host.engine) as s:
+        # Read and act under the run's row lock: a worker suspending the run takes the same lock to
+        # look for an abort, so the run is either seen waiting here or sees the abort there.
+        runs = SystemRun.__table__  # type: ignore[attr-defined]
+        row = (
+            await queue._execute(
+                s,
+                sa.select(runs.c.status, runs.c.control)
+                .where(runs.c.id == run_id)
+                .with_for_update(),
+            )
+        ).one()
+        current, pending = row
+        if current in TERMINAL_STATUSES:
+            raise HTTPException(status.HTTP_409_CONFLICT, f"run is already {current}")
+        if action != "abort" and (pending or {}).get("action") == "abort":
+            raise HTTPException(status.HTTP_409_CONFLICT, "an abort is pending for this run")
         if action == "resume":
-            if run.status != "paused":
-                raise HTTPException(status.HTTP_409_CONFLICT, f"run is {run.status}, not paused")
+            if current != "paused":
+                raise HTTPException(status.HTTP_409_CONFLICT, f"run is {current}, not paused")
             from tuvl.runtime.loop import resume_paused
 
             await resume_paused(s, run_id)
             await queue.requeue(s, run_id)
+        elif action == "abort":
+            await human.abort_run(s, run_id)  # and its child runs, at any depth
         else:
             control: dict[str, Any] = {"action": action}
             if action == "steer":
@@ -544,14 +560,8 @@ async def control_run(
                     )
                 control["message"] = message
             await queue._execute(
-                s,
-                sa.update(SystemRun)
-                .where(SystemRun.id == run_id)  # type: ignore[arg-type]
-                .values(control=control),
+                s, sa.update(runs).where(runs.c.id == run_id).values(control=control)
             )
-            if action == "abort" and run.status in ("waiting_human", "waiting_approval", "paused"):
-                await human.cancel_pending(s, run_id)
-                await queue.requeue(s, run_id)  # a worker picks it up and honours the abort
         await s.commit()
     return run_view(await host.get(run_id))
 
@@ -568,9 +578,11 @@ async def list_approvals(
     request: Request, limit: int = Query(default=100, ge=1, le=500)
 ) -> list[dict[str, Any]]:
     user = require(await current_user(request), human.DECIDE_SCOPE)
+    reviewer = _reviewer(user)
     stmt = (
         sa.select(SystemApproval)
-        .where(SystemApproval.status == "pending")  # type: ignore[arg-type]
+        # filtered here, before the limit: a page of other groups' requests would hide the caller's
+        .where(SystemApproval.status == "pending", human.decidable_by(reviewer))  # type: ignore[arg-type]
         .order_by(SystemApproval.created_at)  # type: ignore[arg-type]
         .limit(limit)
     )
@@ -578,7 +590,6 @@ async def list_approvals(
         stmt = stmt.where(SystemApproval.__table__.c.tenant_id == (user.tenant_id or ""))  # type: ignore[attr-defined]
     async with AsyncSession(get_host().engine) as s:
         rows = (await queue._execute(s, stmt)).scalars().all()
-    reviewer = _reviewer(user)
     visible = []
     for approval in rows:
         try:

@@ -33,6 +33,39 @@ _RESERVED_NAMES: frozenset[str] = frozenset({"metadata"})
 SCHEMA_REGISTRY: dict[str, dict[str, Any]] = {}
 
 
+_AUDIT_TIMESTAMPS: frozenset[str] = frozenset({"created_at", "updated_at"})
+_GENERATED: frozenset[str] = frozenset({"uuid4", "now", "utcnow", "today"})
+
+
+def _utc_naive() -> _dt.datetime:
+    return _dt.datetime.now(_dt.UTC).replace(tzinfo=None)
+
+
+def _utc_aware() -> _dt.datetime:
+    return _dt.datetime.now(_dt.UTC)
+
+
+def auto_default(field_spec: dict[str, Any]) -> Any:
+    """The factory for a field the engine fills by itself, or ``None``. The model class and the schemas
+    use the same rule, so what a CRUD body may leave out is what a row may leave out."""
+    kind = field_spec["type"]
+    declared = "default" in field_spec
+    default = field_spec.get("default")
+    if kind == "uuid" and (default == "uuid4" or (not declared and field_spec.get("primary_key"))):
+        return _uuid.uuid4
+    if kind == "date" and default == "today":
+        return _dt.date.today
+    if kind in ("timestamp", "timestamptz"):
+        audit = not declared and field_spec["name"] in _AUDIT_TIMESTAMPS
+        if kind == "timestamptz" and (default in ("now", "utcnow") or audit):
+            return _utc_aware
+        if default == "utcnow":
+            return _utc_naive
+        if default == "now" or audit:
+            return _dt.datetime.now
+    return None
+
+
 def _is_input_field(field_spec: dict[str, Any]) -> bool:
     if "input" in field_spec:
         return bool(field_spec["input"])
@@ -66,17 +99,16 @@ def _build_field(
     if force_optional:
         return py_type | None, Field(default=None, **field_kwargs)
 
-    if raw_default == "uuid4":
-        return py_type, Field(default_factory=_uuid.uuid4, **field_kwargs)
-
-    # Auto-defaults for self-generating types (no explicit default needed)
-    if "default" not in field_spec:
-        if field_type == "uuid":
-            return _uuid.UUID | None, Field(default_factory=_uuid.uuid4, **field_kwargs)
-        if field_type == "date":
-            return _dt.date | None, Field(default_factory=_dt.date.today, **field_kwargs)
-        if field_type in ("timestamp", "timestamptz"):
-            return _dt.datetime | None, Field(default_factory=_dt.datetime.now, **field_kwargs)
+    # A value is made up only where the model class makes one up (``models/loader.py``): a key, an
+    # audit time, an explicit ``default: uuid4 | now | utcnow | today``. A required reference or date
+    # the caller left out is an error, never a random id or today.
+    factory = auto_default(field_spec)
+    if factory is not None:
+        return py_type | None, Field(default_factory=factory, **field_kwargs)
+    if raw_default in _GENERATED and field_type in ("uuid", "date", "timestamp", "timestamptz"):
+        raw_default = (
+            None  # e.g. ``default: today`` on a timestamp: no rule fills it, and it is no value
+        )
 
     if "default" in field_spec:
         return py_type | None, Field(default=raw_default, **field_kwargs)

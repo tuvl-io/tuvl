@@ -79,7 +79,7 @@ class AwsCredentialSource:
         self._region = region
         self._role_arn = role_arn
         self._http = http
-        self._meta = metadata_http or Http(timeout=2.0)
+        self._meta = metadata_http or Http(timeout=2.0, trust_env=False)
         self._cached: AwsCreds | None = None
         self._lock: asyncio.Lock | None = None
 
@@ -198,7 +198,7 @@ class AwsCredentialSource:
 
 def azure_token_source(http: Http, meta: Http | None = None) -> CachedToken:
     """Workload identity (AKS) when its variables are set, else managed identity (IMDS)."""
-    meta = meta or Http(timeout=2.0)
+    meta = meta or Http(timeout=2.0, trust_env=False)
 
     async def fetch() -> tuple[str, float]:
         file = runtime_env.get("AZURE_FEDERATED_TOKEN_FILE")
@@ -258,7 +258,7 @@ def gcs_token_source(
     http: Http, *, access_token: str = "", credentials: str = "", meta: Http | None = None
 ) -> CachedToken:
     """A fixed token, a service account (JWT bearer grant), or the metadata server (GKE, GCE)."""
-    meta = meta or Http(timeout=2.0)
+    meta = meta or Http(timeout=2.0, trust_env=False)
 
     async def fetch() -> tuple[str, float]:
         if access_token:

@@ -149,7 +149,8 @@ export const validateProject = () => request<ValidationResult>('/dev/validate', 
 export const runCodegen = (write: boolean) => request<CodegenResult>('/dev/codegen', { method: 'POST', ...body({ write }) })
 export const runTests = (only?: string) => request<TestReport>('/dev/tests/run', { method: 'POST', ...body({ only }) })
 
-export const specStatus = (spec?: string, tests = true) =>
+/** `tests`: also run the offline tests (minutes on a large project); without them a task stops at implemented. */
+export const specStatus = (spec?: string, tests = false) =>
   request<SpecStatusReport>(`/dev/specs/status?tests=${tests}${spec ? `&spec=${encodeURIComponent(spec)}` : ''}`)
 export interface SpecFinding {
   code: string
@@ -530,10 +531,14 @@ export interface DevTelemetryState {
   configured: boolean
   enabled: boolean
   server: string
+  /** why the file's server is not used (not https, credentials in it) */
+  problem: string
   token_env: string
   token_set: boolean
-  /** env: the environment variable; registered: this developer's own token; none */
+  /** env: the environment's token, for the collector the environment names; registered: this developer's own token; none */
   token_source: 'env' | 'registered' | 'none'
+  /** the environment has a token and does not name this collector */
+  env_token_unused: boolean
   developer: { name?: string; email?: string; team?: string }
   /** who this machine says you are: initials from tuvl init, name and email from git config */
   local: { initials: string; name: string; email: string }
@@ -592,7 +597,7 @@ export const saveDevEnv = (b: { set?: Record<string, string>; unset?: string[] }
 export const declareDevEnv = (b: EnvDeclaration) => request<EnvState>('/dev/env/declare', { method: 'POST', ...body(b) })
 
 export const devTelemetry = () => request<DevTelemetryState>('/dev/dev-telemetry')
-export const saveDevTelemetry = (b: Pick<DevTelemetryState, 'enabled' | 'server' | 'identity' | 'commands' | 'token_env'>) =>
+export const saveDevTelemetry = (b: Pick<DevTelemetryState, 'enabled' | 'server' | 'identity' | 'commands'>) =>
   request<DevTelemetryState>('/dev/dev-telemetry', { method: 'PUT', ...body(b) })
 export const registerDeveloper = (b: { name: string; email: string; team_code: string }) =>
   request<DevTelemetryState>('/dev/dev-telemetry/register', { method: 'POST', ...body(b) })

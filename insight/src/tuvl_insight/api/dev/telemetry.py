@@ -18,7 +18,6 @@ class DevTelemetryBody(BaseModel):
     server: str = ""
     identity: str = "initials"
     commands: bool = True
-    token_env: str = "TUVL_DEV_TELEMETRY_TOKEN"
 
 
 class DevRegisterBody(BaseModel):

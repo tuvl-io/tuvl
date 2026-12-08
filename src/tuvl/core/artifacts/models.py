@@ -2,7 +2,7 @@
 
 Production uploads land here (one row per version, never mutated in place —
 hash-addressed history for free) and merge into the in-memory registry at
-boot, below file-source artifacts in the name-collision precedence. Rows are
+boot, below file and pack artifacts in the name-collision precedence. Rows are
 tenant-scoped in multi-tenant mode (``DynamicTenantModel``).
 """
 
@@ -33,4 +33,5 @@ class SystemArtifact(DynamicTenantModel, table=True):
     content_hash: str
     enabled: bool = Field(default=True)
     created_by: str | None = Field(default=None)
-    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    #: UTC, without a zone: the column is ``timestamp``, and asyncpg refuses an aware value for it
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC).replace(tzinfo=None))

@@ -137,6 +137,11 @@ def dev_cmd(
         str(resolved),
         "--reload-include",
         "*.yaml",
+        "--reload-include",
+        "*.yml",
+        # a reload cancels a project check still running (its child process is stopped) instead of waiting for it
+        "--timeout-graceful-shutdown",
+        "5",
         *_reload_excludes(resolved),
     ]
     why_not = tui_unavailable(no_tui=no_tui, tty=sys.stdin.isatty() and sys.stdout.isatty())
@@ -197,6 +202,8 @@ def _build_env(
     env = os.environ.copy()
     env["TUVL_PROJECT_DIR"] = str(project_dir)
     env["TUVL_DEV_MODE"] = "true"
+    # the server stops its reloader when the database cannot be reached; this says the reloader is ours
+    env["TUVL_DEV_RELOADER"] = "1"
     # Avoid the auth access-module layer-1 production-sentinel hard-fail:
     # TUVL_DEV_MODE=true paired with TUVL_ENV=production is *never* legal
     # (closes the leaked-dev-key footgun), so `tuvl dev` MUST declare a

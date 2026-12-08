@@ -42,6 +42,7 @@ my-project/
 ├── llms/                         # kind: AgentModel (type llm | decision)
 ├── datasources/                  # kind: DataSource
 ├── federation/                   # kind: FederationProvider
+├── clients/                      # kind: OIDCClient (a central IAM's applications)
 ├── artifacts/                    # prompt/steering/skill .md + kind: Artifact YAML
 ├── tests/                        # kind: Test; fixtures/ holds pinned run journals
 ├── fixtures/judge/               # labelled judge calibration subjects
@@ -49,7 +50,9 @@ my-project/
 └── .tuvl/                        # system.yaml, layout/, dev session, judge cache (managed)
 ```
 
-Folder names are conventions: discovery is recursive and dispatched by `kind:`.
+Folder names are conventions: discovery is recursive and dispatched by `kind:`. Two folders at the top of the project are
+never read: `idea/` (the briefs `tuvl import idea` copied in) and `data/` (local stores, where callers' files land). Hidden
+directories are not read either. A local store's `root` has to be under `./data/`, hidden, or outside the project.
 
 ### Document kinds (closed set)
 
@@ -60,7 +63,8 @@ Folder names are conventions: discovery is recursive and dispatched by `kind:`.
 | `AgentModel` | `spec.type: llm` (default) or `decision` ([decide](decide.md)) |
 | `DataSource`, `RedisConfig` | Connections |
 | `EmbeddingRegistry` / `EmbeddingConfig`, `CollectionRegistry` / `CollectionConfig` | Vector search |
-| `FederationProvider` | OAuth/OIDC login |
+| `FederationProvider` | OAuth/OIDC login; `provider: tuvl` signs in through a central tuvl IAM ([sso](sso.md)) |
+| `OIDCClient` | An application that signs in through this app as an OpenID provider ([sso](sso.md)) |
 | `RoleSeed` | Roles a fresh production database starts with, applied once on the first boot ([auth](auth.md#production-iam)) |
 | `EnvConfig` | The project's environment variables: description, `secret`, `required`, `default` ([environment](environment.md)) |
 | `Artifact` | Versioned assets (below) |

@@ -80,11 +80,43 @@
   "hidden": false
  },
  {
+  "command": "iam app-roles assign",
+  "hidden": false
+ },
+ {
+  "command": "iam app-roles grant",
+  "hidden": false
+ },
+ {
+  "command": "iam app-roles list",
+  "hidden": false
+ },
+ {
+  "command": "iam app-roles revoke",
+  "hidden": false
+ },
+ {
+  "command": "iam app-roles show",
+  "hidden": false
+ },
+ {
+  "command": "iam app-roles ungrant",
+  "hidden": false
+ },
+ {
   "command": "iam check",
   "hidden": false
  },
  {
+  "command": "iam clients list",
+  "hidden": false
+ },
+ {
   "command": "iam export",
+  "hidden": false
+ },
+ {
+  "command": "iam publish-roles",
   "hidden": false
  },
  {

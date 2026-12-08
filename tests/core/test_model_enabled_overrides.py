@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from tuvl.core.models import model_version
 from tuvl.core.models.loader import (
     MODEL_DATASOURCE_MAP,
     MODEL_REGISTRY,
@@ -19,6 +20,10 @@ from tuvl.core.models.loader import (
     _register_model_from_dict,
 )
 from tuvl.core.models.model_version import ModelVersion, apply_db_enabled_overrides
+
+
+async def _answer(value: bool) -> bool:
+    return value
 
 
 def _model_dict(
@@ -85,6 +90,7 @@ def _patch_db(monkeypatch: pytest.MonkeyPatch, rows: list[ModelVersion]) -> None
     monkeypatch.setattr(postgres, "_PRIMARY_DS", "main_postgres")
     monkeypatch.setattr(postgres, "_engines_rw", {"main_postgres": object()})
     monkeypatch.setattr(postgres, "_sessions_rw", {"main_postgres": lambda: _FakeSession(rows)})
+    monkeypatch.setattr(model_version, "_table_exists", lambda: _answer(True))
 
 
 @pytest.mark.asyncio
@@ -157,7 +163,7 @@ async def test_noop_without_primary_datasource(monkeypatch):
 async def test_noop_when_table_missing(monkeypatch):
     class _Boom:
         async def __aenter__(self):
-            raise RuntimeError("relation does not exist")
+            raise AssertionError("the table was reported missing: nothing to read")
 
         async def __aexit__(self, *args):
             return False
@@ -167,5 +173,28 @@ async def test_noop_when_table_missing(monkeypatch):
     monkeypatch.setattr(postgres, "_PRIMARY_DS", "main_postgres")
     monkeypatch.setattr(postgres, "_engines_rw", {"main_postgres": object()})
     monkeypatch.setattr(postgres, "_sessions_rw", {"main_postgres": lambda: _Boom()})
+    monkeypatch.setattr(model_version, "_table_exists", lambda: _answer(False))
 
     await apply_db_enabled_overrides()  # first boot: must not raise
+
+
+@pytest.mark.asyncio
+async def test_a_failure_to_read_the_toggles_is_not_taken_for_none(monkeypatch):
+    """Skipped quietly, a version an administrator had turned off was live again."""
+
+    class _Boom:
+        async def __aenter__(self):
+            raise ConnectionError("the database went away")
+
+        async def __aexit__(self, *args):
+            return False
+
+    from tuvl.core.datasources import postgres
+
+    monkeypatch.setattr(postgres, "_PRIMARY_DS", "main_postgres")
+    monkeypatch.setattr(postgres, "_engines_rw", {"main_postgres": object()})
+    monkeypatch.setattr(postgres, "_sessions_rw", {"main_postgres": lambda: _Boom()})
+    monkeypatch.setattr(model_version, "_table_exists", lambda: _answer(True))
+
+    with pytest.raises(ConnectionError):
+        await apply_db_enabled_overrides()

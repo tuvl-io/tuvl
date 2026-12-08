@@ -11,6 +11,7 @@ import type { ProjectInfo, RegisterResult } from '../api'
 import { previewRegistration, registerProject } from '../api'
 import { DevTelemetrySettings } from '../settings/DevTelemetrySettings'
 import { EnvironmentSettings } from '../settings/EnvironmentSettings'
+import { DEFAULT_REDIS, type RedisForm, buildRedisYaml, yamlToRedisForm } from './forms/redis'
 
 // ── Setting sections registry — add future sections here ─────────────────────
 
@@ -91,53 +92,7 @@ const REDIS_FILE = 'redis-primary.yaml'
 
 // ── Form state ────────────────────────────────────────────────────────────────
 
-interface RedisFormState {
-  enabled: boolean
-  host: string
-  port: string
-  db: string
-  password: string
-}
-
-const DEFAULT_REDIS: RedisFormState = {
-  enabled: true,
-  host: '${REDIS_HOST:localhost}',
-  port: '${REDIS_PORT:6379}',
-  db: '0',
-  password: '${REDIS_PASSWORD:}',
-}
-
-function buildRedisYaml(form: RedisFormState): object {
-  const port = parseInt(form.port, 10)
-  const db = parseInt(form.db, 10)
-  return {
-    kind: 'RedisConfig',
-    version: 'v1',
-    enabled: form.enabled,
-    metadata: { name: 'redis-primary' },
-    spec: {
-      type: 'redis',
-      connection: {
-        host: form.host.trim() || 'localhost',
-        port: isNaN(port) ? 6379 : port,
-        db: isNaN(db) ? 0 : db,
-        ...(form.password.trim() ? { password: form.password.trim() } : {}),
-      },
-    },
-  }
-}
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function yamlToRedisForm(parsed: any): RedisFormState {
-  const conn = parsed?.spec?.connection ?? {}
-  return {
-    enabled: parsed?.enabled !== false,
-    host: String(conn.host ?? 'localhost'),
-    port: String(conn.port ?? 6379),
-    db: String(conn.db ?? 0),
-    password: '', // never pre-fill password from YAML
-  }
-}
+type RedisFormState = RedisForm
 
 // ── Shared field components ───────────────────────────────────────────────────
 
@@ -245,7 +200,7 @@ function EnvOrValueInput({
         type={useEnv ? 'text' : 'password'}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        placeholder={useEnv ? `\${${defaultEnvKey}:}` : 'leave blank for no auth'}
+        placeholder={useEnv ? `\${${defaultEnvKey}:}` : ''}
         autoComplete="off"
         spellCheck={false}
         className={`${inputCls} ${useEnv ? (isLight ? 'border-emerald-400 text-emerald-300' : 'border-emerald-800 text-emerald-300') : ''}`}
@@ -400,7 +355,7 @@ function RedisSettings() {
                 value={form.password}
                 onChange={(v) => setForm((f) => ({ ...f, password: v }))}
                 defaultEnvKey="REDIS_PASSWORD"
-                hint="Leave blank for no authentication (no AUTH command sent)."
+                hint={form.base ? 'Leave blank to keep the stored password (remove it in the YAML box).' : 'Leave blank for no authentication (no AUTH command sent).'}
               />
             </div>
 

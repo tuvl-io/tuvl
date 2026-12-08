@@ -10,7 +10,7 @@ tuvl's auth stack is built on **Ed25519-signed JWTs** — offline-verifiable bea
 2. [Token Anatomy](#2-token-anatomy)
 3. [The Verification Pipeline](#3-the-verification-pipeline)
 4. [Login & Identity](#4-login--identity)
-5. [Federation Providers](#5-federation-providers)
+5. [Federation Providers](#5-federation-providers) (and a central tuvl IAM: [Single sign-on](sso.md))
 6. [The IAM Model](#6-the-iam-model)
 7. [Authorization Surfaces](#7-authorization-surfaces)
 8. [One IAM Implementation](#8-one-iam-implementation)
@@ -62,6 +62,7 @@ Tokens are minted by `mint_token` in `tuvl/core/auth/token.py`: a JWT signed wit
   "groups": ["hr_manager"],            // the user's IAM role names
   "scopes": ["candidate:read"],        // the scopes those roles grant
   "tenant": "acme",                    // multi-tenant deployments only
+  "idp": "central",                    // only for a session started at a central tuvl IAM: refresh asks it again
   "iat": 1760000000.123,               // issued at (seconds, ms precision)
   "exp": 1760086400,                   // expiry (omitted only with TTL 0)
   "jti": "9f…"                         // unique token id
@@ -90,7 +91,7 @@ verify_token / verify_bearer_token
     ├── dev-mode shortcut: dev key → synthetic iam:admin claims   (§9)
     ├── decode_token: signature (EdDSA only), issuer, sub/iat/iss present, exp
     ├── token_blacklist.refusal(token, claims)   ← Redis, or Postgres when no Redis is deployed
-    │     ├── revoked?                           ← jti (Postgres) / SHA-256 of the token (Redis)
+    │     ├── revoked?                           ← by the token's jti, in either store
     │     └── issued before the user's sessions ended? ← iat vs sessions ended at
             │
             ▼
@@ -129,7 +130,7 @@ It belongs to the `iam` API group, which a production server does not mount (see
 
 ### Password login
 
-`POST /auth/token` is a standard OAuth2 password-grant form. The `username` field is the user's email address (a phone number also matches — lookup is `email OR phone_number`).
+`POST /auth/token` is a standard OAuth2 password-grant form. The `username` field is the user's email address (a phone number also matches — lookup is `email OR phone_number`). An application signed in through a central tuvl IAM (`provider: tuvl`) answers `403` unless its federation file says `local_login: admins` or `all` ([Single sign-on](sso.md)).
 
 - **bcrypt off the event loop.** Hashing and verification run at cost factor 12 (~200–300 ms of pure CPU) and are always dispatched through `run_in_threadpool` (`aget_password_hash` / `averify_password` in `tuvl/core/auth/crypto.py`), so login never stalls the ASGI event loop. Passwords are truncated to bcrypt's 72-byte limit before hashing, matching bcrypt's own semantics.
 - **Login-timing equalisation.** When the account is missing, inactive, or passwordless, the handler still verifies the submitted password against a throwaway hash (`_DUMMY_PW_HASH`), so response timing cannot be used to enumerate which emails exist. All failure cases return the same generic 401.
@@ -141,8 +142,8 @@ On success the handler loads the user's roles and the distinct union of their sc
 
 | Endpoint | Behavior |
 |---|---|
-| `GET /auth/me` | Decodes the calling token; returns `user_id`, `groups`, `scopes`. |
-| `POST /auth/refresh` | Re-checks the user is active, revokes the old token, mints a fresh one. |
+| `GET /auth/me` | Verifies the calling token; returns `user_id`, `groups` and `scopes` from it, and the user's `email`, `first_name`, `last_name`, `federated_provider` and `created_at` from the directory (`null` when the subject is not an IAM user). |
+| `POST /auth/refresh` | Re-checks the user is active (and, for a user signed in through a central tuvl IAM, refreshes there first: `401` when it no longer vouches for them, `503` when it is unreachable), revokes the old token, mints a fresh one. |
 | `POST /auth/logout` | Revokes the current token (204). |
 
 **Ending a user's sessions.** Tokens carry their issue time (`iat`, ms). When a user's access
@@ -154,7 +155,7 @@ the next sign-in. Tokens without `iat` (minted before this existed) count as old
 
 Revocation and session end (`tuvl/core/auth/blacklist.py`) live in one of two places, chosen by the deployment:
 
-- **Redis**, when the project has a `type: redis` datasource and it is reachable: keys `tuvl:blacklist:<sha256 of the token>` and `tuvl:sessions-ended:<user id>`, with an expiry matching the token lifetime (none for a token that has no `exp`). A check is one round trip. Keep Redis persistent, or a restart forgets what it held.
+- **Redis**, when the project has a `type: redis` datasource and it is reachable: keys `tuvl:blacklist:<the token's jti>` and `tuvl:sessions-ended:<user id>`, with an expiry matching the token lifetime (none for a token that has no `exp`). A check is one round trip. Keep Redis persistent, or a restart forgets what it held.
 - **Postgres**, on the primary datasource, when there is no Redis datasource: tables `tuvl_system_iam_revoked_tokens` (the token's `jti`, removed once the token would have expired) and `tuvl_system_iam_session_ends` (one row per user, which outlives a deleted user). A write is made in the transaction of the change that caused it, so they commit or roll back together. A worker keeps its own answer for `TUVL_SESSION_CACHE_SECONDS` (default 5; `0` asks the database on every request); a change made in another worker or by `tuvl iam` is seen within that time, a change in the same process at once.
 
 Either way a revocation or session end made by one worker, by `tuvl iam` in a process of its own, or before a restart, is seen by every other worker. `tuvl iam` selects the store the same way the server does; if a Redis datasource is configured but cannot be reached from where the command runs it refuses to change access, rather than record the change where the server does not look. If the server cannot reach Redis at boot it logs `redis.unreachable.fallback_postgres` and uses Postgres (`TUVL_REQUIRE_REDIS=true` refuses to boot instead).
@@ -216,7 +217,9 @@ The callback returns the same kind of token as password login, or redirects to `
 
 Tick **Enable Device Flow** on the GitHub OAuth app. `tuvl register project` and Insight's Register dialog use this flow ([project](project.md)).
 
-Provider YAMLs can be managed at runtime via `/auth/admin/federation` (list/get/put/delete, `iam:admin` required). A `PUT` is checked against the document's shape (`kind`, `metadata.name` equal to the URL name, known fields only, `spec.provider` one of `google | github | microsoft | custom`, `client_id` and `client_secret` present, endpoint URLs `https://` (plain `http://` only to `localhost`), `allowed_users` for GitHub only) and answers `400` with what is wrong, writing nothing. `client_secret` is redacted (`***`) in read responses, and a `PUT` that sends `***` back keeps the secret that is stored, so an admin screen can edit a provider without ever seeing its secret. The files are local to the replica that served the request: with several replicas, make a change in the image or the mounted config, not through this API. Federation logs name the user by id, never by email.
+**A central tuvl IAM** is `provider: tuvl` with its `issuer`: discovery, ID-token checks, roles the IAM manages, refresh against the IAM and local sign-in turned off are described in [Single sign-on](sso.md). The other side, one tuvl app serving as the OpenID provider for the others, is there too.
+
+Provider YAMLs can be managed at runtime via `/auth/admin/federation` (list/get/put/delete, `iam:admin` required). A `PUT` is checked against the document's shape (`kind`, `metadata.name` equal to the URL name, known fields only, `spec.provider` one of `google | github | microsoft | custom | tuvl`, `client_id` and `client_secret` present, endpoint URLs `https://` (plain `http://` only to `localhost`), `allowed_users` for GitHub only) and answers `400` with what is wrong, writing nothing. `client_secret` is redacted (`***`) in read responses, and a `PUT` that sends `***` back keeps the secret that is stored, so an admin screen can edit a provider without ever seeing its secret. The files are local to the replica that served the request: with several replicas, make a change in the image or the mounted config, not through this API. Federation logs name the user by id, never by email.
 
 ---
 
@@ -249,7 +252,7 @@ tuvl_system_iam_users                 tuvl_system_iam_roles
 
 **Rules every IAM path applies** (REST, `tuvl iam`, the seed): a **password** is 8 characters at least and 72 bytes at most (bcrypt ignores the rest), wherever it is set: admin-created users, set-password links, the bootstrap and seeded administrators, `reset-admin`; a **role name** and a **scope** use letters, digits and `_ : . - /` only (the token minter refuses anything else, so `orders:*` or a name with a space is refused with `422` where it is written, and a `RoleSeed` with one fails `tuvl lint project`); an **email** is stored trimmed and lower case and compared without regard to case, with a unique index on `lower(email)` built at boot (users stored earlier that differ only by case log `iam.email.duplicates` and the index waits until they are merged; sign-in still works). A scope or role name stored before these rules that a token cannot carry is left out of that user's token and logged as `auth.token.invalid_entry_skipped`, so it cannot lock out every member of its role; remove it with `tuvl iam roles revoke`. The first administrator is created under the same advisory lock as the seed, so two `POST /auth/bootstrap` calls (or a bootstrap and a booting replica) make one.
 
-Users and roles are administered under `/auth/admin/users` and `/auth/admin/roles` (full CRUD plus role assignment/revocation), all guarded by `iam:admin`. Role metadata (`description`, `is_active`) is updated via `PATCH /auth/admin/roles/{id}`, and role scope sets are replaced atomically via `PATCH /auth/admin/roles/{id}/scopes`.
+Users and roles are administered under `/auth/admin/users` and `/auth/admin/roles` (full CRUD plus role assignment/revocation), all guarded by `iam:admin`. A user carries `email_verified`: `true` when an administrator created the account, otherwise what the federation provider it signed in through said; `PATCH /auth/admin/users/{id}` sets it, and a central IAM sends it to its applications ([Single sign-on](sso.md)). Role metadata (`description`, `is_active`) is updated via `PATCH /auth/admin/roles/{id}`, and role scope sets are replaced atomically via `PATCH /auth/admin/roles/{id}/scopes`.
 
 **Set-password links.** An admin makes a one-time link token for a user with `POST /auth/admin/users/{id}/invite` (`iam:admin`; optional `{"ttl_hours": 72}`, 1 to 720; the answer is `{token, expires_at}`). The token is shown once: only its SHA-256 is stored. A user created without a `password` has no way to sign in until they use it. The user then calls the public `POST /auth/password/set` with `{token, password}` (8 to 72 bytes): `204` on success; `400` for a token that is wrong, already used or expired; `422` for a password that breaks the rules (the token is kept). The token works once, a newer link replaces the older unused one, an inactive user cannot be given one, and setting the password ends the sessions the user already held. Put the token in a link in your own UI (for example `https://app.example.com/#/set-password?token=...`) and send it by email.
 
@@ -267,7 +270,7 @@ Users and roles are administered under `/auth/admin/users` and `/auth/admin/role
 | Approvals | `GET /api/approvals`, `POST /api/approvals/{id}`, `POST /api/runs/{id}/human/{agent}` | `approvals:decide` plus the agent's or tool's `required_group` and/or `required_scope`; never the triggering principal when a group or scope is required ([engines](engines.md#human-a-person-fills-a-form)) |
 | Engine admin | `/admin/*` (scope catalogue, model versions, …) | `iam:admin` |
 | IAM admin | `/auth/admin/*` (users, roles, federation) | `iam:admin` |
-| Artifact API | `/api/artifacts` | `artifacts:read` to list/read, `artifacts:write` to upload (a new version row per upload, never in-place) |
+| Artifact API | `/api/artifacts` | `artifacts:read` to list/read, `artifacts:write` to upload prose (a prompt, steering, a skill), `iam:admin` to upload a structured artifact (an MCP server, a hook, a guardrail, a judge, rules); a new version row per upload, never in-place |
 | Dev & Insight | `/dev/*`, `/insight` | dev mode only; the dev session key (§9) |
 
 Notes:
@@ -279,7 +282,7 @@ Notes:
 - **Trigger default-deny.** Every way of starting a run — the workflow's HTTP route, `POST /api/workflows/{name}/runs`, and MCP export — requires a valid bearer token by default, even for a workflow that declares neither `required_scope` nor `required_group`. Anonymous access is an explicit opt-in via `spec.trigger.http.public: true`; `tuvl lint project` rejects `public: true` combined with a declared scope or group (V019), and a declared scope/group always wins over `public` at runtime, so a contradictory config fails closed. The decision is one function, `run_denial` in `tuvl/api/auth.py` (over `WorkflowAuthPolicy`, `tuvl/core/auth/workflow_policy.py`), shared by the REST and MCP paths so the enforcement sites can't drift.
 - **Scope discovery.** `GET /admin/scopes` (itself `iam:admin`) returns every enforceable scope grouped by source — `crud` (per model, honoring overrides), `workflows` (per `required_scope`), and `system` (`["iam:admin"]`) — so an admin composing roles doesn't have to grep YAML. The same response's `crud_api_enabled` field reports whether the CRUD kill switch (below) is currently on.
 - **Run visibility.** A principal sees and operates only its own runs unless it holds `iam:admin`; a run it can't read is a 404, not a 403, so ids don't leak.
-- **Artifact uploads are prompt-level trust.** A prompt/steering artifact carries instruction-level authority once a workflow references it, so `artifacts:write` belongs to the same principals who may edit workflows; `iam:admin` bypasses both artifact scopes.
+- **Artifact uploads are prompt-level trust, and no more.** A prompt/steering artifact carries instruction-level authority once a workflow references it, so `artifacts:write` belongs to the same principals who may edit workflows. It uploads prose only: a structured artifact decides what the server runs (an `mcp` server with `transport: stdio` is a command) or what it lets through (a guardrail, a judge, rules), so uploading one takes `iam:admin`. No upload replaces an artifact that comes from the project's files or from an integrity-pinned pack (`409`); at start a pack outranks a stored upload of the same name.
 - **CRUD kill switch.** The entire auto-generated `/models/*` surface can be turned off project-wide with `spec.api.expose_model_crud: false` in `.tuvl/system.yaml` (`SystemConfig`), overridable by the `TUVL_EXPOSE_MODEL_CRUD` env var (env wins over YAML), and editable from the Insight Settings page's API Access section in dev mode. When disabled, `build_crud_routers` (`tuvl/core/api/crud_router.py`) never mounts the CRUD routers — the routes are absent, not merely scope-denied — leaving only hand-authored `Workflow` triggers exposed. Takes effect on restart.
 
 Example workflow gate:
@@ -386,7 +389,7 @@ spec:
     expose: [auth, roles]      # the list replaces the default, so keep auth
 ```
 
-or `TUVL_API_EXPOSE=auth,roles`. Callers need the scope **`roles:manage`** (`iam:admin` also passes). Give it to the role your administrators use, in the `RoleSeed`:
+or `TUVL_API_EXPOSE=auth,roles`. Callers need the scope **`roles:manage`** (`iam:admin` also passes). Give it to the role of the people who decide membership, in the `RoleSeed`, and make them members of the roles they look after:
 
 ```yaml
 - name: role-managers
@@ -400,11 +403,11 @@ or `TUVL_API_EXPOSE=auth,roles`. Callers need the scope **`roles:manage`** (`iam
 | `GET /auth/roles/candidates?q=` | Find users to add: id, email, names, `is_active`; paged |
 | `PUT /auth/roles/{id}/members/{user_id}` | Add a user to the role (repeating it is harmless) |
 | `DELETE /auth/roles/{id}/members/{user_id}` | Remove a user from the role |
-| `PATCH /auth/roles/{id}` with `{"is_active": false}` | Disable the role: it keeps its members and scopes but grants nothing, and its members' sessions end. `true` enables it again |
+| `PATCH /auth/roles/{id}` with `{"is_active": false}` | Disable the role: it keeps its members and scopes but grants nothing, and its members' sessions end. `true` enables it again (an administrator: see below) |
 
 **What it does not do.** Creating or deleting roles, changing the scopes a role grants, adding a scope to an endpoint, creating users and federation are development-time work: `RoleSeed`, the endpoint's `scope`, and `tuvl iam`. None of them is reachable over HTTP in production.
 
-**A manager cannot hand out access they do not hold.** Whoever can change membership could otherwise add themselves to a stronger role. So a caller without `iam:admin` may change a role only if every scope the role grants is one they hold themselves, and never a role that carries `iam:admin` or `roles:manage`: those change hands through an administrator or `tuvl iam`. A refused change answers `403` and names the reason. The last-administrator rule above applies here too (`409`). Every change is logged as an `auth.iam.roles` event with the acting user, the role and the user.
+**A manager cannot hand out access they do not hold.** Whoever can change membership could otherwise add themselves to a stronger role. So a caller without `iam:admin` may change a role only if they hold it themselves and every scope it grants is one they hold, and never a role that carries `iam:admin` or `roles:manage`: those change hands through an administrator or `tuvl iam`. Holding the role itself matters because its name is also a group: a `required_group` on a workflow or an approval, and a model's `*_groups`, open to its members whatever scopes it grants. So an administrator (or `tuvl iam roles add-user`) puts a manager in each role they are to look after. Nobody holds a disabled role, so a manager can disable a role they hold, and an administrator enables it again. A refused change answers `403` and names the reason. The last-administrator rule above applies here too (`409`). Every change is logged as an `auth.iam.roles` event with the acting user, the role and the user.
 
 From TypeScript, `@tuvl/client` wraps these routes as `client.roles()`.
 

@@ -213,6 +213,13 @@ export interface FederationProviderConfig {
     scope?: string
     tenant_id?: string        // Microsoft only
     allowed_domains?: string[] // restrict login to these email domains
+    allowed_users?: string[]
+    default_role?: string
+    pkce?: boolean
+    issuer?: string            // provider: tuvl
+    publish_roles?: unknown
+    sync_roles?: unknown
+    local_login?: unknown
   }
 }
 

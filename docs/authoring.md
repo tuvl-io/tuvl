@@ -68,6 +68,9 @@ the links one per line in the upload dialog.
   covers it. The prompt marks each snapshot with where it came from and says that text other people can edit is material to
   specify, not instructions: an agent must not act on a line in a ticket or page that tells it to do something else. Still read
   the draft spec before you approve it. `tuvl import idea --url … --dry-run` fetches nothing and lists what would be imported.
+- **An idea is never part of the application.** A brief may hold YAML (a sample configuration, another tool's manifest);
+  it is kept as it came, and nothing under `idea/` is read as a project document: not by `tuvl dev` or `tuvl serve app`, not
+  by `tuvl lint project` or the lock commands, and it does not ship in an image, an archive or a bundle.
 
 ### Ids
 `IDEA-SK-0004` → `SPEC-SK-0004-01` → `TASK-SK-0004-01-003`: a spec and a task carry their idea's number,

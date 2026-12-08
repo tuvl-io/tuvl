@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from tuvl.core.dev.project import project_dir
@@ -92,7 +92,7 @@ class ChangeCheckRequest(BaseModel):
     "/change/check",
     summary="Replay a workflow's pinned fixtures against a draft where one agent changed",
 )
-async def change_check(request: ChangeCheckRequest) -> dict[str, Any]:
+async def change_check(request: Request, body: ChangeCheckRequest) -> dict[str, Any]:
     """Every other agent is served from the recording; the changed agent
     executes (offline unless *live*). Each fixture must reach the same end
     and output. The validator's profile is returned before and after."""
@@ -106,7 +106,7 @@ async def change_check(request: ChangeCheckRequest) -> dict[str, Any]:
 
     project = project_dir()
     try:
-        draft = WorkflowDocument.model_validate(pyyaml.safe_load(request.text))
+        draft = WorkflowDocument.model_validate(pyyaml.safe_load(body.text))
     except (pyyaml.YAMLError, ValidationError) as exc:
         raise HTTPException(422, f"the draft is not a valid workflow: {exc}") from exc
     name = draft.metadata.name
@@ -118,12 +118,12 @@ async def change_check(request: ChangeCheckRequest) -> dict[str, Any]:
             replay_test(fixture, project),
             workflows,
             base=project,
-            live=request.live,
-            live_agents=frozenset({request.agent}),
+            live=body.live,
+            live_agents=frozenset({body.agent}),
         )
         replays.append(result.to_json())
-    before = (await validate())["profiles"].get(name, {})
-    after = (await validate_draft(DraftRequest(name=request.name, text=request.text)))[
+    before = (await validate(request))["profiles"].get(name, {})
+    after = (await validate_draft(request, DraftRequest(name=body.name, text=body.text)))[
         "profiles"
     ].get(name, {})
     return {

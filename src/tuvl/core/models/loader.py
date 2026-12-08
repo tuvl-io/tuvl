@@ -11,7 +11,7 @@ from sqlalchemy.dialects.postgresql import JSONB as _JSONB
 from sqlmodel import Field, SQLModel
 from sqlmodel._compat import SQLModelConfig
 
-from tuvl.core.models.schemas import SCHEMA_REGISTRY, generate_schemas
+from tuvl.core.models.schemas import SCHEMA_REGISTRY, auto_default, generate_schemas
 
 logger = structlog.get_logger("tuvl.models")
 
@@ -37,6 +37,9 @@ MODEL_VERSION_REGISTRY: dict[str, dict[str, dict]] = {}
 # first-postgres fallback) — consumers must use .get(name, primary), never
 # assume presence. Read by WorkflowUoW, model_session, and init_db create_all.
 MODEL_DATASOURCE_MAP: dict[str, str] = {}
+
+#: (model, version) → the document it was read from, for the message when a second one turns up.
+MODEL_SOURCES: dict[tuple[str, str], str] = {}
 
 # Relation metadata declared in YAML spec.relations blocks.
 # Structure per entry:
@@ -234,8 +237,8 @@ def create_sqlmodel_class(schema: dict[str, Any]) -> type[SQLModel]:
             annotations[py_name] = _uuid.UUID
 
         elif raw_default in ("now", "utcnow") and field_type == "timestamp":
-            # Explicit opt-in: auto-populate to the current datetime.
-            field_kwargs["default_factory"] = _dt.datetime.now
+            # Explicit opt-in: the current time. ``utcnow`` is UTC, as a naive value: the column has no zone.
+            field_kwargs["default_factory"] = auto_default(field_spec)
             annotations[py_name] = _dt.datetime | None
 
         elif raw_default == "today" and field_type == "date":
@@ -313,8 +316,14 @@ def create_sqlmodel_class(schema: dict[str, Any]) -> type[SQLModel]:
     return cls
 
 
-def _register_model_from_dict(data: dict[str, Any], filename: str = "<unknown>") -> None:
-    """Register a single ``ModelDefinition`` dict into all model registries."""
+def _register_model_from_dict(
+    data: dict[str, Any], filename: str = "<unknown>", *, replace: bool = False
+) -> None:
+    """Register a single ``ModelDefinition`` dict into all model registries.
+
+    A second document for a model and version is refused, as is a second model on a table: the last one
+    read used to win without a word, and with it its list of ``secure`` fields. *replace* is for the one
+    caller that re-registers a version on purpose (an administrator's toggle)."""
     if data.get("kind") != "ModelDefinition":
         return
 
@@ -339,6 +348,21 @@ def _register_model_from_dict(data: dict[str, Any], filename: str = "<unknown>")
     # Always populate the version registry (even disabled versions) so the
     # admin API can list them and toggle their state.
     existing_versions = MODEL_VERSION_REGISTRY.setdefault(model_name, {})
+    if schema_version in existing_versions and not replace:
+        first = MODEL_SOURCES.get((model_name, schema_version), "another document")
+        raise RuntimeError(
+            f"Model '{model_name}' version {schema_version!r} is defined twice: in {first} and in "
+            f"{filename}. Keep one."
+        )
+    if data.get("enabled", True) is not False:
+        table = data.get("spec", {}).get("tablename", model_name.lower())
+        for other_name, other in MODEL_REGISTRY.items():
+            if other_name != model_name and getattr(other, "__tablename__", None) == table:
+                raise RuntimeError(
+                    f"Models '{other_name}' and '{model_name}' ({filename}) both use table "
+                    f"{table!r}. Give one of them its own ``spec.tablename``."
+                )
+    MODEL_SOURCES[(model_name, schema_version)] = filename
 
     # Cross-version collision detection: two enabled versions of the same
     # model targeting the same physical table with different field shapes

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -50,11 +51,20 @@ def _area_path(area: str, name: str) -> Path:
 async def project_summary() -> dict[str, Any]:
     from tuvl.contract.registry import TESTS, WORKFLOWS
     from tuvl.core.models.loader import MODEL_REGISTRY
+
+    # the registries are read here, on the loop; the files and the per-workflow checks in a thread
+    return await asyncio.to_thread(
+        _project_summary, project_dir(), dict(WORKFLOWS), sorted(MODEL_REGISTRY), sorted(TESTS)
+    )
+
+
+def _project_summary(
+    project: Path, workflows: dict[str, Any], models: list[str], tests: list[str]
+) -> dict[str, Any]:
     from tuvl.runtime.host import unavailable_reasons
     from tuvl_insight import lock
     from tuvl_insight.spec import load_specs
 
-    project = project_dir()
     specs = []
     for spec in load_specs(project):
         tasks = project / Path(spec.path).with_suffix("").with_suffix(".tasks.yaml")
@@ -69,11 +79,11 @@ async def project_summary() -> dict[str, Any]:
                 "pending": sum(1 for a in doc.spec.agents if a.engine == "pending"),
                 "unavailable": unavailable_reasons(doc) if doc.enabled else [],
             }
-            for name, doc in sorted(WORKFLOWS.items())
+            for name, doc in sorted(workflows.items())
         ],
-        "models": sorted(MODEL_REGISTRY),
+        "models": models,
         "specs": specs,
-        "tests": sorted(TESTS),
+        "tests": tests,
         "lock": (project / lock.LOCK_FILE).is_file(),
     }
 

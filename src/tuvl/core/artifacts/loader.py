@@ -34,9 +34,11 @@ from tuvl.core.artifacts.kinds import (
 from tuvl.core.artifacts.registry import (
     ARTIFACT_REGISTRY,
     ArtifactResolutionError,
+    parse_ref,
     register_artifact,
     resolve_prose,
     resolve_structured,
+    upload_tenant,
 )
 
 logger = structlog.get_logger(__name__)
@@ -144,10 +146,15 @@ def _register_artifact_from_dict(
     _validate_structured_spec(str(name), filename, spec)
     content = {k: v for k, v in spec.items() if k != "type"}
     version = (data.get("metadata") or {}).get("version", 1)
+    if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+        raise ValueError(
+            f"Artifact '{name}' in '{filename}': metadata.version must be a positive integer, "
+            f"got {version!r}"
+        )
     register_artifact(
         name=str(name),
         type_=str(type_),
-        version=int(version) if isinstance(version, int) else 1,
+        version=version,
         content=content,
         source=source,
         description=str((data.get("metadata") or {}).get("description") or ""),
@@ -156,20 +163,34 @@ def _register_artifact_from_dict(
     logger.info("Artifact loaded", name=name, type=type_, source=source)
 
 
-def _validate_structured_spec(name: str, filename: str, spec: dict[str, Any]) -> None:
-    """Shape-check the 2.0 structured types (judge, rules) at load time."""
+def structured_spec_problem(type_: str, spec: dict[str, Any]) -> str | None:
+    """Why a structured artifact's *spec* cannot be used, or ``None``: the shape of a judge or of rules,
+    and a guardrail whose checks the engine can apply. One rule for files, packs and uploads."""
     from pydantic import BaseModel, ValidationError
 
     from tuvl.contract.schema import JudgeSpec, RulesSpec
 
+    if type_ == "guardrail":
+        from tuvl.core.engine.guardrails import spec_problems
+
+        problems = spec_problems(spec)
+        return "; ".join(problems) if problems else None
     shapes: dict[str, type[BaseModel]] = {"judge": JudgeSpec, "rules": RulesSpec}
-    model = shapes.get(str(spec.get("type")))
+    model = shapes.get(type_)
     if model is None:
-        return
+        return None
     try:
-        model.model_validate(spec)
+        model.model_validate({**spec, "type": type_})
     except ValidationError as exc:
-        raise ValueError(f"Artifact '{name}' in '{filename}': {exc}") from exc
+        return str(exc)
+    return None
+
+
+def _validate_structured_spec(name: str, filename: str, spec: dict[str, Any]) -> None:
+    """Shape-check a structured artifact at load time."""
+    problem = structured_spec_problem(str(spec.get("type")), spec)
+    if problem:
+        raise ValueError(f"Artifact '{name}' in '{filename}': {problem}")
 
 
 _STRUCTURED_SITES = ("guardrails", "hooks", "mcp.server", "judge", "decide.rules")
@@ -184,9 +205,15 @@ def resolve_artifact_refs() -> list[str]:
     from tuvl.contract.registry import WORKFLOWS
 
     problems: list[str] = []
+    per_tenant = upload_tenant() is not None
     for doc in WORKFLOWS.values():
         for where, site, ref in document_artifact_refs(doc):
             try:
+                if per_tenant and parse_ref(ref)[0] not in ARTIFACT_REGISTRY:
+                    # multi-tenant mode: a name the project does not ship is each tenant's own upload,
+                    # which a start (it has no tenant) cannot see; the run resolves it
+                    logger.info("artifact.ref.per_tenant", ref=ref, where=where)
+                    continue
                 if site in _STRUCTURED_SITES:
                     resolve_structured(ref, site=site, where=where)
                 else:

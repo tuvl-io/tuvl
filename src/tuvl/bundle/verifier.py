@@ -92,6 +92,7 @@ def read_ustar(data: bytes, *, max_entries: int) -> list[tuple[str, bytes]]:
     """The regular-file entries of an uncompressed USTAR tar, in order."""
     entries: list[tuple[str, bytes]] = []
     seen: set[str] = set()
+    parents: set[str] = set()
     offset = 0
     while True:
         if offset + _BLOCK > len(data):
@@ -122,7 +123,11 @@ def read_ustar(data: bytes, *, max_entries: int) -> list[tuple[str, bytes]]:
         folded = name.casefold()
         if folded in seen:
             raise BundleError("duplicate_entry", f"{name!r} appears more than once")
+        dirs = {folded.rsplit("/", i)[0] for i in range(1, folded.count("/") + 1)}
+        if folded in parents or dirs & seen:
+            raise BundleError("path_conflict", f"{name!r} is both a file and a directory")
         seen.add(folded)
+        parents.update(dirs)
         if len(entries) >= max_entries:
             raise BundleError("too_many_files", f"more than {max_entries} entries")
         size = _octal(header[124:136], "size")
@@ -281,7 +286,8 @@ def extract(verified: Verified, dest: Path) -> list[str]:
         if not target.resolve().is_relative_to(root):
             raise BundleError("unsafe_path", f"{name!r} escapes the destination")
         target.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(target, flags, 0o644)
         with os.fdopen(fd, "wb") as handle:
             handle.write(verified.files[name])
         written.append(name)
