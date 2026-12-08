@@ -583,6 +583,11 @@ pip install "tuvl==2.2.0"                         # the production engine only
 - **A federation provider's unknown `spec` fields are reported.** The engine ignored them without a word, so a
   misspelt `allowed_domain` or an old `role_mapping` looked as if it applied. The provider still loads;
   `auth.federation.unknown_fields` is logged with the field names, and `tuvl lint project` warns about them.
+- **Insight's Federation form has the issuer, default role, allowed users and PKCE.** A `provider: tuvl` provider
+  could not be made from the form, which had no issuer, and the other three could be set only in the YAML box. The
+  issuer is shown for `tuvl`, allowed users for GitHub, and PKCE says what the provider's default is; a save the
+  server would refuse (an issuer missing or not https://, allowed users for a provider other than GitHub) stops
+  with the reason.
 
 ---
 
