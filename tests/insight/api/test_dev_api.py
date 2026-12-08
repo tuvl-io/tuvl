@@ -50,10 +50,14 @@ def project(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 @pytest.fixture
 async def client(project: Path) -> AsyncIterator[httpx.AsyncClient]:
+    from tuvl.core.config import settings
     from tuvl.core.config_loader import load_all_configs
+    from tuvl.runtime.code import load_agents
 
+    # what the dev server's start does: the routes find the project loaded, its agents included
     use_project(project)
     load_all_configs(project)
+    load_agents(settings.dir_for("agents"))
     app = FastAPI()
     app.include_router(router)
     async with httpx.AsyncClient(

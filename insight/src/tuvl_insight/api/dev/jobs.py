@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 
 from tuvl.core.dev.project import project_dir
 
@@ -46,6 +46,18 @@ def _detach() -> dict[str, Any]:
     if sys.platform == "win32":
         return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
     return {"start_new_session": True}
+
+
+async def project_check(request: Request, op: str, **args: Any) -> Any:
+    """Run project check *op* in a process of its own (``tuvl_insight.isolated``) and answer with its JSON."""
+    from tuvl_insight.isolated import CheckError, run_check
+
+    try:
+        return await run_check(
+            op, {"project": str(project_dir()), **args}, is_disconnected=request.is_disconnected
+        )
+    except CheckError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail) from exc
 
 
 def _cli_env() -> dict[str, str]:

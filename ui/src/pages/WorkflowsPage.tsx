@@ -19,6 +19,7 @@ import { apiFetch, toApiError } from '../api'
 import { useFilesIndex, useHealth } from '../queries'
 import { fetchProject, getBreakpoints, getLayout, listText, putBreakpoints, putLayout, readText, specVerify, startDevRun, uploadForRun, validateProject, writeText } from '../devApi'
 import type { ValidationIssue, ValidationResult } from '../types'
+import { PROJECT_CHECK_STALE_MS, refreshDev } from '../lib/devRefresh'
 
 const NEW_WORKFLOW = (name: string) => `kind: Workflow
 version: tuvl/v2
@@ -62,10 +63,21 @@ function lineOf(issue: ValidationIssue, file: string): number | null {
   return line ? Number(line) : issue.line ?? 1
 }
 
+function FileLoading({ name, failed, onRetry }: { name: string; failed: string | null; onRetry: () => void }) {
+  return failed === null ? (
+    <p role="status" className="p-6 text-sm text-slate-500">Loading {name}…</p>
+  ) : (
+    <div role="alert" className="p-6 text-sm space-y-2">
+      <p className="text-rose-400">Could not open workflows/{name}: {failed}</p>
+      <button className="px-2.5 py-1 rounded bg-slate-700 hover:bg-slate-600 text-xs" onClick={onRetry}>Retry</button>
+    </div>
+  )
+}
+
 export function WorkflowsPage() {
   const qc = useQueryClient()
   const files = useQuery({ queryKey: ['dev', 'text', 'workflows'], queryFn: () => listText('workflows') })
-  const project = useQuery({ queryKey: ['dev', 'project-summary'], queryFn: fetchProject })
+  const project = useQuery({ queryKey: ['dev', 'project-summary'], queryFn: fetchProject, staleTime: PROJECT_CHECK_STALE_MS })
   const [params] = useSearchParams()
   const linked = params.get('wf')
   const fromLink = linked ? files.data?.find((f) => f.replace(/\.ya?ml$/, '') === linked) : undefined
@@ -89,11 +101,13 @@ export function WorkflowsPage() {
     enabled: !!selected,
   })
   const loaded = text.data ?? ''
+  // until the file arrives there is nothing to parse or edit: an empty editor would be saved over it
+  const loading = !!selected && drafts[selected] === undefined && text.data === undefined
   const draft = (selected && drafts[selected]) ?? loaded
   const dirty = !!selected && drafts[selected] !== undefined && drafts[selected] !== loaded
   const setDraft = (value: string) => { if (selected) setDrafts((d) => ({ ...d, [selected]: value })) }
 
-  const saved = useQuery({ queryKey: ['dev', 'validate'], queryFn: validateProject })
+  const saved = useQuery({ queryKey: ['dev', 'validate'], queryFn: validateProject, staleTime: PROJECT_CHECK_STALE_MS })
   const settledDraft = useSettled(draft, 700)
   const draftReport = useQuery({
     queryKey: ['dev', 'validate', 'draft', selected, settledDraft],
@@ -160,7 +174,7 @@ export function WorkflowsPage() {
       setError(null)
       qc.setQueryData(['dev', 'text', 'workflows', selected], draft)
       setDrafts((d) => { const rest = { ...d }; delete rest[selected!]; return rest })
-      void qc.invalidateQueries({ queryKey: ['dev'] }) // validation and the project refresh in the background
+      void refreshDev(qc) // validation and the project refresh in the background
     },
     onError: (e: Error) => setError(e.message),
   })
@@ -204,10 +218,10 @@ export function WorkflowsPage() {
     if (!/^[a-z][a-z0-9_]*$/.test(name)) { setError('workflow names are snake_case: letters, digits, _'); return }
     if (files.data?.includes(`${name}.yaml`)) { setError(`${name} already exists`); return }
     await writeText('workflows', `${name}.yaml`, group ? setWorkflowField(NEW_WORKFLOW(name), ['metadata', 'group'], group) : NEW_WORKFLOW(name))
-    await qc.invalidateQueries({ queryKey: ['dev'] })
     setChosen(`${name}.yaml`)
     setNode(null)
     setBrowsing(false)
+    void refreshDev(qc) // the list and the checks catch up in the background
   }
   const groupOf = useMemo(() => {
     const m = new Map<string, string>()
@@ -327,6 +341,8 @@ export function WorkflowsPage() {
       )}
       {!selected ? (
         <p className="p-6 text-sm text-slate-500">Create a workflow (⌘K → + New workflow) — or let your coding agent build one from a checked spec.</p>
+      ) : loading ? (
+        <FileLoading name={selected} failed={text.isError ? (text.error as Error).message : null} onRetry={() => void text.refetch()} />
       ) : (
         <div className="flex-1 min-h-0 flex flex-col">
           <div className="relative flex flex-1 min-h-0">
