@@ -74,6 +74,17 @@ Listing is **optional and developer-only**: `register project` exists only where
 installed, never in a production install. There is no account and no sign-in; see
 [Listing and labels](#listing-and-labels).
 
+## Upgrading a project to 2.2
+
+`tuvl upgrade project` only creates `project.yaml`; moving a project and its deployment to a newer tuvl is a
+procedure, written down as the `tuvl-upgrade` skill (`.agents/skills/tuvl-upgrade/SKILL.md` after
+`tuvl update skills` with 2.2 installed, or `insight/src/tuvl_insight/skills/tuvl-upgrade/SKILL.md` in this
+repository). It finds what the project uses, pins `tuvl` and `tuvl-insight` together, regenerates `tuvl.lock` and
+a kept `deploy/Dockerfile`, walks the changes of every version passed, has the person re-approve specs and make the
+database changes (tenant policies, `BIGINT`/`NUMERIC` columns) after a backup, and ends with the checks and the way
+back. The source of each step is the changelog's "Read before upgrading from 2.0.x", "from 2.1.0" and "from 2.1.1"
+lists.
+
 ## Insight
 
 **Settings → Project** edits every field above. The description has an Edit / Preview toggle.

@@ -50,6 +50,7 @@ same from your shell: `tuvl approve …` and `tuvl upgrade self` refuse to run t
 |---|---|
 | `tuvl-agent` | **always first** — which route a request takes, which skills to read, when it is done, what waits for the person |
 | `tuvl-install` | checking the machine, installing or upgrading tuvl |
+| `tuvl-upgrade` | moving this project and its deployment from an older tuvl to 2.2: pins, the changes per version, database steps |
 | `tuvl-spec` | writing or changing `specs/<name>.md` |
 | `tuvl-plan` | writing and maintaining the task list from a checked spec |
 | `tuvl-task-loop` | **always** — the core loop for implementing tasks |

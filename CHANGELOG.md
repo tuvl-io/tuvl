@@ -374,6 +374,11 @@ pip install "tuvl==2.2.0b1"                       # the production engine only
 - **An edition of the agent plugin for Anthropic's directory** (`plugins/tuvl/claude-directory/`): the Claude Code
   agent, its helpers and the two skills, without hooks or scripts, which the directory takes only from verified
   organisations.
+- **The `tuvl-upgrade` skill** brings a project and its deployment from 2.0.x, 2.1.0 or 2.1.1 to 2.2: the commands
+  that find what the project uses, the pins for both packages, the changes of every version passed with how to tell
+  and what to do, the database steps that wait for a person (tenant policies, column types) and the checks and
+  rollback at the end. `tuvl init` and `tuvl update skills` install it; the `tuvl-agent` route "upgrade project"
+  points to it. See [project](docs/project.md#upgrading-a-project-to-22).
 - **Coding agents know about bundles.** The dev MCP server has `bundle_preview` and `verify_bundle` (no signing, no
   private keys); the `tuvl-agent`, `tuvl-ship`, `agent-code` and `tuvl-data` skills cover bundles and connection
   URLs; the agent plugin's guard asks before `tuvl ship --format bundle`.
