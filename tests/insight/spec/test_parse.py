@@ -118,3 +118,26 @@ def test_load_specs(tmp_path: Path) -> None:
         ("specs/a.md", "refund-automation"),
         ("specs/b.md", "b"),
     ]
+
+
+def test_fences_follow_commonmark() -> None:
+    from tuvl_insight.spec.parse import code_fences
+
+    lines = [
+        "``` `inline` code, not a fence",
+        "# A heading",
+        "````text",
+        "```",
+        "# not a heading",
+        "````",
+        "~~~ tuvl-example",
+        "name: x",
+        "~~~",
+    ]
+    assert [(f.start, f.end, f.info) for f in code_fences(lines)] == [
+        (2, 5, "text"),
+        (6, 8, "tuvl-example"),
+    ]
+    spec = parse_text("\n".join(lines) + "\n")
+    assert [s.title for s in spec.sections] == ["A heading"]
+    assert [e.name for e in spec.examples] == ["x"]

@@ -74,6 +74,11 @@ pip install "tuvl==2.2.0"                         # the production engine only
   The ship gate is stricter for approved specs as well: a missing task list, a step or example without a task, an
   agent or a workflow that no spec lists, and a missing workflow or model (unless `--allow-incomplete`) now stop it,
   and `obsolete: true` in a task list no longer closes a task whose step is still in the spec.
+- **`tuvl verify spec` reports more differences.** A workflow with an HTTP trigger, a schedule, `public: true` or
+  `trigger.mcp.enabled` its spec's `Trigger:` line does not declare is now R001 (add `schedule <cron>`, `public`
+  or the new `mcp` part to the line), a decide step whose rules go on past the spec's (or whose last `true` rule
+  differs from its `otherwise`) is R007, and a code block inside `# Data` or `# Flows` is S001. Each is an error
+  for `tuvl ship`.
 
 ### Security
 
@@ -435,6 +440,15 @@ pip install "tuvl==2.2.0"                         # the production engine only
   and (unless `--allow-incomplete`) a missing workflow or model are errors, as is a workflow no spec lists; a spec
   that was approved once (its front matter or the audit ledger says so) is a draft without its `status:` line; and
   the approval hash covers `workflow:` too.
+- **`tuvl lint spec` and `tuvl verify spec` read the spec as a reviewer sees it, and compare every trigger and
+  every decide rule.** Both parsers opened a code fence on any line that started with three backticks, which
+  CommonMark does not do when the rest of the line holds a backtick: the lines between two such lines were on the
+  rendered page and gone for check and verify (a field's `secure` flag, for one). Verify compared only the decide
+  rules the spec wrote out and dropped `otherwise`, compared the HTTP trigger and `public` only when the spec named
+  an HTTP trigger, and never looked at `trigger.mcp`. One fence scanner that follows CommonMark now serves both
+  parsers, and a code block inside `# Data` or `# Flows` is an S001 finding; the whole rule list is compared, with
+  `otherwise` as a final `when: "true"`; and an HTTP trigger, a schedule, a public trigger or an MCP export the
+  spec does not declare is R001. A flow declares the MCP export with `· mcp` on its `Trigger:` line.
 
 ---
 

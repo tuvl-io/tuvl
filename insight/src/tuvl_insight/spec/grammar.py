@@ -9,6 +9,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from tuvl_insight.spec.parse import code_fences
+
 COLUMN_TYPES = frozenset(
     {
         "string",
@@ -141,6 +143,7 @@ class Flow:
     path: str | None = None
     schedule: str | None = None
     tool_only: bool = False  # `Trigger: tool` — only called as a loop's workflow tool
+    mcp: bool = False  # `Trigger: … · mcp` — also exported as an MCP tool
     access: str | None = None  # "signed-in" | "public" | "group <g>"
     inputs: dict[str, str] = field(default_factory=dict)
     ends: dict[str, int] = field(default_factory=dict)
@@ -170,19 +173,28 @@ def parse_structure(text: str) -> Structure:
     section: str | None = None
     flow: Flow | None = None
     data_lines: list[tuple[int, str]] = []
-    fence: str | None = None
     lines = text.splitlines()
     start = 0
     if lines and lines[0].strip() == "---":  # front matter
         start = next((i + 1 for i in range(1, len(lines)) if lines[i].strip() == "---"), 0)
+    fences = {f.start + start + 1: f for f in code_fences(lines[start:])}
+    skip_to = 0
     for n, line in enumerate(lines[start:], start + 1):
+        if n <= skip_to:
+            continue
+        fence = fences.get(n)
+        if fence is not None:
+            skip_to = fence.end + start + 1
+            if section in ("data", "flows"):
+                out.problems.append(
+                    Problem(
+                        n,
+                        f"a code block in #{section.capitalize()} (lines {n}–{min(skip_to, len(lines))}) "
+                        "is not read: write its lines as spec lines, or move it to a prose section",
+                    )
+                )
+            continue
         stripped = line.strip()
-        if stripped.startswith(("```", "~~~")):
-            marker = stripped[:3]
-            fence = None if fence == marker else (fence or marker)
-            continue
-        if fence:
-            continue
         if line.startswith("# "):
             section, flow = line[2:].strip().lower(), None
             if section == "data":
@@ -306,6 +318,8 @@ def _flow_line(out: Structure, flow: Flow, n: int, line: str) -> None:
                 flow.schedule = part[9:].strip()
             elif part == "tool":
                 flow.tool_only = True
+            elif part == "mcp":
+                flow.mcp = True
             elif part in ("signed-in", "public") or part.startswith("group "):
                 flow.access = part
             else:

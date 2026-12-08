@@ -349,7 +349,7 @@ def _verify_trigger(out: VerifyResult, flow: Flow, doc: Any) -> None:
                 flow.line,
                 f"flow {flow.name}: spec has {flow.method} {flow.path}; the workflow has {http.method} {http.path}",
             )
-    elif http is not None and not flow.schedule:
+    elif http is not None:
         out.add(
             "R001",
             flow.line,
@@ -362,18 +362,33 @@ def _verify_trigger(out: VerifyResult, flow: Flow, doc: Any) -> None:
             flow.line,
             f"flow {flow.name}: schedule {cron!r} ≠ spec {flow.schedule!r}",
         )
+    elif cron and not flow.schedule:
+        out.add(
+            "R001",
+            flow.line,
+            f"flow {flow.name}: the workflow runs on schedule {cron!r}, which the spec doesn't declare",
+        )
+    exported = trigger.mcp is not None and trigger.mcp.enabled
+    if exported != flow.mcp:
+        out.add(
+            "R001",
+            flow.line,
+            f"flow {flow.name}: the workflow is an MCP tool and the spec's trigger doesn't say `mcp`"
+            if exported
+            else f"flow {flow.name}: the spec says `mcp`; the workflow has no `trigger.mcp.enabled`",
+        )
+    if http is not None and http.public and flow.access != "public":
+        out.add(
+            "R001",
+            flow.line,
+            f"flow {flow.name}: the trigger is public; the spec says {flow.access or 'nothing about access'}",
+        )
     if http is not None and flow.access:
         if flow.access == "public" and not http.public:
             out.add(
                 "R001",
                 flow.line,
                 f"flow {flow.name}: the spec says public; the trigger is not `public: true`",
-            )
-        elif flow.access != "public" and http.public:
-            out.add(
-                "R001",
-                flow.line,
-                f"flow {flow.name}: the trigger is public; the spec says {flow.access}",
             )
         if flow.access.startswith("group ") and meta.required_scope != flow.access[6:]:
             out.add(
@@ -570,11 +585,12 @@ def _verify_engine_params(out: VerifyResult, step: Step, agent: Any) -> None:
                     f"`{step.id}`: min_confidence {model.min_confidence}, spec says {step.threshold}",
                 )
     if step.engine == "decide" and step.rules and isinstance(agent.decide.rules, list):
-        spec_rules = [(w, v) for w, v, _ in step.rules if w != "otherwise"]
-        impl_rules = [(r.when, r.then) for r in agent.decide.rules]
-        if [(" ".join(w.split()), v) for w, v in spec_rules] != [
-            (" ".join(str(w).split()), str(v)) for w, v in impl_rules[: len(spec_rules)]
-        ]:
+        # `otherwise` is the rule that always matches: the workflow writes it as a last `true`
+        spec_rules = [
+            ("true" if w == "otherwise" else " ".join(w.split()), v) for w, v, _ in step.rules
+        ]
+        impl_rules = [(" ".join(str(r.when).split()), str(r.then)) for r in agent.decide.rules]
+        if spec_rules != impl_rules:
             out.add("R007", step.line, f"`{step.id}`: the workflow's rules differ from the spec's")
     if step.engine == "human":
         human = agent.human

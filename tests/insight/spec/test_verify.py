@@ -168,3 +168,130 @@ def test_boolean_defaults_match_their_yaml_value() -> None:
 
     assert _same_default("false", False) and _same_default("1", "1") and _same_default("0", 0)
     assert not _same_default("true", False)
+
+
+def _spec_and_workflow(project: Path, spec_text: str, edit=None, models_edit=None):
+    raw = yaml.safe_load((project / "workflows" / "triage_ticket.yaml").read_text())
+    if edit:
+        edit(raw["spec"])
+    defs = model_definitions(project)
+    if models_edit:
+        models_edit(defs)
+    spec = parse_text(spec_text, path="specs/triage-ticket.md")
+    return spec, verify_spec(
+        spec, spec_text, {"triage_ticket": WorkflowDocument.model_validate(raw)}, defs
+    )
+
+
+def test_a_line_that_reads_as_inline_code_does_not_hide_spec_lines(project: Path) -> None:
+    from tuvl_insight.spec.check import check_spec
+    from tuvl_insight.spec.grammar import parse_structure
+
+    text = (project / "specs" / "triage-ticket.md").read_text()
+    old = "  `customer_email` (string; required; secure),\n"
+    assert old in text
+    hidden = text.replace(
+        old, "  ``` `contact:` the address,\n" + old + "  ``` `classification:`\n"
+    )
+
+    def drop_secure(defs: dict) -> None:
+        for f in defs["Ticket"]["fields"]:
+            if f["name"] == "customer_email":
+                f["secure"] = False
+
+    assert "customer_email" in parse_structure(hidden).data["Ticket"].fields
+    _, result = _spec_and_workflow(project, hidden, models_edit=drop_secure)
+    assert any(f.code == "R006" and "secure" in f.message for f in result.errors)
+
+    fenced = text.replace(old, "```\n" + old + "```\n")
+    spec = parse_text(fenced, path="specs/triage-ticket.md")
+    assert any(
+        f.code == "S001" and "code block in #Data" in f.message
+        for f in check_spec(spec, fenced).errors
+    )
+
+
+def test_a_decide_steps_fall_through_is_compared(project: Path) -> None:
+    text = (project / "specs" / "triage-ticket.md").read_text()
+    step = text[text.index("2. `prioritise`") : text.index("3. `review`")]
+    spec_text = text.replace(
+        step,
+        "2. `prioritise` — decide rules · in `category`, `urgency` · out `route` (enum[urgent, normal])\n"
+        "   - `urgency == 'high'` → urgent\n   - otherwise → urgent\n"
+        "   - urgent → `review`\n   - normal → `store`\n",
+    )
+
+    def to_decide(then: str):
+        def edit(spec: dict) -> None:
+            agent = _agent(spec, "prioritise")
+            agent.pop("code")
+            agent.pop("effect", None)
+            agent["engine"] = "decide"
+            agent["outputs"] = {"route": "enum[urgent, normal]"}
+            agent["decide"] = {
+                "rules": [
+                    {"when": "urgency == 'high'", "then": "urgent"},
+                    {"when": "true", "then": then},
+                ]
+            }
+
+        return edit
+
+    _, differs = _spec_and_workflow(project, spec_text, to_decide("normal"))
+    assert any(f.code == "R007" and "rules differ" in f.message for f in differs.errors)
+    _, same = _spec_and_workflow(project, spec_text, to_decide("urgent"))
+    assert not [f for f in same.errors if f.code == "R007"]
+
+
+@pytest.mark.parametrize(
+    ("spec_trigger", "edit", "expected"),
+    [
+        (
+            "Trigger: schedule 0 * * * *",
+            lambda s: s["trigger"].update(schedule="0 * * * *"),
+            "http trigger the spec doesn't declare",
+        ),
+        (
+            "Trigger: POST /api/tickets/triage · signed-in",
+            lambda s: s["trigger"].update(schedule="0 * * * *"),
+            "runs on schedule '0 * * * *'",
+        ),
+        (
+            "Trigger: POST /api/tickets/triage · signed-in",
+            lambda s: s["trigger"].update(mcp={"enabled": True}),
+            "is an MCP tool",
+        ),
+        (
+            "Trigger: POST /api/tickets/triage · signed-in · mcp",
+            None,
+            "the spec says `mcp`",
+        ),
+        (
+            "Trigger: POST /api/tickets/triage",
+            lambda s: s["trigger"]["http"].update(public=True),
+            "the trigger is public",
+        ),
+    ],
+)
+def test_every_trigger_the_spec_does_not_declare_is_reported(
+    project: Path, spec_trigger: str, edit, expected: str
+) -> None:
+    text = (project / "specs" / "triage-ticket.md").read_text()
+    changed = text.replace("Trigger: POST /api/tickets/triage · signed-in", spec_trigger)
+    assert changed != text or spec_trigger in text
+    _, result = _spec_and_workflow(project, changed, edit)
+    assert any(f.code == "R001" and expected in f.message for f in result.errors), [
+        f.message for f in result.findings
+    ]
+
+
+def test_the_spec_declares_an_mcp_trigger(project: Path) -> None:
+    text = (project / "specs" / "triage-ticket.md").read_text()
+    changed = text.replace(
+        "Trigger: POST /api/tickets/triage · signed-in",
+        "Trigger: POST /api/tickets/triage · signed-in · mcp",
+    )
+    _, result = _spec_and_workflow(
+        project, changed, lambda s: s["trigger"].update(mcp={"enabled": True})
+    )
+    assert not result.errors, [f.message for f in result.errors]

@@ -72,7 +72,7 @@ expect: { end: default }
 | Model | `- **Name** (new\|existing) — fields`; a bullet may wrap onto indented lines |
 | Field | `` `name` (type; flags) `` — types `string text integer numeric boolean uuid date timestamptz jsonb`, `enum: a \| b`, `uuid → Model`; flags `required unique secure`, `default <v>` |
 | Flow | `## Flow: <workflow_name>` under `# Flows` |
-| Trigger | `Trigger: POST /path · signed-in` — or `group <g>` / `public`; `schedule <cron>`; `tool` (only called as a loop's workflow tool) |
+| Trigger | `Trigger: POST /path · signed-in` — or `group <g>` / `public`; `schedule <cron>`; `tool` (only called as a loop's workflow tool); `mcp` (also an MCP tool, `trigger.mcp.enabled`) |
 | Input / Ends | `` Input: `f` (type), `g`? (type), … `` (`` `g`? `` is optional, read as `type?`) · `Ends: default 201 · <name> <status> · failed 500` (`default` and `failed` are required) |
 | Step | ``N. `id` — <engine …> · in `a`, `b`? · out `x` (type) · budget 800 tok, 20s, retry 2 · effect write · expires 24h · guardrails `g@1` `` — a trailing `` `b`? `` marks an optional input; long steps continue on an indented `· …` line |
 | Engines | `code` · `tool db read\|list\|create\|update\|upsert\|delete <Model>` · `tool http <METHOD> <name>` · `tool mcp <server>` · `llm <model>` · `loop <model>` (with `` tools: `t1`, workflow `w` (approval <group> when `expr`; max 1 call) ``) · `decide rules` · `decide model <ref> ≥ 0.8` · `decide rules + model <ref> ≥ 0.7` · `human group <g>` |
@@ -91,7 +91,7 @@ tokens, deterministic. It reports every finding with its line; blocking findings
 
 | Rule | | Finding |
 |---|---|---|
-| S001 | ✗ | A line in `# Data` / `# Flows` doesn't parse — never skipped silently |
+| S001 | ✗ | A line in `# Data` / `# Flows` doesn't parse, or they hold a code block — never skipped silently. Code blocks are found as CommonMark finds them: a line starting with three backticks whose rest holds a backtick is text, not a fence |
 | S002 | ✗ | A route targets an end not in `Ends:`, an unknown step or a loop tool |
 | S003 | ✗ | A listed end is unreachable from the trigger |
 | S004 | ✗ | An engine-implied signal is neither routed nor waived (db read/delete → `not_found`, create/update/upsert → `conflict`, llm → `parse_error timeout budget_exceeded`, loop → `max_iterations budget_exceeded timeout aborted`, `decide model` → `low_confidence`, `human … expires` → `expired`, guardrails → `guardrail_violation`, each enum value of a decide/human output) — or a routed signal the engine never emits |
@@ -126,13 +126,13 @@ agent, an untested step), which `--strict` — the CI gate — also fails.
 
 | Rule | Checks |
 |---|---|
-| R001 | The flow has a workflow of that name; trigger method, path, schedule, access (`public` ↔ `trigger.http.public`, `group <g>` ↔ `metadata.required_scope`) and input names and types match |
+| R001 | The flow has a workflow of that name; trigger method, path, schedule, access (`public` ↔ `trigger.http.public`, `group <g>` ↔ `metadata.required_scope`), `mcp` ↔ `trigger.mcp.enabled` and input names and types match; an HTTP trigger, a schedule, a public trigger or an MCP export the spec does not declare is reported |
 | R002 | Each step is an agent with the same id and engine family (`tool db read Order` ↔ `use: db, op: read, model: Order`; `decide rules + model` ↔ both); `pending` is reported as not implemented; agents the spec doesn't name are reported |
 | R003 | Inputs and outputs match the step's contract |
 | R004 | Every spec route (including the implicit `default` and waivers) is in the workflow with the same target; a workflow route to an end the spec doesn't have is reported |
 | R005 | Ends and their HTTP statuses match the workflow's `outputs` |
 | R006 | Data fields exist in the `ModelDefinition` with a compatible type, the same enum values and the same `required`/`unique`/`secure`/`default` |
-| R007 | Model steps use the spec's model, threshold and budget (tokens, time, iterations, tool calls); decide rules match in order; loop tools, approvals and `max_calls` match |
+| R007 | Model steps use the spec's model, threshold and budget (tokens, time, iterations, tool calls); decide rules match in order, the whole list (`otherwise` is a final `when: "true"`); loop tools, approvals and `max_calls` match |
 | R008 | Human steps use the spec's group and expiry |
 | R009 | Each `tuvl-example` has its generated test, and it **passed** (stubbed doesn't count) |
 | R010 | Each step is run by a passing test; deterministic steps must run for real (mocked-only is reported), model, external and human steps count through their mocks |
