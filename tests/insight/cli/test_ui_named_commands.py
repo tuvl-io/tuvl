@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
-from typer.testing import CliRunner
+import typer
 
 from tuvl.cli import app
 from tuvl.core.config import Settings
 from tuvl.core.envconfig import ENGINE_CATALOG
 
 PAGES = Path(__file__).resolve().parents[3] / "ui" / "src" / "pages"
-runner = CliRunner()
 
 
 def page(name: str) -> str:
@@ -34,9 +34,14 @@ def page(name: str) -> str:
 def test_a_named_command_exists(name: str, command: list[str], flag: str | None) -> None:
     text = " ".join(["tuvl", *command, *([flag] if flag else [])])
     assert text in page(name)
-    done = runner.invoke(app, [*command, "--help"])
-    assert done.exit_code == 0, done.output
-    assert flag is None or flag in done.output
+    # the command tree, not the rendered help: that is coloured and wrapped to the terminal
+    found: Any = typer.main.get_command(app)
+    for part in command:
+        assert hasattr(found, "get_command"), f"{part}: no subcommands"
+        sub = found.get_command(found.context_class(found), part)
+        assert sub is not None, f"tuvl {' '.join(command)} does not exist"
+        found = sub
+    assert flag is None or any(flag in p.opts for p in found.params)
 
 
 def test_stale_names_are_gone() -> None:
