@@ -164,7 +164,7 @@ spec until it is approved again.
 The command needs a person at a terminal (no agent marker, a terminal on standard input and output);
 Insight's **Approve** does the same approval in the dev server once you type the one-time code shown in the terminal running `tuvl dev`, and the `spec.approved` ledger entry records
 `via: cli` or `via: insight`. Both refuse while `tuvl lint spec` has errors (the command's `--force` approves anyway), and the
-command refuses inside a coding agent's shell. `tuvl reject spec --reason` and `tuvl reopen spec` send it back. Any
+command refuses inside a coding agent's shell unless you [handed the spec approval to your own agent](coding-agents.md#letting-your-agent-approve) (`approved_by` then ends in `(by Claude Code)`). `tuvl reject spec --reason` and `tuvl reopen spec` send it back. Any
 person on the project may approve; the review of the commit that records it is the control. `tuvl list specs` shows each spec's state.
 
 ```yaml

@@ -36,7 +36,15 @@ def short(digest: str) -> str:
     return digest[:SHORT]
 
 
-def record(project: Path, action: str, digest: str, target: str, *, by: str) -> dict[str, Any]:
+def record(
+    project: Path,
+    action: str,
+    digest: str,
+    target: str,
+    *,
+    by: str,
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     return audit.append(
         project,
         "action.approved",
@@ -48,6 +56,7 @@ def record(project: Path, action: str, digest: str, target: str, *, by: str) -> 
             "digest": digest,
             "target": target,
             "expires": time.time() + TTL_SECONDS,
+            **(extra or {}),
         },
     )
 

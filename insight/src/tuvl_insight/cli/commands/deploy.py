@@ -23,6 +23,7 @@ from rich.panel import Panel
 from tuvl.contract import presence
 from tuvl_insight import approvals, audit
 from tuvl_insight.cli import cloud, webui
+from tuvl_insight.coding_agents import delegated_by
 
 console = Console()
 err = Console(stderr=True)
@@ -36,6 +37,13 @@ def _fail(message: str, code: int = 1) -> typer.Exit:
 #: exit status while a deploy waits for a person's approval
 WAITING = 3
 KEEP_DIR = ".tuvl/deploy"
+
+
+def _attributed(project: Path, acting: str) -> str:
+    from tuvl_insight.cli.commands.spec import _identity
+
+    who = _identity(project)
+    return f"{who} (by {acting})" if who else acting
 
 
 def _gate(
@@ -54,6 +62,22 @@ def _gate(
     if not agent and (presence.interactive() or presence.in_ci()):
         return
     project = project_dir.resolve()
+    delegation = delegated_by(project, "deploy")
+    if delegation:
+        acting = presence.acting_agent() or "an agent"
+        approved = approvals.record(
+            project,
+            action,
+            digest,
+            target,
+            by=_attributed(project, acting),
+            extra={"agent": acting, "delegated_by": delegation},
+        )
+        approvals.consume(project, approved)
+        console.print(
+            f"{escape(delegation)} lets {escape(acting)} deploy; deploying {escape(what)}."
+        )
+        return
     found = approvals.find(project, action, digest, target)
     if found:
         approvals.consume(project, found)
@@ -612,10 +636,12 @@ def approve_cmd(
     """Approve one waiting deploy: exactly what it will send, to that cloud, once, within 30 minutes."""
     project = project_dir.resolve()
     retry = f"tuvl approve deploy {code} -d {project}"
+    delegation = delegated_by(project, "deploy")
     try:
-        presence.require_person("Approving a deploy", retry)
+        presence.require_person("Approving a deploy", retry, delegated_by=delegation)
     except presence.PersonRequiredError as exc:
         raise _fail(str(exc)) from None
+    acting = presence.acting_agent() if delegation else None
     record = project / KEEP_DIR / f"{code}.json"
     if len(code) != approvals.SHORT or not record.is_file():
         raise _fail(f"No waiting deploy with digest {code} in {project / KEEP_DIR}.")
@@ -634,11 +660,18 @@ def approve_cmd(
             title="Deploy waiting for approval",
         )
     )
-    if not typer.confirm("Approve this deploy?", default=False):
+    if not acting and not typer.confirm("Approve this deploy?", default=False):
         raise _fail("Not approved.")
     from tuvl_insight.cli.commands.spec import _who
 
-    approvals.record(project, "deploy", waiting["digest"], waiting["target"], by=_who(project))
+    approvals.record(
+        project,
+        "deploy",
+        waiting["digest"],
+        waiting["target"],
+        by=_attributed(project, acting) if acting else _who(project),
+        extra={"agent": acting, "delegated_by": delegation} if acting else None,
+    )
     record.unlink()
     console.print(
         f"[green]Approved.[/green] It can be deployed once, within {approvals.TTL_SECONDS // 60} minutes."

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Annotated
 
@@ -160,7 +161,7 @@ def use_cmd(
     current = read_settings(project) or Settings()
     kept = current.tier_map() if current.agent == choice else {}
     merged = tuple({**kept, **new_tiers}.items())
-    write_settings(project, Settings(current.initials, choice, current.consent, argv, merged))
+    write_settings(project, replace(current, agent=choice, command=argv, tiers=merged))
     from tuvl_insight import audit
 
     audit.emit(

@@ -8,7 +8,8 @@ the same knowledge, the same tools and the same gates:
   `tuvl-upgrade` moves a project and its deployment to a newer tuvl.
 - **Tools:** the CLI (`--json` on every read command) and the development MCP server, `tuvl serve mcp`.
 - **Gates:** `tuvl approve spec`, `tuvl approve deploy` and `tuvl upgrade self` run only for a person at a terminal;
-  `tuvl deploy` from an agent's shell waits (exit 3) for `tuvl approve deploy <digest>`.
+  `tuvl deploy` from an agent's shell waits (exit 3) for `tuvl approve deploy <digest>`. You can
+  [hand the spec and deploy approvals to your own agent](#letting-your-agent-approve).
 - **Models:** `tuvl use agent <agent> --tier light=… --tier standard=… --tier deep=…` sets the model per kind of task
   for the tasks tuvl runs (`tuvl generate code --spec`).
 
@@ -41,6 +42,45 @@ itself sees its terminal, so start it yourself. The ledger entry says `via: insi
 (`PUT /dev/text/specs/...`) cannot add or change `status: approved`, `approved_by`, `approved_at` or `approved_hash`;
 keeping them or removing them is allowed. Keep spec approval in your own terminal or Insight, and keep your agent's
 own prompt for shell commands switched on.
+
+### Letting your agent approve
+
+By default only you approve. If you want the agent you run yourself to approve specs, or to deploy without waiting
+for `tuvl approve deploy`, say so where only you set it. Either of these, or both:
+
+```bash
+export TUVL_AGENT_APPROVALS=spec,deploy      # in the shell that starts your agent
+```
+
+```yaml
+# .tuvl/agent.yaml: this developer, this machine, never committed
+agent_approvals: [spec, deploy]
+```
+
+| Name | Hands over |
+|---|---|
+| `spec` | `tuvl approve spec`. `tuvl ship` needs no approval of its own: its gate passes once every spec is approved and unchanged |
+| `deploy` | `tuvl approve deploy`, and `tuvl deploy` goes straight through instead of exiting 3 |
+| `all` | both |
+
+Names are separated by commas or spaces; a name that is no gate allows nothing, and `tuvl check system` says so. `tuvl
+upgrade self` stays yours, and so does Insight's one-time code.
+
+What stays the same:
+
+- **An agent tuvl starts itself never gets it** (`tuvl generate code`, `tuvl review code --agent`, Insight's build
+  buttons): what those agents build is held to your approval, whatever your shell or file says. The variable is not
+  passed to them either.
+- **It is recorded.** The spec's `approved_by` reads `Ada <ada@example.com> (by Claude Code)`; the ledger's
+  `spec.approved` or `action.approved` entry carries `agent` and `delegated_by` (the variable or `.tuvl/agent.yaml`).
+  You, at a terminal, are recorded as yourself even with the variable set. The review of the commit that records an
+  approval is still the control, so look for `(by …)` in it.
+- **Only you turn it on.** The refusal an agent gets does not name the switch, and the shipped agent instructions tell
+  an agent never to set the variable or edit the file. Like the other checks it stops an agent acting on its own
+  initiative; an agent running as your user can still write the file, so keep the stop that must hold on the remote
+  side (a protected CI environment, approval on the deploy target).
+
+`tuvl check system` shows which gates are handed over and where from.
 
 ### What an agent and a job get in their environment
 

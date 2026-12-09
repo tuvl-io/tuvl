@@ -463,6 +463,8 @@ def new_cmd(
 
 
 def _initials(project: Path, given: str | None) -> str:
+    from dataclasses import replace
+
     from tuvl_insight.coding_agents import Settings, read_settings, valid_initials, write_settings
 
     settings = read_settings(project)
@@ -474,7 +476,7 @@ def _initials(project: Path, given: str | None) -> str:
             )
             raise typer.Exit(2)
         if settings is None or not settings.initials:
-            write_settings(project, Settings(given, settings.agent if settings else "none"))
+            write_settings(project, replace(settings or Settings(), initials=given))
         return given
     if settings is None or not settings.initials:
         console.print(
@@ -854,11 +856,20 @@ def blocking_findings(project: Path, file: Path) -> list[Any]:
     return [e for r in check_project(project, [file]) for e in r.errors if e.code != "S017"]
 
 
-def approve_spec(project: Path, file: Path, *, force: bool = False, via: str = "cli") -> State:
+def approve_spec(
+    project: Path,
+    file: Path,
+    *,
+    force: bool = False,
+    via: str = "cli",
+    agent: str | None = None,
+    delegated_by: str | None = None,
+) -> State:
     """Approve *file* under the person's git identity and record ``spec.approved``; returns its state.
 
     Does not ask whether a person is present: the caller does (the terminal for the CLI, the dev key
-    and the local address for Insight). The project's configuration must already be loaded.
+    and the local address for Insight). *agent* names who ran the approval when a person delegated it
+    (*delegated_by*): the front matter and the ledger say so. The project's configuration must already be loaded.
     """
     from tuvl_insight.spec import lifecycle
 
@@ -899,7 +910,9 @@ def approve_spec(project: Path, file: Path, *, force: bool = False, via: str = "
             "Cannot tell who you are. Set git user.name, or your initials with "
             "`tuvl import idea --initials XX`."
         )
-    file.write_text(lifecycle.approve(text, by=who))
+    by = f"{who} (by {agent})" if agent else who
+    delegation: dict[str, Any] = {"agent": agent, "delegated_by": delegated_by} if agent else {}
+    file.write_text(lifecycle.approve(text, by=by))
     lifecycle.refresh_plan_hash(project, file)
     lifecycle.sync_idea_links(project)
     state = lifecycle.state_of(file.read_text())
@@ -908,10 +921,11 @@ def approve_spec(project: Path, file: Path, *, force: bool = False, via: str = "
         "spec.approved",
         file,
         "approve spec",
-        detail=who,
+        detail=by,
         approved_hash=state.approved_hash,
         forced=force,
         via=via,
+        **delegation,
     )
     return state
 
@@ -928,18 +942,25 @@ def approve_cmd(
 ) -> None:
     """Approve a spec: record who, when and a hash of the body. Any later edit makes it a draft again."""
     from tuvl.contract import presence
+    from tuvl_insight.coding_agents import delegated_by
 
     project = project_dir.resolve()
+    delegation = delegated_by(project, "spec")
     try:
-        presence.require_person("Approving a spec", f"tuvl approve spec {spec} -d {project}")
+        presence.require_person(
+            "Approving a spec", f"tuvl approve spec {spec} -d {project}", delegated_by=delegation
+        )
     except presence.PersonRequiredError as exc:
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(1) from None
+    agent = presence.acting_agent() if delegation else None
     file = _resolve(project, spec)
     if not force:
         _load(project)
     try:
-        state = approve_spec(project, file, force=force, via="cli")
+        state = approve_spec(
+            project, file, force=force, via="cli", agent=agent, delegated_by=delegation
+        )
     except SpecApprovalError as exc:
         console.print(f"[red]{escape(str(exc))}[/red]")
         for line in exc.findings:

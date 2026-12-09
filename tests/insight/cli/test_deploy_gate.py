@@ -111,3 +111,86 @@ def test_approve_spec_refuses_without_a_terminal(
     result = CliRunner().invoke(app, ["S1", "-d", str(tmp_path)])
     assert result.exit_code == 1
     assert "person at a terminal" in result.output
+
+
+def _events(project: Path, kind: str) -> list[dict]:
+    from tuvl_insight import audit
+
+    return [e for e in audit.read_events(project) if e["kind"] == kind]
+
+
+def test_an_agent_deploys_directly_when_its_person_allowed_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDECODE", "1")
+    monkeypatch.setattr(
+        "tuvl_insight.cli.commands.spec._identity", lambda _p: "Pat <pat@example.com>"
+    )
+    archive = _archive(tmp_path)
+    with pytest.raises(typer.Exit):
+        _gate(tmp_path, archive)
+
+    monkeypatch.setenv("TUVL_AGENT_APPROVALS", "deploy")
+    _gate(tmp_path, archive)
+    approved = _events(tmp_path, "action.approved")[-1]
+    assert approved["detail"] == "Pat <pat@example.com> (by Claude Code)"
+    assert approved["refs"]["agent"] == "Claude Code"
+    assert approved["refs"]["delegated_by"] == "TUVL_AGENT_APPROVALS"
+    assert _events(tmp_path, "action.consumed")
+    assert approvals.find(tmp_path, "deploy", approvals.digest_file(archive), TARGET) is None
+
+
+def test_the_project_setting_lets_a_process_without_a_terminal_deploy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tuvl_insight.coding_agents import Settings, write_settings
+
+    monkeypatch.setattr(presence, "interactive", lambda: False)
+    archive = _archive(tmp_path)
+    with pytest.raises(typer.Exit):
+        _gate(tmp_path, archive)
+    write_settings(tmp_path, Settings("SK", "none", agent_approvals=("deploy",)))
+    _gate(tmp_path, archive)
+    refs = _events(tmp_path, "action.approved")[-1]["refs"]
+    assert (
+        refs["agent"] == "a process with no terminal" and refs["delegated_by"] == ".tuvl/agent.yaml"
+    )
+
+
+@pytest.mark.parametrize(
+    ("allowed", "marker"),
+    [("spec", "CLAUDECODE"), ("all", "TUVL_AGENT_SESSION")],
+)
+def test_a_deploy_still_waits_unless_it_was_named_for_this_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, allowed: str, marker: str
+) -> None:
+    monkeypatch.setenv(marker, "1")
+    monkeypatch.setenv("TUVL_AGENT_APPROVALS", allowed)
+    with pytest.raises(typer.Exit) as stop:
+        _gate(tmp_path, _archive(tmp_path))
+    assert stop.value.exit_code == deploy.WAITING
+    assert not _events(tmp_path, "action.approved")
+
+
+def test_a_delegated_agent_approves_a_waiting_deploy_without_a_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDECODE", "1")
+    monkeypatch.setattr(
+        "tuvl_insight.cli.commands.spec._identity", lambda _p: "Pat <pat@example.com>"
+    )
+    monkeypatch.setattr("tuvl_insight.cli.commands.spec._who", lambda _p: "Pat <pat@example.com>")
+    archive = _archive(tmp_path)
+    code = approvals.short(approvals.digest_file(archive))
+    with pytest.raises(typer.Exit):
+        _gate(tmp_path, archive)
+
+    app = typer.Typer()
+    app.command()(deploy.approve_cmd)
+    assert CliRunner().invoke(app, [code, "-d", str(tmp_path)]).exit_code == 1
+    monkeypatch.setenv("TUVL_AGENT_APPROVALS", "deploy")
+    approved = CliRunner().invoke(app, [code, "-d", str(tmp_path)])
+    assert approved.exit_code == 0, approved.output
+    event = _events(tmp_path, "action.approved")[-1]
+    assert event["detail"] == "Pat <pat@example.com> (by Claude Code)"
+    assert event["refs"]["delegated_by"] == "TUVL_AGENT_APPROVALS"
