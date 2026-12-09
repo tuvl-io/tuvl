@@ -143,6 +143,9 @@ spec:
   local_login: "off"                 # default; "admins" or "all" re-open /auth/token
 ```
 
+The issuer can be a `${VAR}` (checked when the file loads). In Insight, Federation → **+** → *tuvl central IAM*
+writes this file: the issuer, the client and its secret, the role options and local sign-in.
+
 Set `TUVL_OAUTH_BASE_URL` to the application's public address (the redirect is
 `{TUVL_OAUTH_BASE_URL}/auth/oauth/central/callback`) and `TUVL_OAUTH_UI_REDIRECT_URL` to the page that takes
 the token from the URL fragment, as for any federation provider ([Authentication](auth.md#5-federation-providers)).

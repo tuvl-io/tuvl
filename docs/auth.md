@@ -177,7 +177,7 @@ metadata:
   name: google              # matches /auth/oauth/google/…
 enabled: true
 spec:
-  provider: google          # google | github | microsoft | custom
+  provider: google          # google | github | microsoft | custom | tuvl
   client_id: ${GOOGLE_CLIENT_ID}
   client_secret: ${GOOGLE_CLIENT_SECRET}
   # Optional: auth_url / token_url / userinfo_url / scope overrides
@@ -188,14 +188,14 @@ spec:
   # pkce: true                 # S256; on by default for google and microsoft, off for github
 ```
 
-`${VAR}` references are resolved from the environment at load time (`${VAR:default}` supports defaults); a provider whose variables are unset is skipped with a warning. Built-in URL defaults exist for Google, GitHub, and Microsoft. A legacy fallback reads `TUVL_OAUTH_<PROVIDER>_CLIENT_ID` / `_CLIENT_SECRET` settings when no YAML exists for a built-in provider.
+`${VAR}` references are resolved from the environment at load time (`${VAR:default}` supports defaults); a provider whose variables are unset is skipped with a warning. Built-in URL defaults exist for Google, GitHub, and Microsoft. A `custom` provider has none: it needs `auth_url`, `token_url`, `userinfo_url` and `scope` (the admin API refuses one without them, and a file without them answers `501` at sign-in). A legacy fallback reads `TUVL_OAUTH_<PROVIDER>_CLIENT_ID` / `_CLIENT_SECRET` settings when no YAML exists for a built-in provider.
 
 The flow is OAuth 2.0 authorization-code:
 
 1. `GET /auth/oauth/{provider}/start` — stores a one-time `state` (with a PKCE verifier where the provider takes one), sets the browser cookie below, redirects to the IdP.
 2. `GET /auth/oauth/{provider}/callback` — consumes the state, checks the cookie, exchanges the code (sending the PKCE `code_verifier`), fetches the user profile, and upserts an IAM user keyed by `(federated_provider, federated_sub)`.
 
-**The callback belongs to the browser that started it.** `start` sets `tuvl_oauth_state`, a short-lived (10 minutes) `HttpOnly`, `SameSite=Lax` cookie (`Secure` when `TUVL_OAUTH_BASE_URL` is https, scoped to `/auth/oauth`) holding a hash of the state, and the callback refuses a state whose cookie is missing or different (`400`, and the state is spent). Without it a link someone else started could be finished in a victim's browser, signing the victim in as the attacker. `TUVL_OAUTH_STATE_COOKIE=false` turns the check off for a client that cannot keep cookies between the two requests (it is also what a device flow does without). **PKCE** (S256) is on by default for Google and Microsoft and off for GitHub unless the file says `pkce: true`; set `pkce: false` for a custom provider that rejects it.
+**The callback belongs to the browser that started it.** `start` sets `tuvl_oauth_state`, a short-lived (10 minutes) `HttpOnly`, `SameSite=Lax` cookie (`Secure` when `TUVL_OAUTH_BASE_URL` is https, scoped to `/auth/oauth`) holding a hash of the state, and the callback refuses a state whose cookie is missing or different (`400`, and the state is spent). Without it a link someone else started could be finished in a victim's browser, signing the victim in as the attacker. `TUVL_OAUTH_STATE_COOKIE=false` turns the check off for a client that cannot keep cookies between the two requests (it is also what a device flow does without). **PKCE** (S256) is on by default for Google and Microsoft and off for GitHub unless the file says `pkce: true`; set `pkce: false` for a custom provider that rejects it. A `tuvl` provider always uses it: the central IAM requires it, and the admin API refuses `pkce: false` there.
 
 **Where the state lives.** In Redis when a `type: redis` datasource is deployed and reachable, otherwise in `tuvl_system_oauth_states` in the primary database; either way a callback may land on a different worker or replica than the start. A state and a device handle are single-use (one `GETDEL`-style step in Redis, one `DELETE ... RETURNING` in Postgres), expire after 10 minutes, and expired rows are removed whenever a new one is stored.
 
@@ -220,7 +220,7 @@ Tick **Enable Device Flow** on the GitHub OAuth app. `tuvl register project` and
 
 **A central tuvl IAM** is `provider: tuvl` with its `issuer`: discovery, ID-token checks, roles the IAM manages, refresh against the IAM and local sign-in turned off are described in [Single sign-on](sso.md). The other side, one tuvl app serving as the OpenID provider for the others, is there too.
 
-Provider YAMLs can be managed at runtime via `/auth/admin/federation` (list/get/put/delete, `iam:admin` required). A `PUT` is checked against the document's shape (`kind`, `metadata.name` equal to the URL name, known fields only, `spec.provider` one of `google | github | microsoft | custom | tuvl`, `client_id` and `client_secret` present, endpoint URLs `https://` (plain `http://` only to `localhost`), `allowed_users` for GitHub only) and answers `400` with what is wrong, writing nothing. `client_secret` is redacted (`***`) in read responses, and a `PUT` that sends `***` back keeps the secret that is stored, so an admin screen can edit a provider without ever seeing its secret. The files are local to the replica that served the request: with several replicas, make a change in the image or the mounted config, not through this API. Federation logs name the user by id, never by email.
+Provider YAMLs can be managed at runtime via `/auth/admin/federation` (list/get/put/delete, `iam:admin` required). A `PUT` is checked against the document's shape (`kind`, `metadata.name` equal to the URL name, known fields only, `spec.provider` one of `google | github | microsoft | custom | tuvl`, `client_id` and `client_secret` present, endpoint URLs `https://` (plain `http://` only to `localhost`), a `custom` provider's three endpoints and scope, `allowed_users` for GitHub only, an `issuer` for `tuvl` that is an address or a `${VAR}`, checked when the provider loads) and answers `400` with what is wrong, writing nothing. `client_secret` is redacted (`***`) in read responses, and a `PUT` that sends `***` back keeps the secret that is stored, so an admin screen can edit a provider without ever seeing its secret. The files are local to the replica that served the request: with several replicas, make a change in the image or the mounted config, not through this API. Federation logs name the user by id, never by email.
 
 ---
 
