@@ -72,3 +72,35 @@ async def test_storage_files_are_editable_as_text(
     assert saved.status_code == 200
     assert (tmp_path / "storage" / "new.yaml").read_text() == body
     assert "new.yaml" in (await client.get("/dev/text/storage")).json()
+
+
+async def test_a_store_the_engine_cannot_load_is_refused_not_saved(
+    client: httpx.AsyncClient, tmp_path: Path
+) -> None:
+    before = (tmp_path / "storage" / "files.yaml").read_text()
+    literal = (
+        "kind: Storage\nversion: v1\nmetadata: { name: files }\n"
+        "spec: { provider: s3, bucket: b, access_key: AKIA-LITERAL }\n"
+    )
+    refused = await client.put(
+        "/dev/text/storage/files.yaml", content=literal, headers={"content-type": "text/plain"}
+    )
+    assert refused.status_code == 422
+    assert "access_key must be an ${ENV_VAR} reference" in refused.json()["detail"]
+    assert (tmp_path / "storage" / "files.yaml").read_text() == before
+
+    nameless = "kind: Storage\nversion: v1\nspec: { provider: local }\n"
+    refused = await client.put(
+        "/dev/text/storage/files.yaml", content=nameless, headers={"content-type": "text/plain"}
+    )
+    assert refused.status_code == 422 and "metadata.name" in refused.json()["detail"]
+
+    fixed = (
+        "kind: Storage\nversion: v1\nmetadata: { name: bad }\nspec: { provider: s3, bucket: b }\n"
+    )
+    saved = await client.put(
+        "/dev/text/storage/bad.yaml", content=fixed, headers={"content-type": "text/plain"}
+    )
+    assert saved.status_code == 200
+    rows = {r["name"]: r for r in (await client.get("/dev/storage")).json()}
+    assert rows["bad"]["error"] is None

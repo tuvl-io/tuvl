@@ -21,9 +21,15 @@ release below is the current one.
   terminal. An agent that tuvl starts itself never gets the approvals. The spec's `approved_by` ends in
   `(by Claude Code)`, the ledger entry names the agent and where the permission came from, and `tuvl check system`
   lists the gates handed over. See [Coding agents](docs/coding-agents.md#letting-your-agent-approve).
+- **Insight → Storage creates and edits stores with a form**, as the other configuration pages do: provider,
+  location, credentials (`${ENV_VAR}` references) and options, with the file's YAML beside it and **Advanced** to edit
+  the YAML as text. A save from the form rewrites only what changed, so the file's comments stay. A file that is not
+  YAML opens in a text editor with its error, where the page used to say only to fix it in `storage/`.
 
 ### Fixed
 
+- The dev API refuses to save a `storage/` file the engine could not load (`PUT /dev/text/storage/…`), with the
+  reason, instead of writing it and leaving `tuvl dev` unable to restart.
 - `tuvl import idea --initials` no longer drops the consent, the generic command and the models from an existing
   `.tuvl/agent.yaml` when it adds the initials.
 

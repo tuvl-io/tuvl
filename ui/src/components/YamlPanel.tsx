@@ -8,6 +8,8 @@ interface YamlPanelProps {
   obj: object
   /** What the editor starts from when "Advanced" is opened (defaults to `obj`). */
   seedObj?: object
+  /** The file as it is, comments included: shown, and what "Advanced" starts from, in place of `obj`'s YAML. */
+  text?: string
   editable?: boolean
   title?: string
   saveLabel?: string
@@ -18,7 +20,8 @@ interface YamlPanelProps {
   onParsed: (doc: unknown) => void
   /** Returns a message when the parsed document must not be saved yet. */
   validate?: (doc: unknown) => string | null
-  onSave: () => Promise<void>
+  /** Called with the text in the editor. */
+  onSave: (rawYaml: string) => Promise<void>
   savePending: boolean
   saveError: string | null
 }
@@ -27,6 +30,7 @@ interface YamlPanelProps {
 export function YamlPanel({
   obj,
   seedObj,
+  text,
   editable = true,
   title = 'YAML',
   saveLabel = 'Save',
@@ -45,7 +49,7 @@ export function YamlPanel({
   const originalYamlRef = useRef('')
 
   const handleEnterAdvanced = () => {
-    const seed = dump(seedObj ?? obj, { lineWidth: -1 })
+    const seed = text ?? dump(seedObj ?? obj, { lineWidth: -1 })
     originalYamlRef.current = seed
     setRawYaml(seed)
     setParseError(null)
@@ -83,10 +87,10 @@ export function YamlPanel({
       }
     }
     setValidationError(null)
-    await onSave()
+    await onSave(rawYaml)
   }
 
-  const previewYaml = advanced ? rawYaml : dump(obj, { lineWidth: -1 })
+  const previewYaml = advanced ? rawYaml : text ?? dump(obj, { lineWidth: -1 })
   const displayError = parseError || validationError || saveError
 
   return (
