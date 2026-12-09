@@ -115,11 +115,15 @@ def unknown_spec_fields(data: Any) -> list[str]:
     return sorted(set(spec) - _SPEC_FIELDS) if isinstance(spec, dict) else []
 
 
-def provider_problems(data: Any, *, name: str | None = None, strict: bool = False) -> list[str]:
+def provider_problems(
+    data: Any, *, name: str | None = None, strict: bool = False, as_written: bool = False
+) -> list[str]:
     """What is wrong with a federation provider document, one sentence each (empty: usable).
 
     Without *strict* only what makes a provider unusable or silently locks everyone out is checked, so a
-    file that worked before keeps loading. With it (the admin API) the whole shape is checked.
+    file that worked before keeps loading. With it (the admin API) the whole shape is checked. *as_written*
+    is the document before its ``${VAR}`` references are read: an issuer given as one is checked when the
+    provider loads.
     """
     problems: list[str] = []
     if not isinstance(data, dict):
@@ -132,7 +136,10 @@ def provider_problems(data: Any, *, name: str | None = None, strict: bool = Fals
             "handle, so it would refuse everyone); use allowed_domains"
         )
     if spec_map.get("provider") == "tuvl":
-        if not _is_endpoint(spec_map.get("issuer")):
+        issuer = spec_map.get("issuer")
+        if not _is_endpoint(issuer) and not (
+            as_written and isinstance(issuer, str) and _ENV_PATTERN.search(issuer)
+        ):
             problems.append("spec.issuer (the tuvl provider's https:// address) is required")
         for key in ("publish_roles", "sync_roles"):
             if key in spec_map and not isinstance(spec_map[key], bool):
@@ -169,6 +176,16 @@ def provider_problems(data: Any, *, name: str | None = None, strict: bool = Fals
     for key in ("auth_url", "token_url", "userinfo_url"):
         if key in spec and not _is_endpoint(spec[key]):
             problems.append(f"spec.{key} must be an https:// address")
+    if spec.get("provider") == "custom":
+        # no built-in addresses or scope: sign-in would fail on the first one missing
+        missing = [k for k in ("auth_url", "token_url", "userinfo_url", "scope") if k not in spec]
+        if isinstance(spec.get("scope"), str) and not spec["scope"].strip():
+            missing.append("scope")
+        problems.extend(f"spec.{key} is required for provider: custom" for key in missing)
+    if spec.get("provider") == "tuvl" and spec.get("pkce") is False:
+        problems.append(
+            "spec.pkce cannot be false for provider: tuvl: the central IAM requires PKCE"
+        )
     for key in ("scope", "tenant_id", "default_role"):
         if key in spec and not isinstance(spec[key], str):
             problems.append(f"spec.{key} must be text")

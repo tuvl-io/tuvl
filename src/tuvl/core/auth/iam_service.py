@@ -1358,7 +1358,7 @@ async def save_federation_provider(name: str, body: dict) -> None:
             f"Use the provider name, not a file name: '{name.rsplit('.', 1)[0]}' is stored as "
             f"federation/{name.rsplit('.', 1)[0]}.yaml."
         )
-    problems = provider_problems(body, name=name, strict=True)
+    problems = provider_problems(body, name=name, strict=True, as_written=True)
     if problems:
         raise ValidationError("; ".join(problems))
     clash = await run_in_threadpool(_other_file_defining, name, path)

@@ -10,12 +10,53 @@ release below is the current one.
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- **You can hand the spec and deploy approvals to the coding agent you run yourself.** Set
+  `TUVL_AGENT_APPROVALS=spec,deploy` in the shell that starts the agent, or `agent_approvals: [spec, deploy]` in
+  `.tuvl/agent.yaml` (this developer's file, never committed). `tuvl approve spec` and `tuvl approve deploy` then run for
+  that agent, and `tuvl deploy` goes straight through instead of exiting 3. The default is unchanged: a person at a
+  terminal. An agent that tuvl starts itself never gets the approvals. The spec's `approved_by` ends in
+  `(by Claude Code)`, the ledger entry names the agent and where the permission came from, and `tuvl check system`
+  lists the gates handed over. See [Coding agents](docs/coding-agents.md#letting-your-agent-approve).
+- **Insight → Storage creates and edits stores with a form**, as the other configuration pages do: provider,
+  location, credentials (`${ENV_VAR}` references) and options, with the file's YAML beside it and **Advanced** to edit
+  the YAML as text. A save from the form rewrites only what changed, so the file's comments stay. A file that is not
+  YAML opens in a text editor with its error, where the page used to say only to fix it in `storage/`.
+
+### Fixed
+
+- The dev API refuses to save a `storage/` file the engine could not load (`PUT /dev/text/storage/…`), with the
+  reason, instead of writing it and leaving `tuvl dev` unable to restart.
+- `tuvl import idea --initials` no longer drops the consent, the generic command and the models from an existing
+  `.tuvl/agent.yaml` when it adds the initials.
+- **Insight → Federation asks each provider type for what it takes.** A new provider no longer keeps Google's name,
+  placeholders and scope when another type is chosen (a GitHub provider was saved with Google's scope). `tuvl` (a
+  central IAM) shows its issuer, its client at the IAM, sync roles, publish roles and local sign-in, and none of the
+  scope, address and PKCE settings it does not use; a custom provider asks for its three endpoints and a scope;
+  Microsoft for its tenant; Google, GitHub and Microsoft show their built-in addresses and scope as the values an
+  override replaces. Fields a file holds that its type does not use are named, and left out when it is saved.
+- The federation admin API (`PUT /auth/admin/federation/{name}`) refuses a `custom` provider without `auth_url`,
+  `token_url`, `userinfo_url` and `scope`, and `pkce: false` for `provider: tuvl`. A `custom` file without them
+  answers `501` (not configured) at sign-in instead of `500`, and a `tuvl` provider always uses PKCE, which the central
+  IAM requires.
+- An issuer given as a `${VAR}` is accepted by the admin API and by `tuvl validate`; it is checked when the provider
+  loads, once the variable is read.
+
+---
+
 ## [2.2.0-beta.1] — 2026-12-08
 
 **A beta of 2.2.0, to try on real projects before the release.** `tuvl` and `tuvl-insight` release together as
 `2.2.0b1`. Install it by pinning both packages (a plain `pip install tuvl` keeps 2.1.1). To bring a project from 2.0.x or
-2.1.x, read the lists below for every version you pass, or let the `tuvl-upgrade` skill guide your coding agent
-(`tuvl update skills` adds it to a project).
+2.1.x, run `tuvl upgrade project --to 2.2.0b1 --check` with the new tuvl: it reports which points of the lists below
+apply, with the file and line, and applies the automatic ones. The `tuvl-upgrade` skill guides a coding agent through the
+rest (`tuvl update skills` adds it to a project).
+
+**`@tuvl/client` 2.2.0-beta.1** goes with this beta (`npm install @tuvl/client@beta`): `getMe()` types the profile that
+`GET /auth/me` now returns. Its 2.1.1 keeps working against a 2.2 server.
 
 **One tuvl application can be the sign-in for all the others.** With `TUVL_OIDC_ISSUER` set it is an OpenID
 provider: applications built with tuvl (and other OpenID Connect clients) sign their users in through it, publish their

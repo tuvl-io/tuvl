@@ -235,6 +235,33 @@ async def test_pkce_can_be_turned_off_for_a_provider(api) -> None:
     assert "code_verifier" not in provider.token_posts[-1][1]
 
 
+async def test_a_tuvl_provider_always_uses_pkce() -> None:
+    FEDERATION_REGISTRY["central"] = {"spec": {"provider": "tuvl", "pkce": False}}
+    try:
+        assert federation._pkce_enabled("central")
+    finally:
+        del FEDERATION_REGISTRY["central"]
+
+
+async def test_a_custom_provider_without_its_scope_is_not_fully_configured(api) -> None:
+    client, _, _ = api
+    FEDERATION_REGISTRY["sso"] = {
+        "spec": {
+            "provider": "custom",
+            "client_id": "cid",
+            "client_secret": "csecret",
+            "auth_url": "https://idp.example.com/authorize",
+            "token_url": "https://idp.example.com/token",
+            "userinfo_url": "https://idp.example.com/userinfo",
+        }
+    }
+    res = await client.get("/auth/oauth/sso/start", follow_redirects=False)
+    assert res.status_code == 501 and "spec.scope missing" in res.json()["detail"]
+    FEDERATION_REGISTRY["sso"]["spec"]["scope"] = "openid email"
+    _, params = await start(client, "sso")
+    assert params["scope"] == "openid email"
+
+
 # ── Microsoft, and a provider whose name is not its type ──────────────────────
 
 

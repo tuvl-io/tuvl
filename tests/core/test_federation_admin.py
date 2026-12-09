@@ -98,6 +98,13 @@ def broken(**change: Any) -> dict[str, Any]:
         (broken(spec__allowed_users=["someone"]), "allowed_users"),
         (broken(spec__allowed_domains="example.com"), "allowed_domains"),
         (broken(spec__pkce="yes"), "pkce"),
+        (broken(spec__provider="custom"), "auth_url is required for provider: custom"),
+        (broken(spec__provider="tuvl"), "issuer"),
+        (broken(spec__provider="tuvl", spec__issuer="iam.example.com"), "issuer"),
+        (
+            broken(spec__provider="tuvl", spec__issuer="https://iam.example.com", spec__pkce=False),
+            "requires PKCE",
+        ),
         (broken(enabled="no"), "enabled"),
     ],
     ids=lambda v: v if isinstance(v, str) else "",
@@ -116,8 +123,33 @@ async def test_a_local_http_endpoint_is_allowed_for_development(folder) -> None:
             auth_url="http://localhost:9000/auth",
             token_url="http://127.0.0.1:9000/token",
             userinfo_url="http://localhost:9000/me",
+            scope="openid email",
         ),
     )
+
+
+async def test_a_custom_provider_needs_a_scope(folder) -> None:
+    urls = {
+        "auth_url": "https://idp.example.com/authorize",
+        "token_url": "https://idp.example.com/token",
+        "userinfo_url": "https://idp.example.com/userinfo",
+    }
+    for scope in ({}, {"scope": " "}):
+        with pytest.raises(ValidationError, match="spec.scope is required for provider: custom"):
+            await iam_service.save_federation_provider(
+                "acme", doc(provider="custom", **urls, **scope)
+            )
+    assert not (folder / "acme.yaml").exists()
+
+
+async def test_a_tuvl_issuer_can_be_an_environment_reference(folder, monkeypatch) -> None:
+    monkeypatch.setenv("CENTRAL_IAM", "https://iam.example.com")
+    await iam_service.save_federation_provider(
+        "acme", doc(provider="tuvl", issuer="${CENTRAL_IAM}", client_id="hr")
+    )
+    stored = yaml.safe_load((folder / "acme.yaml").read_text())
+    assert stored["spec"]["issuer"] == "${CENTRAL_IAM}"
+    assert FEDERATION_REGISTRY["acme"]["spec"]["issuer"] == "https://iam.example.com"
 
 
 async def test_allowed_users_is_for_github_only(folder) -> None:

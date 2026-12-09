@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient, useQueries } from '@tanstack/react-query'
 import {
+  ApiError,
   fetchFilesIndex,
   fetchFile,
   fetchModel,
@@ -294,8 +295,14 @@ export function useRevokeRole() {
 
 // ── Federation ────────────────────────────────────────────────────────────────
 
+/** A save restarts tuvl dev: a read that reaches no server is tried again until it is back; an answer is final. */
+const throughRestart = {
+  retry: (count: number, error: Error) => count < 5 && !(error instanceof ApiError && error.status < 500),
+  retryDelay: (attempt: number) => 1000 * (attempt + 1),
+}
+
 export function useFederationProviders() {
-  return useQuery({ queryKey: keys.federationProviders, queryFn: fetchFederationProviders })
+  return useQuery({ queryKey: keys.federationProviders, queryFn: fetchFederationProviders, ...throughRestart })
 }
 
 export function useFederationProvider(name: string) {
@@ -303,6 +310,7 @@ export function useFederationProvider(name: string) {
     queryKey: keys.federationProvider(name),
     queryFn: () => fetchFederationProvider(name),
     enabled: !!name,
+    ...throughRestart,
   })
 }
 

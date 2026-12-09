@@ -113,7 +113,10 @@ async def read_text(area: str, name: str) -> str:
     return path.read_text()
 
 
-@router.put("/text/{area}/{name:path}", summary="Write a file's text (YAML must parse)")
+@router.put(
+    "/text/{area}/{name:path}",
+    summary="Write a file's text (YAML must parse; a Storage file must be a store the engine can load)",
+)
 async def write_text(
     area: str, name: str, text: str = Body(..., media_type="text/plain")
 ) -> dict[str, Any]:
@@ -123,11 +126,24 @@ async def write_text(
             list(yaml.safe_load_all(text))
         except yaml.YAMLError as exc:
             raise HTTPException(422, f"YAML parse error: {exc}") from exc
+    if area == "storage":
+        _refuse_unloadable_store(text)
     if area == "specs":
         _refuse_new_approval(path, text)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
     return {"saved": str(path.relative_to(project_dir()))}
+
+
+def _refuse_unloadable_store(text: str) -> None:
+    """The engine does not start with a store it cannot load, so the file is refused as a YAML error is."""
+    from tuvl.storage import ConfigError, parse_store
+
+    try:
+        data = yaml.safe_load(text)
+        parse_store(data if isinstance(data, dict) else {})
+    except (yaml.YAMLError, ConfigError) as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 def _refuse_new_approval(path: Path, text: str) -> None:
