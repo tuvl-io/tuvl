@@ -10,6 +10,23 @@ release below is the current one.
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- **You can hand the spec and deploy approvals to the coding agent you run yourself.** Set
+  `TUVL_AGENT_APPROVALS=spec,deploy` in the shell that starts the agent, or `agent_approvals: [spec, deploy]` in
+  `.tuvl/agent.yaml` (this developer's file, never committed). `tuvl approve spec` and `tuvl approve deploy` then run for
+  that agent, and `tuvl deploy` goes straight through instead of exiting 3. The default is unchanged: a person at a
+  terminal. An agent that tuvl starts itself never gets the approvals. The spec's `approved_by` ends in
+  `(by Claude Code)`, the ledger entry names the agent and where the permission came from, and `tuvl check system`
+  lists the gates handed over. See [Coding agents](docs/coding-agents.md#letting-your-agent-approve).
+
+### Fixed
+
+- `tuvl import idea --initials` no longer drops the consent, the generic command and the models from an existing
+  `.tuvl/agent.yaml` when it adds the initials.
+
 ## [2.2.0-beta.1] — 2026-12-08
 
 **A beta of 2.2.0, to try on real projects before the release.** `tuvl` and `tuvl-insight` release together as

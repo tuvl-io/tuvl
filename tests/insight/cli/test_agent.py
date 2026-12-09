@@ -245,6 +245,20 @@ def test_doctor_agent_group(agent_bin, project: Path) -> None:
     assert os.path.exists(agent_bin.dir)
 
 
+def test_doctor_shows_the_gates_a_person_handed_to_their_agents(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tuvl_insight.doctor_groups import _approval_checks
+
+    assert _approval_checks(project) == []
+    monkeypatch.setenv("TUVL_AGENT_APPROVALS", "spec, specs")
+    write_settings(project, Settings("AL", "none", agent_approvals=("spec", "deploy")))
+    ok, typo = _approval_checks(project)
+    assert ok.status == "ok"
+    assert "spec (TUVL_AGENT_APPROVALS, .tuvl/agent.yaml); deploy (.tuvl/agent.yaml)" in ok.detail
+    assert typo.status == "warn" and "'specs' in TUVL_AGENT_APPROVALS" in typo.detail
+
+
 # ── tuvl init --ci ───────────────────────────────────────────────────────────
 
 

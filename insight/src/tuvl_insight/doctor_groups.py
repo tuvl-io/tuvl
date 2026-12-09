@@ -68,8 +68,46 @@ def skills_group(ctx: Context) -> list[Check]:
     return out
 
 
+def _approval_checks(project: Path) -> list[Check]:
+    """Shown only when a person handed a gate to their agents, or typed a name that is no gate."""
+    import os
+
+    from tuvl.contract import presence
+    from tuvl_insight.coding_agents import read_settings
+
+    settings = read_settings(project)
+    sources = {
+        presence.ALLOW_ENV: os.environ.get(presence.ALLOW_ENV, ""),
+        ".tuvl/agent.yaml": settings.agent_approvals if settings else (),
+    }
+    allowed: dict[str, list[str]] = {}
+    typos: list[str] = []
+    for where, value in sources.items():
+        for gate in sorted(presence.parse_gates(value)):
+            allowed.setdefault(gate, []).append(where)
+        typos += [f"'{name}' in {where}" for name in presence.unknown_gates(value)]
+    out: list[Check] = []
+    if allowed:
+        shown = "; ".join(f"{gate} ({', '.join(where)})" for gate, where in allowed.items())
+        out.append(Check("agent", "approvals", "ok", f"agents may approve: {shown}"))
+    if typos:
+        out.append(
+            Check(
+                "agent",
+                "approval names",
+                "warn",
+                f"no such gate: {', '.join(typos)}; use spec, deploy or all",
+            )
+        )
+    return out
+
+
 @group("agent", toolchain=True)
 def agent_group(ctx: Context) -> list[Check]:
+    return _agent_checks(ctx) + _approval_checks(ctx.project)
+
+
+def _agent_checks(ctx: Context) -> list[Check]:
     from tuvl_insight.coding_agents import detect, get, read_settings, runner
 
     settings = read_settings(ctx.project)
