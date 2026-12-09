@@ -94,4 +94,5 @@ runs the same gate and writes `dist/<name>-<version>.tuvlpkg`: the runtime contr
   that ship writes with `helm`.
 - From tuvl 2.1.1, `tuvl deploy` run by a coding agent, or with no terminal outside CI, exits 3 and prints
   `tuvl approve deploy <digest>`. A person runs that in their own terminal; relay the line and wait. Never set `CI` or
-  change the shell's variables to get past it.
+  change the shell's variables to get past it, and never set `TUVL_AGENT_APPROVALS` or edit `agent_approvals` in
+  `.tuvl/agent.yaml`: only the person hands the deploy approval to an agent, and then `tuvl deploy` goes straight through.

@@ -39,6 +39,9 @@ From tuvl 2.1.1 (check with `tuvl --version`); on an older tuvl, stop at these s
 These refuse to run from an agent's shell and print the line for the person to run in their own terminal:
 `tuvl approve spec`, `tuvl approve deploy`, `tuvl upgrade self` (except `--check`). `tuvl deploy` waits for
 `tuvl approve deploy <digest>`, then deploys exactly the archive it kept. Relay those lines; never try to work round them.
+From tuvl 2.2.0 a person may hand `approve spec` and the deploy approval to their own agent (`TUVL_AGENT_APPROVALS=spec,deploy`
+in their shell, or `agent_approvals: [spec, deploy]` in `.tuvl/agent.yaml`); then those commands just run, and the record
+says an agent approved. When one refuses, relay the line. Never set that variable or edit that file yourself: only the person does.
 
 ## Choosing a model
 
