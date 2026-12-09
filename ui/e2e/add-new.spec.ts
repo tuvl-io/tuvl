@@ -22,11 +22,11 @@ test('Storage: the empty panel starts a new store, and Cancel returns to it', as
   await page.goto('/insight/storage')
   await expect(page.getByText('No store declared')).toBeVisible() // the sample project declares none
   await page.getByRole('button', { name: '+ New Store', exact: true }).click()
-  await expect(page.getByLabel('Storage YAML')).toBeVisible()
+  await expect(page.getByLabel('Name', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Cancel' }).click()
   await expect(page.getByText('No store declared')).toBeVisible()
   await page.getByRole('button', { name: 'New store', exact: true }).click() // the + in the header
-  await expect(page.getByLabel('Storage YAML')).toBeVisible()
+  await expect(page.getByLabel('Name', { exact: true })).toBeVisible()
 })
 
 test('Models: the + and the empty panel are unchanged', async ({ page }) => {

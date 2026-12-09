@@ -10,6 +10,20 @@ release below is the current one.
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- **Insight → Storage creates and edits stores with a form**, as the other configuration pages do: provider,
+  location, credentials (`${ENV_VAR}` references) and options, with the file's YAML beside it and **Advanced** to edit
+  the YAML as text. A save from the form rewrites only what changed, so the file's comments stay. A file that is not
+  YAML opens in a text editor with its error, where the page used to say only to fix it in `storage/`.
+
+### Fixed
+
+- The dev API refuses to save a `storage/` file the engine could not load (`PUT /dev/text/storage/…`), with the
+  reason, instead of writing it and leaving `tuvl dev` unable to restart.
+
 ## [2.2.0-beta.1] — 2026-12-08
 
 **A beta of 2.2.0, to try on real projects before the release.** `tuvl` and `tuvl-insight` release together as

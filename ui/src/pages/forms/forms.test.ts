@@ -5,6 +5,8 @@ import { buildYaml as buildDatasource, dsToForm, yamlToDatasourceForm } from './
 import { DEFAULT_FEDERATION_FORM, configToForm as federationForm, formProblems, formToConfig } from './federation'
 import { buildYaml as buildModel, configToForm as modelForm, modelFileName } from './model'
 import { buildRedisYaml, yamlToRedisForm } from './redis'
+import { parseYaml } from '../../lib/yaml'
+import { DEFAULT_STORE_FORM, formProblems as storeProblems, formToStore, storeText, storeToForm } from './storage'
 
 describe('keepUnshown', () => {
   it('sets and removes the shown paths and keeps the rest', () => {
@@ -151,5 +153,80 @@ describe('model form', () => {
   it('names a new file as code generation does', () => {
     expect(modelFileName('PurchaseOrder')).toBe('purchase_order.yaml')
     expect(modelFileName('vendor')).toBe('vendor.yaml')
+  })
+})
+
+describe('storage form', () => {
+  const s3 = {
+    kind: 'Storage', version: 'v1', metadata: { name: 'invoices' },
+    spec: {
+      provider: 's3', bucket: 'acme', region: 'eu-west-1', endpoint: 'https://s3.example', path_style: true,
+      access_key: '${AWS_ACCESS_KEY_ID}', secret_key: '${AWS_SECRET_ACCESS_KEY}', prefix: 'invoices/',
+      readonly: true, max_object_bytes: 1048576, timeout: 12.5,
+    },
+  }
+
+  it('round-trips every key the form shows', () => {
+    expect(formToStore(storeToForm(s3))).toEqual(s3)
+  })
+
+  it('drops the keys of the provider it leaves and keeps the ones it does not show', () => {
+    const doc = { ...s3, metadata: { name: 'invoices', owner: 'finance' } }
+    const local = formToStore({ ...storeToForm(doc), provider: 'local' })
+    expect(local.metadata).toEqual({ name: 'invoices', owner: 'finance' })
+    expect(local.spec).toEqual({
+      provider: 'local', prefix: 'invoices/', readonly: true, max_object_bytes: 1048576, timeout: 12.5,
+    })
+  })
+
+  it('keeps a provider it does not know, and says so', () => {
+    const form = storeToForm({ metadata: { name: 'x' }, spec: { provider: 'oci', bucket: 'b' } })
+    expect(form.provider).toBe('oci')
+    expect(storeProblems(form)).toEqual(["Provider 'oci' is not one of local, s3, gcs, azure."])
+  })
+
+  it('refuses what the engine refuses', () => {
+    expect(storeProblems({ ...DEFAULT_STORE_FORM })).toEqual(['Name is required.'])
+    expect(storeProblems({ ...DEFAULT_STORE_FORM, name: '.hidden' }, true)[0]).toMatch(/^Name: letters/)
+    const s3form = { ...DEFAULT_STORE_FORM, name: 'x', provider: 's3' }
+    expect(storeProblems(s3form)).toEqual(['Bucket is required for S3 / compatible.'])
+    const literal = { ...s3form, spec: { ...s3form.spec, bucket: 'b', access_key: 'AKIA123', role_arn: 'arn:aws:iam::1:role/r' } }
+    expect(storeProblems(literal)).toEqual(['Access key must be an ${ENV_VAR} reference, not a literal.'])
+    expect(storeProblems({ ...DEFAULT_STORE_FORM, name: 'x', provider: 'azure' })).toEqual([
+      'Storage account is required for Azure Blob.',
+      'Container is required for Azure Blob.',
+    ])
+  })
+
+  const file = [
+    '# invoices from the ERP',
+    'kind: Storage',
+    'version: v1',
+    'metadata:',
+    '  name: invoices',
+    '  owner: finance',
+    'spec:',
+    '  provider: s3',
+    '  bucket: acme # the EU bucket',
+    '  region: eu-west-1',
+    '  access_key: ${AWS_ACCESS_KEY_ID}',
+    '',
+  ].join('\n')
+
+  it('rewrites only what changed, so comments and other keys stay', () => {
+    const form = storeToForm(parseYaml(file))
+    const out = storeText({ ...form, spec: { ...form.spec, region: 'eu-central-1', access_key: '' } }, file)
+    expect(out).toContain('# invoices from the ERP')
+    expect(out).toContain('bucket: acme # the EU bucket')
+    expect(out).toContain('region: eu-central-1')
+    expect(out).toContain('owner: finance')
+    expect(out).not.toContain('access_key')
+    expect(storeText(form, file)).toBe(file)
+  })
+
+  it('writes a new store from the form', () => {
+    expect(parseYaml(storeText({ ...DEFAULT_STORE_FORM, name: 'files' }))).toEqual({
+      kind: 'Storage', version: 'v1', metadata: { name: 'files' }, spec: { provider: 'local', root: './data/storage' },
+    })
   })
 })
