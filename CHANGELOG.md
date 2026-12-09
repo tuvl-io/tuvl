@@ -14,6 +14,13 @@ release below is the current one.
 
 ### Added
 
+- **You can hand the spec and deploy approvals to the coding agent you run yourself.** Set
+  `TUVL_AGENT_APPROVALS=spec,deploy` in the shell that starts the agent, or `agent_approvals: [spec, deploy]` in
+  `.tuvl/agent.yaml` (this developer's file, never committed). `tuvl approve spec` and `tuvl approve deploy` then run for
+  that agent, and `tuvl deploy` goes straight through instead of exiting 3. The default is unchanged: a person at a
+  terminal. An agent that tuvl starts itself never gets the approvals. The spec's `approved_by` ends in
+  `(by Claude Code)`, the ledger entry names the agent and where the permission came from, and `tuvl check system`
+  lists the gates handed over. See [Coding agents](docs/coding-agents.md#letting-your-agent-approve).
 - **Insight → Storage creates and edits stores with a form**, as the other configuration pages do: provider,
   location, credentials (`${ENV_VAR}` references) and options, with the file's YAML beside it and **Advanced** to edit
   the YAML as text. A save from the form rewrites only what changed, so the file's comments stay. A file that is not
@@ -23,6 +30,8 @@ release below is the current one.
 
 - The dev API refuses to save a `storage/` file the engine could not load (`PUT /dev/text/storage/…`), with the
   reason, instead of writing it and leaving `tuvl dev` unable to restart.
+- `tuvl import idea --initials` no longer drops the consent, the generic command and the models from an existing
+  `.tuvl/agent.yaml` when it adds the initials.
 
 ## [2.2.0-beta.1] — 2026-12-08
 

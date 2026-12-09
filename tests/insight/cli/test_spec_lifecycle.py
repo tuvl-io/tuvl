@@ -64,6 +64,81 @@ def test_approve_then_derive_then_check_is_clean(project: Path) -> None:
     assert not codes & {"P001", "P002", "P003", "P005", "S017"}, codes
 
 
+def _approvals(project: Path) -> list[dict]:
+    from tuvl_insight import audit
+
+    return [e for e in audit.read_events(project) if e["kind"] == "spec.approved"]
+
+
+def test_an_agent_approves_when_its_person_allowed_it(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDECODE", "1")
+    refused = run(project, "approve", "spec", "triage")
+    assert refused.exit_code == 1 and "own terminal" in refused.output
+    assert "TUVL_AGENT_APPROVALS" not in refused.output
+
+    monkeypatch.setenv("TUVL_AGENT_APPROVALS", "spec")
+    approved = run(project, "approve", "spec", "triage")
+    assert approved.exit_code == 0, approved.output
+    front = lifecycle.split_front(spec_file(project).read_text())[0]
+    assert front["status"] == "approved" and front["approved_by"] == "Ada <a@b.c> (by Claude Code)"
+    refs = _approvals(project)[-1]["refs"]
+    assert refs["agent"] == "Claude Code" and refs["delegated_by"] == "TUVL_AGENT_APPROVALS"
+    assert run(project, "generate", "tasks", "triage").exit_code == 0
+
+
+def test_the_project_setting_hands_the_spec_gate_to_an_agent(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDECODE", "1")
+    write_settings(project, Settings("SK", "none", agent_approvals=("spec",)))
+    approved = run(project, "approve", "spec", "triage")
+    assert approved.exit_code == 0, approved.output
+    assert _approvals(project)[-1]["refs"]["delegated_by"] == ".tuvl/agent.yaml"
+
+
+def test_an_agent_without_a_terminal_approves_when_allowed(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tuvl.contract import presence
+
+    monkeypatch.setattr(presence, "interactive", lambda: False)
+    assert run(project, "approve", "spec", "triage").exit_code == 1
+    monkeypatch.setenv("TUVL_AGENT_APPROVALS", "all")
+    assert run(project, "approve", "spec", "triage").exit_code == 0
+    front = lifecycle.split_front(spec_file(project).read_text())[0]
+    assert front["approved_by"] == "Ada <a@b.c> (by a process with no terminal)"
+
+
+def test_a_person_at_a_terminal_is_not_recorded_as_an_agent(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TUVL_AGENT_APPROVALS", "spec")
+    assert run(project, "approve", "spec", "triage").exit_code == 0
+    front = lifecycle.split_front(spec_file(project).read_text())[0]
+    assert front["approved_by"] == "Ada <a@b.c>"
+    refs = _approvals(project)[-1]["refs"]
+    assert "agent" not in refs and "delegated_by" not in refs
+
+
+@pytest.mark.parametrize(
+    ("variable", "value", "marker"),
+    [
+        ("TUVL_AGENT_APPROVALS", "deploy", "CLAUDECODE"),
+        ("TUVL_AGENT_APPROVALS", "all", "TUVL_AGENT_SESSION"),
+    ],
+)
+def test_a_gate_stays_shut_unless_it_was_named_for_this_agent(
+    project: Path, monkeypatch: pytest.MonkeyPatch, variable: str, value: str, marker: str
+) -> None:
+    monkeypatch.setenv(marker, "1")
+    monkeypatch.setenv(variable, value)
+    refused = run(project, "approve", "spec", "triage")
+    assert refused.exit_code == 1 and "own terminal" in refused.output
+    assert lifecycle.state_of(spec_file(project).read_text()).status != "approved"
+
+
 def test_the_spec_commands_take_an_id_a_name_or_a_file(project: Path) -> None:
     run(project, "approve", "spec", "triage")
     run(project, "generate", "tasks", "triage")

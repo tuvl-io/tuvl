@@ -5,6 +5,7 @@ from tuvl_insight.coding_agents.detect import Detected, detect
 from tuvl_insight.coding_agents.registry import AGENTS, VERIFIED_ON, AgentSpec, get
 from tuvl_insight.coding_agents.settings import (
     Settings,
+    delegated_by,
     grant_consent,
     initials_from,
     read_settings,
@@ -18,6 +19,7 @@ __all__ = [
     "AgentSpec",
     "Detected",
     "Settings",
+    "delegated_by",
     "detect",
     "get",
     "runner",
