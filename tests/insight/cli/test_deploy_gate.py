@@ -146,6 +146,8 @@ def test_the_project_setting_lets_a_process_without_a_terminal_deploy(
     from tuvl_insight.coding_agents import Settings, write_settings
 
     monkeypatch.setattr(presence, "interactive", lambda: False)
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     archive = _archive(tmp_path)
     with pytest.raises(typer.Exit):
         _gate(tmp_path, archive)
