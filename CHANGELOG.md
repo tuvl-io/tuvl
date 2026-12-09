@@ -32,6 +32,20 @@ release below is the current one.
   reason, instead of writing it and leaving `tuvl dev` unable to restart.
 - `tuvl import idea --initials` no longer drops the consent, the generic command and the models from an existing
   `.tuvl/agent.yaml` when it adds the initials.
+- **Insight → Federation asks each provider type for what it takes.** A new provider no longer keeps Google's name,
+  placeholders and scope when another type is chosen (a GitHub provider was saved with Google's scope). `tuvl` (a
+  central IAM) shows its issuer, its client at the IAM, sync roles, publish roles and local sign-in, and none of the
+  scope, address and PKCE settings it does not use; a custom provider asks for its three endpoints and a scope;
+  Microsoft for its tenant; Google, GitHub and Microsoft show their built-in addresses and scope as the values an
+  override replaces. Fields a file holds that its type does not use are named, and left out when it is saved.
+- The federation admin API (`PUT /auth/admin/federation/{name}`) refuses a `custom` provider without `auth_url`,
+  `token_url`, `userinfo_url` and `scope`, and `pkce: false` for `provider: tuvl`. A `custom` file without them
+  answers `501` (not configured) at sign-in instead of `500`, and a `tuvl` provider always uses PKCE, which the central
+  IAM requires.
+- An issuer given as a `${VAR}` is accepted by the admin API and by `tuvl validate`; it is checked when the provider
+  loads, once the variable is read.
+
+---
 
 ## [2.2.0-beta.1] — 2026-12-08
 

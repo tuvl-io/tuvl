@@ -86,6 +86,20 @@ def _provider_config(provider: str) -> tuple[dict[str, str], str, str]:
 
         client_id: str = spec.get("client_id", "")
         client_secret: str = spec.get("client_secret", "")
+        missing = [
+            key
+            for key in ("auth_url", "token_url", "userinfo_url", "scope")
+            if provider_type != "tuvl" and not base.get(key)
+        ]
+        if missing:
+            raise HTTPException(
+                status_code=501,
+                detail=(
+                    f"Federation provider '{provider}' is not fully configured: "
+                    f"{', '.join('spec.' + key for key in missing)} missing. "
+                    f"Edit federation/{provider}.yaml."
+                ),
+            )
     else:
         # Legacy env-var fallback (settings-based, no YAML)
         builtin = _BUILTIN_URLS.get(provider)
@@ -147,6 +161,8 @@ def _provider_type(provider: str) -> str:
 def _pkce_enabled(provider: str) -> bool:
     from tuvl.core.auth.federation_loader import FEDERATION_REGISTRY
 
+    if _provider_type(provider) == "tuvl":
+        return True  # the central IAM refuses an authorization request without it
     spec = (FEDERATION_REGISTRY.get(provider) or {}).get("spec", {})
     return bool(spec["pkce"]) if "pkce" in spec else _provider_type(provider) in _PKCE_BY_DEFAULT
 

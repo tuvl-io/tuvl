@@ -1,212 +1,117 @@
-import { dump } from 'js-yaml'
-import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from 'react'
+import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { TopBar } from '../components/TopBar'
-import { ColorizedYaml } from '../components/ColorizedYaml'
-import { parseYaml } from '../lib/yaml'
+import { YamlPanel } from '../components/YamlPanel'
 import { useResizablePanel } from '../hooks/useResizablePanel'
 import {
   useFederationProviders,
   useFederationProvider,
+  useIamRoles,
   useSaveFederationProvider,
   useDeleteFederationProvider,
 } from '../queries'
 import type { FederationProviderConfig } from '../types'
 import {
+  CUSTOM_SCOPE,
   DEFAULT_FEDERATION_FORM,
   type FederationForm,
   PKCE_BY_DEFAULT,
+  PROVIDERS,
+  PROVIDER_TYPES,
+  type TriState,
+  URL_LABEL,
+  builtinUrl,
   configToForm,
   formProblems,
   formToConfig,
+  isProviderType,
+  newProviderForm,
+  providerName,
+  switchProvider,
+  unusedFields,
 } from './forms/federation'
 
-// ── Provider presets ──────────────────────────────────────────────────────────
+const LOOK: Record<string, { color: string; icon: string }> = {
+  google: { color: 'border-rose-700/40 bg-rose-900/10', icon: 'G' },
+  github: { color: 'border-slate-600/50 bg-slate-800/30', icon: '⌥' },
+  microsoft: { color: 'border-sky-700/40 bg-sky-900/10', icon: 'M' },
+  tuvl: { color: 'border-cyan-700/40 bg-cyan-900/10', icon: 't' },
+}
 
-const PRESETS: Record<string, Partial<FederationProviderConfig['spec']> & { label: string; color: string; icon: string }> = {
-  google: {
-    label: 'Google',
-    color: 'border-rose-700/40 bg-rose-900/10',
-    icon: 'G',
-    provider: 'google',
-    scope: 'openid email profile',
-  },
-  github: {
-    label: 'GitHub',
-    color: 'border-slate-600/50 bg-slate-800/30',
-    icon: '⌥',
-    provider: 'github',
-    scope: 'read:user user:email',
-  },
-  microsoft: {
-    label: 'Microsoft',
-    color: 'border-sky-700/40 bg-sky-900/10',
-    icon: 'M',
-    provider: 'microsoft',
-    scope: 'openid email profile User.Read',
-  },
+const URL_FIELD = { auth_url: 'authUrl', token_url: 'tokenUrl', userinfo_url: 'userinfoUrl' } as const
+const EXAMPLE_URL = {
+  auth_url: 'https://idp.example.com/oauth2/authorize',
+  token_url: 'https://idp.example.com/oauth2/token',
+  userinfo_url: 'https://idp.example.com/oauth2/userinfo',
 }
 
 // ── Styles ────────────────────────────────────────────────────────────────────
 
 const inputCls =
-  'w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-100 placeholder-slate-500 outline-none font-mono focus:border-violet-500 focus:ring-1 focus:ring-violet-500/20 transition-colors'
-const labelCls = 'block text-xs font-medium text-slate-400 mb-1.5'
+  'w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-100 placeholder-slate-500 outline-none font-mono focus:border-violet-500 focus:ring-1 focus:ring-violet-500/20 transition-colors disabled:cursor-not-allowed disabled:opacity-60'
+const labelCls = 'block text-xs font-medium text-slate-400'
+const sectionCls = 'mb-3 text-xs font-semibold uppercase tracking-widest text-slate-500'
+const introCls = '-mt-1 mb-3 text-[11px] text-slate-500'
 
-// ── YAML Panel ────────────────────────────────────────────────────────────────
+// ── Fields ────────────────────────────────────────────────────────────────────
 
-/** Shape of a hand-edited Federation provider YAML doc. */
-interface FederationYamlDoc {
-  enabled?: boolean
-  metadata?: { name?: string; description?: string }
-  spec?: {
-    provider?: string
-    client_id?: string
-    client_secret?: string
-    scope?: string
-    auth_url?: string
-    token_url?: string
-    userinfo_url?: string
-    tenant_id?: string
-    allowed_domains?: string[]
-  }
-}
-
-interface YamlPanelProps {
-  obj: object
-  advanced: boolean
-  onAdvancedChange: (v: boolean) => void
-  onFormChange: (f: FormState) => void
-  onSave: () => Promise<void>
-  savePending: boolean
-  saveError: string | null
-}
-
-function YamlPanel({ obj, advanced, onAdvancedChange, onFormChange, onSave, savePending, saveError }: YamlPanelProps) {
-  const [rawYaml, setRawYaml] = useState('')
-  const [parseError, setParseError] = useState<string | null>(null)
-  const [validationError, setValidationError] = useState<string | null>(null)
-  const originalYamlRef = useRef('')
-
-  const handleEnterAdvanced = () => {
-    const _seed = dump(obj, { lineWidth: -1 })
-    originalYamlRef.current = _seed
-    setRawYaml(_seed)
-    setParseError(null)
-    setValidationError(null)
-    onAdvancedChange(true)
-  }
-
-  const handleYamlChange = (text: string) => {
-    setRawYaml(text)
-    setValidationError(null)
-    try {
-      const parsed = parseYaml<FederationYamlDoc>(text)
-      if (parsed && typeof parsed === 'object') {
-        onFormChange(configToForm(parsed as FederationProviderConfig))
-      }
-      setParseError(null)
-    } catch (e: unknown) {
-      setParseError(e instanceof Error ? e.message : 'Invalid YAML')
-    }
-  }
-
-  const handleValidateAndSave = async () => {
-    if (parseError) { setValidationError('Fix YAML syntax errors before saving.'); return }
-    try {
-      const parsed = parseYaml<FederationYamlDoc>(rawYaml)
-      const spec: NonNullable<FederationYamlDoc['spec']> = parsed?.spec ?? {}
-      if (!String(spec.provider ?? '').trim()) { setValidationError('spec.provider is required.'); return }
-      if (!String(spec.client_id ?? '').trim()) { setValidationError('spec.client_id is required.'); return }
-      if (!String(spec.client_secret ?? '').trim()) { setValidationError('spec.client_secret is required.'); return }
-      const [problem] = formProblems(configToForm(parsed as FederationProviderConfig))
-      if (problem) { setValidationError(problem); return }
-    } catch {
-      setValidationError('Invalid YAML — cannot parse.')
-      return
-    }
-    setValidationError(null)
-    await onSave()
-  }
-
-  const previewYaml = advanced ? rawYaml : dump(obj, { lineWidth: -1 })
-  const displayError = parseError || validationError || saveError
-
+function Field({ id, label, required, hint, children }: {
+  id: string
+  label: string
+  required?: boolean
+  hint?: ReactNode
+  children: ReactNode
+}) {
   return (
-    <div className="flex flex-col h-full w-full bg-slate-950/50">
-      <div className="px-4 py-3 border-b border-slate-800 flex-shrink-0 flex items-center justify-between">
-        <span className="text-xs font-semibold text-slate-400 uppercase tracking-widest">YAML</span>
-        <button
-          type="button"
-          onClick={advanced ? () => onAdvancedChange(false) : handleEnterAdvanced}
-          className={`text-xs px-2 py-1 rounded border transition-colors ${
-            advanced
-              ? 'border-sky-600 text-sky-400 bg-sky-900/20 hover:bg-sky-900/40'
-              : 'border-slate-700 text-slate-500 hover:text-slate-300 hover:border-slate-600'
-          }`}
-        >
-          {advanced ? '← Preview' : 'Advanced'}
-        </button>
+    <div>
+      <div className="mb-1.5 flex gap-1">
+        <label htmlFor={id} className={labelCls}>{label}</label>
+        {required && <span aria-hidden="true" className="text-xs text-rose-500">*</span>}
       </div>
-
-      {advanced ? (
-        <div className="flex flex-col flex-1 min-h-0">
-          <textarea
-            value={rawYaml}
-            onChange={(e) => handleYamlChange(e.target.value)}
-            className="flex-1 min-h-0 w-full resize-none bg-transparent p-4 text-xs font-mono text-slate-200 outline-none leading-5 focus:ring-1 focus:ring-inset focus:ring-sky-800"
-            spellCheck={false}
-            autoComplete="off"
-          />
-          <div className="flex-shrink-0 border-t border-slate-800 px-4 py-3 flex flex-col gap-2">
-            {displayError && <p className="text-xs text-rose-400 font-mono break-all">{displayError}</p>}
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={handleValidateAndSave}
-                disabled={savePending || !!parseError}
-                className="flex-1 px-3 py-2 rounded-lg bg-sky-600 text-sm font-semibold text-white hover:bg-sky-500 disabled:opacity-40 transition-colors"
-              >
-                {savePending ? 'Saving\u2026' : 'Validate & Save'}
-              </button>
-              <button
-                type="button"
-                onClick={() => { handleYamlChange(originalYamlRef.current); onAdvancedChange(false) }}
-                className="px-3 py-2 rounded-lg border border-slate-700 text-sm text-slate-300 hover:bg-slate-800 transition-colors"
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : (
-        <div className="flex-1 overflow-y-auto p-4">
-          <pre className="text-xs font-mono leading-5 select-all whitespace-pre">
-            <ColorizedYaml yaml={previewYaml} />
-          </pre>
-        </div>
-      )}
+      {children}
+      {hint && <p className="mt-1 text-[10px] text-slate-600">{hint}</p>}
     </div>
   )
 }
 
-// ── Form state ────────────────────────────────────────────────────────────────
-
-type FormState = FederationForm
-const DEFAULT_FORM = DEFAULT_FEDERATION_FORM
-
-function withPreset(f: FormState): FormState {
-  const preset = PRESETS[f.provider]
-  return preset ? { ...f, scope: f.scope || preset.scope || '', name: f.name || f.provider } : f
+function TextInput({ id, value, onChange, placeholder, disabled, required, list }: {
+  id: string
+  value: string
+  onChange: (v: string) => void
+  placeholder?: string
+  disabled?: boolean
+  required?: boolean
+  /** A datalist of suggestions. */
+  list?: string
+}) {
+  return (
+    <input id={id} type="text" value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder}
+      disabled={disabled} aria-required={required || undefined} className={inputCls} spellCheck={false} autoComplete="off"
+      list={list} />
+  )
 }
 
-// ── Tag input ─────────────────────────────────────────────────────────────────
+function TriSelect({ id, value, onChange, fallback }: {
+  id: string
+  value: TriState
+  onChange: (v: TriState) => void
+  /** What the engine does when the file does not say. */
+  fallback: 'on' | 'off'
+}) {
+  return (
+    <select id={id} value={value} onChange={(e) => onChange(e.target.value as TriState)} className={inputCls}>
+      <option value="">Default ({fallback})</option>
+      <option value="on">On</option>
+      <option value="off">Off</option>
+    </select>
+  )
+}
 
-function TagInput({ values, onChange, normalize, placeholder, hint }: {
+function TagInput({ id, values, onChange, normalize, placeholder }: {
+  id: string
   values: string[]
   onChange: (v: string[]) => void
   normalize: (raw: string) => string
   placeholder: string
-  hint: string
 }) {
   const [input, setInput] = useState('')
 
@@ -240,17 +145,8 @@ function TagInput({ values, onChange, normalize, placeholder, hint }: {
           ))}
         </div>
       )}
-      <input
-        type="text"
-        value={input}
-        onChange={(e) => setInput(e.target.value)}
-        onKeyDown={handleKey}
-        onBlur={add}
-        placeholder={placeholder}
-        className={inputCls}
-        spellCheck={false}
-      />
-      <p className="mt-1 text-[10px] text-slate-600">{hint}</p>
+      <input id={id} type="text" value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={handleKey}
+        onBlur={add} placeholder={placeholder} className={inputCls} spellCheck={false} autoComplete="off" />
     </div>
   )
 }
@@ -260,7 +156,7 @@ const handle = (raw: string) => raw.replace(/^@/, '')
 
 // ── Empty state ───────────────────────────────────────────────────────────────
 
-function EmptyState({ onNew }: { onNew: () => void }) {
+function EmptyState({ onNew, some }: { onNew: () => void; some: boolean }) {
   return (
     <div className="flex flex-col items-center text-center px-6">
       <div className="mb-4 rounded-full border border-dashed border-slate-700 p-5">
@@ -269,9 +165,10 @@ function EmptyState({ onNew }: { onNew: () => void }) {
             d="M13.19 8.688a4.5 4.5 0 011.242 7.244l-4.5 4.5a4.5 4.5 0 01-6.364-6.364l1.757-1.757m13.35-.622l1.757-1.757a4.5 4.5 0 00-6.364-6.364l-4.5 4.5a4.5 4.5 0 001.242 7.244" />
         </svg>
       </div>
-      <p className="text-sm font-medium text-slate-400">No federation providers yet</p>
+      <p className="text-sm font-medium text-slate-400">{some ? 'Choose a provider, or add one' : 'No federation providers yet'}</p>
       <p className="mt-1 max-w-xs text-xs text-slate-600">
-        Add a provider to let users sign in with Google, GitHub, Microsoft, or any OAuth2-compatible service.
+        Add a provider to let users sign in with Google, GitHub, Microsoft, a central tuvl IAM, or any
+        OAuth2 / OpenID Connect service.
       </p>
       <button onClick={onNew}
         className="mt-5 flex items-center gap-2 rounded-lg bg-sky-600 px-4 py-2 text-sm font-medium text-white hover:bg-sky-500 transition-colors">
@@ -286,21 +183,26 @@ function EmptyState({ onNew }: { onNew: () => void }) {
 
 function ProviderForm({
   existingName,
+  taken,
   onSaved,
   onDeleted,
   onCancel,
 }: {
   existingName?: string
+  /** Names in use, which a new provider cannot take. */
+  taken: string[]
   onSaved: (name: string) => void
   onDeleted: () => void
   onCancel: () => void
 }) {
-  const { data: existing } = useFederationProvider(existingName ?? '')
+  const isNew = !existingName
+  const { data: existing, error: loadError } = useFederationProvider(existingName ?? '')
   const save = useSaveFederationProvider()
   const del = useDeleteFederationProvider()
+  const { data: roles = [] } = useIamRoles()
 
-  const [form, setForm] = useState<FormState>(() => (existingName ? DEFAULT_FORM : withPreset(DEFAULT_FORM)))
-  const [savedForm, setSavedForm] = useState<FormState>(DEFAULT_FORM)
+  const [form, setForm] = useState<FederationForm>(() => (isNew ? newProviderForm() : DEFAULT_FEDERATION_FORM))
+  const [savedForm, setSavedForm] = useState<FederationForm>(DEFAULT_FEDERATION_FORM)
   const [loaded, setLoaded] = useState<FederationProviderConfig | undefined>(undefined)
   const [error, setError] = useState<string | null>(null)
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saved'>('idle')
@@ -316,27 +218,17 @@ function ProviderForm({
     setSavedForm(f)
   }
 
-  // a new provider takes the chosen type's preset scope, and its name when none is typed yet
-  const changeForm = (update: (f: FormState) => FormState) =>
-    setForm((prev) => {
-      const next = update(prev)
-      return !existingName && next.provider !== prev.provider ? withPreset(next) : next
-    })
-
   useEffect(() => () => { if (savedTimerRef.current) clearTimeout(savedTimerRef.current) }, [])
 
-  const set = <K extends keyof FormState>(k: K) => (val: FormState[K]) =>
-    changeForm((f) => ({ ...f, [k]: val }))
+  const set = <K extends keyof FederationForm>(k: K) => (val: FederationForm[K]) =>
+    setForm((f) => ({ ...f, [k]: val }))
 
   const isDirty = JSON.stringify(form) !== JSON.stringify(savedForm)
+  const problemsOf = (f: FederationForm) => formProblems(f, isNew, taken)
 
   const doSave = async () => {
     setError(null)
-    if (!form.name.trim()) { setError('Name is required.'); return }
-    if (!form.provider.trim()) { setError('Provider type is required.'); return }
-    if (!form.clientId.trim()) { setError('Client ID is required.'); return }
-    if (!form.clientSecret.trim()) { setError('Client secret is required.'); return }
-    const [problem] = formProblems(form)
+    const [problem] = problemsOf(form)
     if (problem) { setError(problem); return }
 
     const cfg = formToConfig(form)
@@ -345,6 +237,7 @@ function ProviderForm({
     try {
       await save.mutateAsync({ name, body: cfg })
       setSavedForm(form)
+      setYamlAdvanced(false)
       setSaveStatus('saved')
       if (savedTimerRef.current) clearTimeout(savedTimerRef.current)
       savedTimerRef.current = setTimeout(() => setSaveStatus('idle'), 2500)
@@ -367,11 +260,56 @@ function ProviderForm({
     }
   }
 
-  const isMicrosoft = form.provider === 'microsoft'
-  const isTuvl = form.provider === 'tuvl'
-  const showUsers = form.provider === 'github' || form.allowedUsers.length > 0
-  const showIssuer = isTuvl || !!form.issuer
+  if (!isNew && !loaded) {
+    return (
+      <p className={`p-6 text-xs ${loadError ? 'text-red-400' : 'text-slate-500'}`}>
+        {loadError ? `Could not read federation/${existingName}.yaml: ${loadError.message}` : 'Loading…'}
+      </p>
+    )
+  }
+
+  const type = form.provider
+  const info = isProviderType(type) ? PROVIDERS[type] : undefined
+  const isTuvl = type === 'tuvl'
+  const showUsers = type === 'github' || form.allowedUsers.length > 0
+  const showTuvlOptions = isTuvl || !!(form.syncRoles || form.publishRoles || form.localLogin)
+  const rolesFromIam = isTuvl && form.syncRoles !== 'off'
+  const roleNames = roles.map((r) => r.name)
+  const role = form.defaultRole.trim()
+  const roleHint = rolesFromIam
+    ? "Used only with Sync roles off: the central IAM decides who holds this application's roles."
+    : role && roleNames.length > 0 && !roleNames.includes(role)
+      ? `No role named '${role}' exists here yet: new users get no role until it does.`
+      : 'Given to a user on their first sign-in, when the role exists.'
+  const unused = unusedFields(form)
   const previewObj = formToConfig(form)
+  const shownName = providerName(form) || info?.name || '<name>'
+  const secretHint = form.clientSecret === '***'
+    ? '*** keeps the stored secret; type a new value or a ${VAR} to replace it.'
+    : 'Use ${ENV_VAR} so the secret stays out of the project files.'
+
+  const clientFields = (
+    <>
+      <Field id="fed-client-id" label="Client ID" required
+        hint={info?.clientIdHint ?? 'Use ${ENV_VAR_NAME} to reference an environment variable.'}>
+        <TextInput id="fed-client-id" value={form.clientId} onChange={set('clientId')} required
+          placeholder={info?.clientId ?? '${CLIENT_ID}'} />
+      </Field>
+      <Field id="fed-client-secret" label="Client secret" required
+        hint={isTuvl ? `The client's client_secret at the central IAM. ${secretHint}` : secretHint}>
+        <TextInput id="fed-client-secret" value={form.clientSecret} onChange={set('clientSecret')} required
+          placeholder={info?.clientSecret ?? '${CLIENT_SECRET}'} />
+      </Field>
+    </>
+  )
+
+  const urlFields = (required: boolean) =>
+    (['auth_url', 'token_url', 'userinfo_url'] as const).map((key) => (
+      <Field key={key} id={`fed-${key}`} label={URL_LABEL[key]} required={required}>
+        <TextInput id={`fed-${key}`} value={form[URL_FIELD[key]]} onChange={set(URL_FIELD[key])} required={required}
+          placeholder={builtinUrl(type, key, form.tenantId) ?? EXAMPLE_URL[key]} />
+      </Field>
+    ))
 
   return (
     <form onSubmit={handleFormSubmit} className="flex flex-1 min-h-0 overflow-hidden">
@@ -379,162 +317,176 @@ function ProviderForm({
       <div className="flex-1 overflow-y-auto p-6 min-w-0">
         <div className="max-w-lg space-y-6">
 
-          {/* Identity */}
           <section>
-            <h3 className="mb-3 text-xs font-semibold uppercase tracking-widest text-slate-500">Identity</h3>
+            <h3 className={sectionCls}>Provider</h3>
             <div className="space-y-3">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className={labelCls}>Name <span className="text-rose-500">*</span></label>
-                  <input type="text" value={form.name} onChange={(e) => set('name')(e.target.value)}
-                    className={inputCls} placeholder="google" disabled={!!existingName} spellCheck={false} />
-                  <p className="mt-1 text-[10px] text-slate-600">snake_case · used in the OAuth redirect URL</p>
-                </div>
-                <div>
-                  <label className={labelCls}>Description</label>
-                  <input type="text" value={form.description} onChange={(e) => set('description')(e.target.value)}
-                    className={inputCls} placeholder="Google Sign-In" />
-                </div>
-              </div>
-
-              <div>
-                <label className={labelCls}>Provider type <span className="text-rose-500">*</span></label>
-                <select value={form.provider} onChange={(e) => set('provider')(e.target.value)}
-                  className={inputCls} disabled={!!existingName}>
-                  <option value="google">Google</option>
-                  <option value="github">GitHub</option>
-                  <option value="microsoft">Microsoft / Azure AD</option>
-                  <option value="custom">Custom OAuth2</option>
-                  <option value="tuvl">tuvl</option>
+              <Field id="fed-provider" label="Provider type" required
+                hint={isNew ? 'Each type asks for what it needs; changing it starts that type afresh.' : 'Fixed once the provider is saved.'}>
+                <select id="fed-provider" value={type} onChange={(e) => setForm((f) => switchProvider(f, e.target.value))}
+                  className={inputCls} disabled={!isNew}>
+                  {PROVIDER_TYPES.map((t) => <option key={t} value={t}>{PROVIDERS[t].label}</option>)}
+                  {!info && <option value={type}>{type} (unknown)</option>}
                 </select>
+              </Field>
+              <div className="grid grid-cols-2 gap-3">
+                <Field id="fed-name" label="Name" required
+                  hint={isNew ? 'Saved as federation/<name>.yaml; part of the redirect URI.' : `In federation/${existingName}.yaml.`}>
+                  <TextInput id="fed-name" value={form.name} onChange={set('name')} placeholder={info?.name || 'sso'}
+                    disabled={!isNew} required />
+                </Field>
+                <Field id="fed-description" label="Description">
+                  <TextInput id="fed-description" value={form.description} onChange={set('description')}
+                    placeholder={info?.description} />
+                </Field>
               </div>
-
-              {showIssuer && (
-                <div>
-                  <label className={labelCls}>Issuer {isTuvl && <span className="text-rose-500">*</span>}</label>
-                  <input type="text" value={form.issuer} onChange={(e) => set('issuer')(e.target.value)}
-                    className={inputCls} placeholder="https://iam.example.com" spellCheck={false} />
-                  <p className="mt-1 text-[10px] text-slate-600">
-                    The central tuvl IAM's address (https://, or http:// to this machine).
-                  </p>
-                </div>
+              {!isTuvl && form.issuer && (
+                <Field id="fed-issuer" label="Issuer" hint="For provider type tuvl only: clear it.">
+                  <TextInput id="fed-issuer" value={form.issuer} onChange={set('issuer')} />
+                </Field>
               )}
-
               <div className="flex items-center gap-3">
-                <button type="button" role="switch" aria-checked={form.enabled}
+                <button type="button" role="switch" aria-checked={form.enabled} aria-label="Enabled"
                   onClick={() => set('enabled')(!form.enabled)}
                   className={`relative inline-flex h-4 w-7 rounded-full transition-colors ${form.enabled ? 'bg-emerald-500' : 'bg-rose-600/80'}`}>
                   <span className={`absolute top-0.5 left-0.5 h-3 w-3 rounded-full bg-white shadow transition-transform ${form.enabled ? 'translate-x-3' : 'translate-x-0'}`} />
                 </button>
                 <span className={`text-sm ${form.enabled ? 'text-slate-300' : 'text-rose-400'}`}>
-                  {form.enabled ? 'Enabled' : 'Disabled'}
+                  {form.enabled ? 'Enabled' : 'Disabled: the engine skips this provider'}
                 </span>
               </div>
             </div>
           </section>
 
-          {/* Credentials */}
-          <section>
-            <h3 className="mb-3 text-xs font-semibold uppercase tracking-widest text-slate-500">Credentials</h3>
-            <div className="space-y-3">
-              <div>
-                <label className={labelCls}>Client ID <span className="text-rose-500">*</span></label>
-                <input type="text" value={form.clientId} onChange={(e) => set('clientId')(e.target.value)}
-                  className={inputCls} placeholder="${GOOGLE_CLIENT_ID}" spellCheck={false} />
-                <p className="mt-1 text-[10px] text-slate-600">
-                  Use <span className="font-mono text-slate-500">{'${ENV_VAR_NAME}'}</span> to reference environment variables.
-                </p>
+          {isTuvl ? (
+            <section>
+              <h3 className={sectionCls}>Central IAM</h3>
+              <p className={introCls}>
+                Users sign in at another tuvl application that serves as the OpenID provider. Its endpoints and
+                keys come from the issuer's discovery document, and PKCE is always used.
+              </p>
+              <div className="space-y-3">
+                <Field id="fed-issuer" label="Issuer" required
+                  hint="The central IAM's TUVL_OIDC_ISSUER: https://, or http:// to this machine. A ${VAR} works too.">
+                  <TextInput id="fed-issuer" value={form.issuer} onChange={set('issuer')} required
+                    placeholder="https://iam.example.com" />
+                </Field>
+                {clientFields}
               </div>
-              <div>
-                <label className={labelCls}>Client secret <span className="text-rose-500">*</span></label>
-                <input type="text" value={form.clientSecret} onChange={(e) => set('clientSecret')(e.target.value)}
-                  className={inputCls} placeholder="${GOOGLE_CLIENT_SECRET}" spellCheck={false} />
+            </section>
+          ) : (
+            <section>
+              <h3 className={sectionCls}>Credentials</h3>
+              <div className="space-y-3">
+                {clientFields}
+                {type === 'microsoft' && (
+                  <Field id="fed-tenant" label="Tenant"
+                    hint="common (the default): any work, school or personal account; organizations; consumers; or your directory (tenant) ID to admit one organization only.">
+                    <TextInput id="fed-tenant" value={form.tenantId} onChange={set('tenantId')} placeholder="common" />
+                  </Field>
+                )}
               </div>
-            </div>
-          </section>
+            </section>
+          )}
 
-          {/* Access Control */}
+          {type === 'custom' && (
+            <section>
+              <h3 className={sectionCls}>Endpoints</h3>
+              <p className={introCls}>
+                A custom provider has no built-in addresses: give its three endpoints and the scope to ask for. An
+                OpenID Connect provider lists them at /.well-known/openid-configuration.
+              </p>
+              <div className="space-y-3">
+                {urlFields(true)}
+                <Field id="fed-scope" label="Scope" required hint="Space-separated. The profile must carry the user's email.">
+                  <TextInput id="fed-scope" value={form.scope} onChange={set('scope')} placeholder={CUSTOM_SCOPE} required />
+                </Field>
+                <Field id="fed-pkce" label="PKCE" hint="S256. Turn it on when the provider supports it.">
+                  <TriSelect id="fed-pkce" value={form.pkce} onChange={set('pkce')} fallback="off" />
+                </Field>
+              </div>
+            </section>
+          )}
+
+          {showTuvlOptions && (
+            <section>
+              <h3 className={sectionCls}>Roles and local sign-in</h3>
+              <div className="space-y-3">
+                <Field id="fed-sync-roles" label="Sync roles"
+                  hint="On: at each sign-in the user gets exactly the roles of this application that the central IAM grants them. Off: roles are managed here, and Default role applies.">
+                  <TriSelect id="fed-sync-roles" value={form.syncRoles} onChange={set('syncRoles')} fallback="on" />
+                </Field>
+                <Field id="fed-publish-roles" label="Publish roles"
+                  hint="On: at startup this application sends its roles to the central IAM, where they can then be granted.">
+                  <TriSelect id="fed-publish-roles" value={form.publishRoles} onChange={set('publishRoles')} fallback="off" />
+                </Field>
+                <Field id="fed-local-login" label="Local sign-in"
+                  hint="Password sign-in here (POST /auth/token) next to the central IAM: off, only users holding iam:admin (a break-glass administrator), or everyone.">
+                  <select id="fed-local-login" value={form.localLogin}
+                    onChange={(e) => set('localLogin')(e.target.value as FederationForm['localLogin'])} className={inputCls}>
+                    <option value="">Default (off)</option>
+                    <option value="off">Off</option>
+                    <option value="admins">Admins only</option>
+                    <option value="all">Everyone</option>
+                  </select>
+                </Field>
+              </div>
+            </section>
+          )}
+
           <section>
-            <h3 className="mb-1 text-xs font-semibold uppercase tracking-widest text-slate-500">Access Control</h3>
-            <p className="mb-3 text-[11px] text-slate-500">
-              Restrict sign-in to users whose email belongs to specific domains.
-            </p>
+            <h3 className={sectionCls}>Access control</h3>
+            <p className={introCls}>Who may sign in through this provider, and the role a new user gets.</p>
             <div className="space-y-3">
-              <TagInput values={form.allowedDomains} onChange={set('allowedDomains')} normalize={domain}
-                placeholder="example.com" hint="Press Enter or , to add. Leave empty to allow any domain." />
+              <Field id="fed-domains" label="Allowed domains" hint="Press Enter or , to add. Leave empty to allow any email domain.">
+                <TagInput id="fed-domains" values={form.allowedDomains} onChange={set('allowedDomains')} normalize={domain}
+                  placeholder="example.com" />
+              </Field>
               {showUsers && (
-                <div>
-                  <label className={labelCls}>Allowed users</label>
-                  <TagInput values={form.allowedUsers} onChange={set('allowedUsers')} normalize={handle}
-                    placeholder="octocat" hint="GitHub login handles. Leave empty to allow anyone the domains allow." />
-                </div>
+                <Field id="fed-users" label="Allowed users" hint="GitHub login handles. Leave empty to allow anyone the domains allow.">
+                  <TagInput id="fed-users" values={form.allowedUsers} onChange={set('allowedUsers')} normalize={handle}
+                    placeholder="octocat" />
+                </Field>
               )}
-              <div>
-                <label className={labelCls}>Default role</label>
-                <input type="text" value={form.defaultRole} onChange={(e) => set('defaultRole')(e.target.value)}
-                  className={inputCls} placeholder="viewer" spellCheck={false} />
-                <p className="mt-1 text-[10px] text-slate-600">
-                  Given to a user on their first sign-in, when the role exists.
-                </p>
-              </div>
+              <Field id="fed-default-role" label="Default role" hint={roleHint}>
+                <TextInput id="fed-default-role" value={form.defaultRole} onChange={set('defaultRole')} placeholder="viewer"
+                  disabled={rolesFromIam} list="fed-roles" />
+                <datalist id="fed-roles">
+                  {roleNames.map((n) => <option key={n} value={n} />)}
+                </datalist>
+              </Field>
             </div>
           </section>
 
-          {/* Scope & overrides */}
-          <section>
-            <h3 className="mb-3 text-xs font-semibold uppercase tracking-widest text-slate-500">Scope &amp; URL overrides</h3>
-            <p className="mb-3 text-[11px] text-slate-500">
-              Leave blank to use built-in defaults for <span className="text-slate-400">{form.provider}</span>.
+          {info?.urls && (
+            <section>
+              <h3 className={sectionCls}>Overrides</h3>
+              <p className={introCls}>Leave blank to use {info.label}'s built-in values, shown greyed.</p>
+              <div className="space-y-3">
+                <Field id="fed-scope" label="Scope">
+                  <TextInput id="fed-scope" value={form.scope} onChange={set('scope')} placeholder={info.scope} />
+                </Field>
+                <Field id="fed-pkce" label="PKCE" hint="S256 proof key on the authorization-code flow.">
+                  <TriSelect id="fed-pkce" value={form.pkce} onChange={set('pkce')}
+                    fallback={PKCE_BY_DEFAULT.has(type) ? 'on' : 'off'} />
+                </Field>
+                {urlFields(false)}
+              </div>
+            </section>
+          )}
+
+          {unused.length > 0 && (
+            <p className="rounded-lg border border-amber-800/50 bg-amber-950/20 px-3 py-2 text-[11px] text-amber-300">
+              Not used by {info?.label ?? type}, so left out when you save: {unused.map((k) => `spec.${k}`).join(', ')}.
             </p>
-            <div className="space-y-3">
-              <div>
-                <label className={labelCls}>Scope</label>
-                <input type="text" value={form.scope} onChange={(e) => set('scope')(e.target.value)}
-                  className={inputCls} placeholder={PRESETS[form.provider]?.scope ?? 'openid email profile'} spellCheck={false} />
-              </div>
-              <div>
-                <label className={labelCls}>PKCE</label>
-                <select value={form.pkce} onChange={(e) => set('pkce')(e.target.value as FormState['pkce'])}
-                  className={inputCls}>
-                  <option value="">Default ({PKCE_BY_DEFAULT.has(form.provider) ? 'on' : 'off'} for {form.provider})</option>
-                  <option value="on">On</option>
-                  <option value="off">Off</option>
-                </select>
-              </div>
-              {isMicrosoft && (
-                <div>
-                  <label className={labelCls}>Tenant ID</label>
-                  <input type="text" value={form.tenantId} onChange={(e) => set('tenantId')(e.target.value)}
-                    className={inputCls} placeholder="common" spellCheck={false} />
-                  <p className="mt-1 text-[10px] text-slate-600">"common", "organizations", or a specific tenant UUID</p>
-                </div>
-              )}
-              <div>
-                <label className={labelCls}>Auth URL override</label>
-                <input type="text" value={form.authUrl} onChange={(e) => set('authUrl')(e.target.value)}
-                  className={inputCls} placeholder="https://…" spellCheck={false} />
-              </div>
-              <div>
-                <label className={labelCls}>Token URL override</label>
-                <input type="text" value={form.tokenUrl} onChange={(e) => set('tokenUrl')(e.target.value)}
-                  className={inputCls} placeholder="https://…" spellCheck={false} />
-              </div>
-              <div>
-                <label className={labelCls}>Userinfo URL override</label>
-                <input type="text" value={form.userinfoUrl} onChange={(e) => set('userinfoUrl')(e.target.value)}
-                  className={inputCls} placeholder="https://…" spellCheck={false} />
-              </div>
-            </div>
-          </section>
+          )}
 
-          {/* Redirect URI hint */}
           <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-            <p className="mb-1 text-xs font-semibold text-slate-400">Redirect URI to register with provider</p>
+            <p className="mb-1 text-xs font-semibold text-slate-400">Redirect URI</p>
             <p className="font-mono text-xs text-violet-300 break-all">
-              {`<your-server>/auth/oauth/${form.name || '{name}'}/callback`}
+              {`{TUVL_OAUTH_BASE_URL}/auth/oauth/${shownName}/callback`}
             </p>
             <p className="mt-1.5 text-[10px] text-slate-600">
-              Copy this into your OAuth app's "Authorized redirect URIs" / "Callback URL" field.
+              {info?.redirect ?? 'Register it with the provider.'} TUVL_OAUTH_BASE_URL is this application's public address.
             </p>
           </section>
 
@@ -546,9 +498,10 @@ function ProviderForm({
               className="rounded-lg bg-violet-600 px-5 py-2 text-sm font-medium text-white hover:bg-violet-500 disabled:opacity-40 transition-colors">
               {save.isPending ? 'Saving…' : saveStatus === 'saved' ? '✓ Saved' : 'Save'}
             </button>
-            <button type="button" onClick={onCancel}
-              className="rounded-lg border border-slate-700 px-4 py-2 text-sm text-slate-400 hover:border-slate-600 hover:text-slate-200 transition-colors">
-              Cancel
+            <button type="button" onClick={isNew ? onCancel : () => { setForm(savedForm); setError(null) }}
+              disabled={!isNew && !isDirty}
+              className="rounded-lg border border-slate-700 px-4 py-2 text-sm text-slate-400 hover:border-slate-600 hover:text-slate-200 disabled:opacity-40 transition-colors">
+              {isNew ? 'Cancel' : 'Revert'}
             </button>
             {existingName && (
               <button type="button" onClick={handleDelete} disabled={del.isPending}
@@ -561,21 +514,24 @@ function ProviderForm({
       </div>
 
       {/* ── YAML panel ── */}
-      <div style={{ width: yamlWidth }} className="shrink-0 relative border-l border-slate-800">
+      <aside aria-label="Provider YAML" style={{ width: yamlWidth }} className="shrink-0 relative border-l border-slate-800">
         <div
           onMouseDown={yamlDragStart}
           className="absolute left-0 top-0 h-full w-1 cursor-col-resize hover:bg-violet-500/40 transition-colors z-10"
         />
         <YamlPanel
           obj={previewObj}
+          className="w-full bg-slate-950/50"
+          saveLabel="Validate & Save"
           advanced={yamlAdvanced}
           onAdvancedChange={(v) => { setYamlAdvanced(v); if (!v) setError(null) }}
-          onFormChange={(f) => changeForm(() => f)}
+          onParsed={(doc) => setForm(configToForm(doc as FederationProviderConfig))}
+          validate={(doc) => problemsOf(configToForm(doc as FederationProviderConfig))[0] ?? null}
           onSave={doSave}
           savePending={save.isPending}
           saveError={yamlAdvanced ? error : null}
         />
-      </div>
+      </aside>
     </form>
   )
 }
@@ -592,29 +548,27 @@ function ProviderCard({
   onClick: () => void
 }) {
   const { data: cfg } = useFederationProvider(name)
-  const preset = PRESETS[cfg?.spec.provider ?? name]
+  const type = cfg?.spec.provider ?? ''
+  const look = LOOK[type]
   const enabled = cfg?.enabled !== false
-  const hasDomains = (cfg?.spec.allowed_domains?.length ?? 0) > 0
+  const domains = cfg?.spec.allowed_domains ?? []
 
   return (
     <button type="button" onClick={onClick}
       className={`w-full rounded-xl border p-4 text-left transition-all ${
         selected
           ? 'border-violet-600/60 bg-violet-900/20 ring-1 ring-violet-600/30'
-          : `${preset?.color ?? 'border-slate-700 bg-slate-900/40'} hover:border-slate-600`
+          : `${look?.color ?? 'border-slate-700 bg-slate-900/40'} hover:border-slate-600`
       }`}>
       <div className="flex items-center gap-3">
         <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-700 bg-slate-800 text-sm font-bold text-slate-300">
-          {preset?.icon ?? name[0].toUpperCase()}
+          {look?.icon ?? name[0].toUpperCase()}
         </div>
         <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-semibold text-slate-200">
-            {preset?.label ?? cfg?.metadata.name ?? name}
-          </p>
-          {hasDomains ? (
-            <p className="truncate text-[10px] text-violet-400 font-mono">
-              {cfg!.spec.allowed_domains!.join(', ')}
-            </p>
+          <p className="truncate text-sm font-semibold text-slate-200">{name}</p>
+          <p className="truncate text-[10px] text-slate-500">{isProviderType(type) ? PROVIDERS[type].label : type}</p>
+          {domains.length > 0 ? (
+            <p className="truncate text-[10px] text-violet-400 font-mono">{domains.join(', ')}</p>
           ) : cfg?.metadata.description ? (
             <p className="truncate text-xs text-slate-500">{cfg.metadata.description}</p>
           ) : null}
@@ -635,6 +589,7 @@ export function FederationPage() {
   const { data: providers = [], isLoading } = useFederationProviders()
   const [selected, setSelected] = useState<string | null>(null)
   const [isNew, setIsNew] = useState(false)
+  const names = providers.map((name) => name.replace(/\.yaml$/, ''))
 
   const handleNew = () => {
     setSelected(null)
@@ -662,7 +617,7 @@ export function FederationPage() {
         <div className="flex w-64 shrink-0 flex-col border-r border-slate-800">
           <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800">
             <span className="text-xs font-semibold uppercase tracking-widest text-slate-500">Providers</span>
-            <button onClick={handleNew} title="Add provider"
+            <button onClick={handleNew} title="Add provider" aria-label="Add provider"
               className="flex h-7 w-7 items-center justify-center rounded-md text-sky-400 hover:bg-sky-900/30 hover:text-sky-300 transition-colors text-xl leading-none">
               +
             </button>
@@ -681,12 +636,12 @@ export function FederationPage() {
               <p className="px-2 py-4 text-center text-xs text-slate-600">No providers configured yet.</p>
             )}
 
-            {providers.map((name) => (
+            {names.map((name) => (
               <ProviderCard
                 key={name}
-                name={name.replace(/\.yaml$/, '')}
-                selected={selected === name.replace(/\.yaml$/, '')}
-                onClick={() => { setSelected(name.replace(/\.yaml$/, '')); setIsNew(false) }}
+                name={name}
+                selected={selected === name}
+                onClick={() => { setSelected(name); setIsNew(false) }}
               />
             ))}
 
@@ -702,15 +657,17 @@ export function FederationPage() {
         <div className="flex flex-1 min-w-0 flex-col overflow-hidden">
           {!showForm && (
             <div className="flex flex-1 items-center justify-center h-full">
-              <EmptyState onNew={handleNew} />
+              <EmptyState onNew={handleNew} some={names.length > 0} />
             </div>
           )}
           {showForm && (
             <ProviderForm
+              key={selected ?? 'new'}
               existingName={selected ?? undefined}
+              taken={names}
               onSaved={handleSaved}
               onDeleted={handleDeleted}
-              onCancel={() => { setIsNew(false); if (!selected) setSelected(null) }}
+              onCancel={() => setIsNew(false)}
             />
           )}
         </div>
