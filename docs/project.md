@@ -80,11 +80,11 @@ installed, never in a production install. There is no account and no sign-in; se
 `tuvl upgrade project --to VERSION` brings a project to a newer tuvl. The CLI and the project's engine
 are separate installs: the command reads the engine the project pins (`uv.lock` first, then `.venv`,
 then the lowest version `pyproject.toml` allows) and says so when it cannot tell. Run it with the tuvl
-you are moving to, so it knows that version's upgrade items. A project on 2.1.0, checked against the
-beta:
+you are moving to, so it knows that version's upgrade items. A project on 2.1.0, checked against
+2.2.0:
 
 ```bash
-uvx --from "tuvl[standard]==2.2.0b1" tuvl upgrade project --to 2.2.0b1 --check
+uvx --from "tuvl[standard]==2.2.0" tuvl upgrade project --to 2.2.0 --check
 ```
 
 It checks one item per change between the two versions (the "Read before upgrading" lists of the
@@ -106,7 +106,7 @@ three groups:
 
 Without `--check` it shows the plan, asks (or `--yes`), and applies the automatic group only; it
 refuses a git working tree with uncommitted changes unless `--allow-dirty`, so the upgrade is one diff
-to review (a branch such as `upgrade/tuvl-2.2.0b1` is a good place). The automatic steps that need the
+to review (a branch such as `upgrade/tuvl-2.2.0` is a good place). The automatic steps that need the
 new engine, and the verification after them (`tuvl lint project`, `tuvl lint spec`,
 `tuvl verify lock --no-mcp`, `tuvl run tests`, all offline), run as `uv run tuvl …` in the project's
 own environment after `uv sync`; without `uv` and a `uv.lock` the command prints them instead. It never

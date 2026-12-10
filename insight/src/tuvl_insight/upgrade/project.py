@@ -33,7 +33,7 @@ def parse_version(text: str) -> Version:
     try:
         return Version(text.strip().removeprefix("v"))
     except InvalidVersion as exc:
-        raise ValueError(f"{text!r} is not a version (for example 2.2.0b1)") from exc
+        raise ValueError(f"{text!r} is not a version (for example 2.2.0)") from exc
 
 
 @dataclass(frozen=True)

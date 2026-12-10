@@ -10,7 +10,50 @@ release below is the current one.
 
 ---
 
-## [Unreleased]
+## [2.2.0] — 2026-12-10
+
+**The 2.2 release: one tuvl application can be the sign-in for all the others, a project can ship as one signed and
+encrypted file, `tuvl upgrade project` brings a project from 2.0 or 2.1, and the fixes of the 2.2 security review.**
+`tuvl` and `tuvl-insight` release together as `2.2.0`. Everything since `2.1.1` is recorded in the
+[2.2.0-beta.1](#220-beta1--2026-12-08) section below; this section is the summary to read before upgrading, and what
+changed since `2.2.0b1`: a person can hand the spec and deploy approvals to the coding agent they run themselves,
+Insight → Storage creates and edits stores with a form, and Insight → Federation asks each provider type for what it
+takes.
+
+```bash
+uv tool install "tuvl[standard]==2.2.0"           # the CLI and Insight
+pip install "tuvl[standard]==2.2.0"               # or into an environment
+pip install "tuvl==2.2.0"                         # the production engine only
+```
+
+**`@tuvl/client` 2.2.0** goes with this release (`npm install @tuvl/client`): `getMe()` types the profile that
+`GET /auth/me` returns from tuvl 2.2. `@tuvl/client` 2.1.1 keeps working against a 2.2 server.
+
+**What 2.2 is**
+
+- **A central sign-in.** With `TUVL_OIDC_ISSUER` set, a tuvl application is an OpenID provider. Applications built
+  with tuvl (and other OpenID Connect clients) sign their users in through it with `provider: tuvl`, publish their
+  roles to it, and receive at every sign-in the roles its administrators gave each user. `GET /auth/me` returns the
+  user's profile. ([beta.1](#220-beta1--2026-12-08))
+- **Bundles.** `tuvl ship --format bundle` packs a project into one signed, encrypted file, `tuvl verify bundle`
+  checks it, and `tuvl serve app --bundle` runs it without the project directory or Insight. Image and archive
+  shipping work as before. ([beta.1](#220-beta1--2026-12-08))
+- **Upgrades.** `tuvl upgrade project --to VERSION` reports which upgrade points apply to a project, with the file and
+  line, and applies the automatic ones; the `tuvl-upgrade` skill guides a coding agent through the rest.
+  ([beta.1](#220-beta1--2026-12-08))
+- **Security and correctness.** An artifact upload can no longer change what the server runs; guardrails fail closed
+  and apply the JSON-Schema keywords they use; a multi-tenant server refuses a database that does not isolate
+  tenants; spec and deploy approvals need a person (or the agent a person hands them to) and cover what they approve;
+  and many fixes to model CRUD, approvals, webhooks, `tuvl ship` and Insight. ([beta.1](#220-beta1--2026-12-08))
+
+**Read before upgrading**
+
+- **From 2.1.x:** every point of the [2.2.0-beta.1](#220-beta1--2026-12-08) list applies. Run the check with the new
+  tuvl: `uvx --from "tuvl[standard]==2.2.0" tuvl upgrade project --to 2.2.0 --check` reports which points apply to
+  the project, with the file and line.
+- **From 2.2.0b1:** nothing in your YAML has to change. `tuvl upgrade project --to 2.2.0` moves the pins (a pin
+  written with `==` stays `==`, and the beta's own `tuvl-insight` line moves too), runs `tuvl update skills` and
+  regenerates `tuvl.lock`, which records the tuvl version.
 
 ### Added
 
