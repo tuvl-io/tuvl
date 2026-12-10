@@ -1,6 +1,6 @@
 {
-  "bundle_sha256": "60cd3169e47902ed63df5d30115617272957f1cb8ed750dc5436704495f066bf",
-  "content_sha256": "69976be4505796e79fb9cfc20b67630721fddaa2d6ce2e9ed53bc760b8403296",
+  "bundle_sha256": "3de3320aa6b51985271f7b383fc57dca4022c4a5a9e1170d16c2b0d8dd10fb1a",
+  "content_sha256": "90f519b089a9fd97bd521ade2155546ccea8d48fb6c47316e804bc0b99683fbf",
   "envelope": {
     "created_at": "2026-12-03T14:00:00Z",
     "encrypted": true,
@@ -15,8 +15,8 @@
     ],
     "format": "tuvl.bundle/v1",
     "payload_name": "payload.tar.gz.enc",
-    "payload_sha256": "e3154ac7e5db12acb25aaf41585783bf2e0d59cb3c415c08a23444dcdb3af108",
-    "payload_size_bytes": 2131,
+    "payload_sha256": "060fbb44ff4f017e996771303cca74fa329118ca1ff04b133a3b88c8ee656621",
+    "payload_size_bytes": 2153,
     "project_name": "refund_flow",
     "project_version": "0.1.0",
     "signer": {
@@ -97,6 +97,12 @@
           "name": "STRIPE_API_KEY",
           "required": true,
           "secret": true
+        }
+      ],
+      "egress_vars": [
+        {
+          "default_host": null,
+          "var": "OPS_WEBHOOK_URL"
         }
       ],
       "has_code_agents": true,

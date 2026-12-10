@@ -14,6 +14,10 @@ release below is the current one.
 
 ### Added
 
+- **A bundle lists every host the app may call.** `declared_egress_hosts` now includes the default of a
+  `${VAR:https://host}` URL, fields ending in `_url`, `_uri`, `_base` or `_endpoint`, and the new
+  `spec.egress` list in `config.yaml` for hosts only a code agent knows. The new `runtime_summary.egress_vars`
+  names each variable that supplies a URL with its default host. See [Bundles](docs/bundles.md#declare-your-outbound-hosts).
 - **You can hand the spec and deploy approvals to the coding agent you run yourself.** Set
   `TUVL_AGENT_APPROVALS=spec,deploy` in the shell that starts the agent, or `agent_approvals: [spec, deploy]` in
   `.tuvl/agent.yaml` (this developer's file, never committed). `tuvl approve spec` and `tuvl approve deploy` then run for

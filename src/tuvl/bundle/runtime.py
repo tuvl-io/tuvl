@@ -337,6 +337,10 @@ class PreparedBundle:
         return list(self.manifest.get("runtime_summary", {}).get("declared_egress_hosts", []))
 
     @property
+    def egress_vars(self) -> list[dict[str, Any]]:
+        return list(self.manifest.get("runtime_summary", {}).get("egress_vars", []))
+
+    @property
     def agents(self) -> Mapping[str, Any]:
         """The pre-imported ``@agent`` functions, by name."""
         return MappingProxyType(self._registry)
