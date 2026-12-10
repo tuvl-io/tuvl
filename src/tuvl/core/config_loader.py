@@ -144,9 +144,14 @@ def _with(node: dict[str, Any], keys: dict[str, Any] | None) -> dict[str, Any]:
     return node if keys is None else {**node, **copy.deepcopy(keys)}
 
 
-def _overridden(kind: str, data: dict[str, Any]) -> dict[str, Any]:
-    """*data* with the installed keys in place of its spec's own; a block is replaced whole."""
-    points = _overrides.get(OVERRIDE_GROUPS.get(kind, ""))
+def overridden(
+    kind: str,
+    data: dict[str, Any],
+    overrides: Mapping[str, Mapping[str, dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
+    """*data* with the keys of *overrides* (the installed ones by default) in place of its spec's own;
+    a block is replaced whole."""
+    points = (_overrides if overrides is None else overrides).get(OVERRIDE_GROUPS.get(kind, ""))
     spec = data.get("spec")
     if not points or not isinstance(spec, dict):
         return data
@@ -349,7 +354,7 @@ def load_all_configs(
                 unknown_kinds.add(kind)
                 continue
 
-            by_kind[kind].append((_overridden(kind, data), yaml_path.name))
+            by_kind[kind].append((overridden(kind, data), yaml_path.name))
 
     if unknown_kinds:
         logger.debug("config.yaml.unhandled_kinds", kinds=sorted(unknown_kinds))

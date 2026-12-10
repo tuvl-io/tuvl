@@ -332,8 +332,11 @@ running = prepared.start(env=secrets, resources={
   value: a group or a name the bundle does not have is `unknown_data_point`, a value that is not a mapping where one
   belongs is `bad_resources`, a secret written out is `literal_secret`, and a `${NAME}` without a default that `env`
   does not set (or sets empty) raises `MissingRuntimeEnvError` (`missing_env`).
-- `missing_env()` still counts every required variable the YAML names, also in a data point you replace: pass a
-  placeholder for each (`POSTGRES_PASSWORD=unused`).
+- With `resources`, `env` needs only the variables still in effect: one that only a replaced key refers to is no
+  longer required, one in a key you left as written still is, and so is every `${NAME}` without a default in your
+  keys. Replace `connection` and keep `pooling`, and the `POSTGRES_*` names of the connection are not needed while
+  the pooling variables are; no placeholders. `missing_env(env, production=..., resources=...)` gives the same list
+  without starting; without `resources` it counts every required variable the manifest lists.
 - `close()` removes them, so a bundle started after it without `resources` reads its YAML as written. A project
   served from its directory (`tuvl dev`, `tuvl serve app`) has none.
 

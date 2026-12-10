@@ -290,13 +290,11 @@ def _url_password(text: str) -> bool:
 
 
 def _checked_resources(
-    resources: Mapping[str, Any],
-    env: Mapping[str, str],
-    documents: tuple[tuple[str, dict[str, Any]], ...],
-) -> tuple[dict[str, dict[str, dict[str, Any]]], set[str]]:
-    """*resources* as plain data, and every variable they refer to. Refuses a group or a name the
-    bundle does not have, a secret written as a value, and a reference *env* does not set; the
-    messages name the data point and the key, never a value."""
+    resources: Mapping[str, Any], documents: tuple[tuple[str, dict[str, Any]], ...]
+) -> tuple[dict[str, dict[str, dict[str, Any]]], dict[str, str]]:
+    """*resources* as plain data, and where each variable they refer to is used. Refuses a group or
+    a name the bundle does not have and a secret written as a value; the messages name the data
+    point and the key, never a value."""
     from tuvl.bundle.collector import _point_secret_keys
     from tuvl.core.engine.templating import ENV_RE
 
@@ -304,8 +302,7 @@ def _checked_resources(
         raise BundleError("bad_resources", "resources must map datasources, stores or models")
     known = _data_point_names(documents)
     secret_keys = _point_secret_keys()
-    referenced: set[str] = set()
-    missing: dict[str, str] = {}
+    used: dict[str, str] = {}
 
     def plain(node: Any, where: str, secret: bool) -> Any:
         if isinstance(node, Mapping):
@@ -315,7 +312,7 @@ def _checked_resources(
             }
         if isinstance(node, list | tuple):
             return [plain(item, f"{where}[{i}]", secret) for i, item in enumerate(node)]
-        refs: list[tuple[str, str | None]] = []
+        names: list[str] = []
         if secret and node is not None and node != "":
             match = _PLAIN_REF.match(node) if isinstance(node, str) else None
             if match is None:
@@ -323,18 +320,16 @@ def _checked_resources(
                     "literal_secret",
                     f"{where} takes a ${{NAME}} reference to a variable in env, not a value",
                 )
-            refs = [(match.group(1), None)]
+            names = [match.group(1)]
         elif isinstance(node, str):
             if _url_password(node):
                 raise BundleError(
                     "literal_secret",
                     f"{where} holds a password: write ${{NAME}} in its place and put it in env",
                 )
-            refs = [(m.group(1), m.group(2)) for m in ENV_RE.finditer(node)]
-        for name, default in refs:
-            referenced.add(name)
-            if default is None and not env.get(name):
-                missing.setdefault(name, where)
+            names = [m.group(1) for m in ENV_RE.finditer(node)]
+        for name in names:
+            used.setdefault(name, where)
         return node
 
     checked: dict[str, dict[str, dict[str, Any]]] = {}
@@ -356,9 +351,37 @@ def _checked_resources(
             if not isinstance(keys, Mapping):
                 raise BundleError("bad_resources", f"{where} must map spec keys to values")
             checked.setdefault(group, {})[str(name)] = plain(keys, where, False)
-    if missing:
-        raise MissingRuntimeEnvError(list(missing), where=missing)
-    return checked, referenced
+    return checked, used
+
+
+def _required_with(
+    documents: tuple[tuple[str, dict[str, Any]], ...],
+    overrides: Mapping[str, Mapping[str, dict[str, Any]]],
+) -> set[str]:
+    """The variables the contracts require once *overrides* are applied, by the rule of the manifest's
+    ``declared_env_vars``: a key an override replaced no longer counts, its own references do."""
+    from tuvl.bundle import collector
+    from tuvl.core.config_loader import overridden
+    from tuvl.core.engine.templating import ENV_RE
+
+    required = {
+        m.group(1)
+        for text in collector._strings(overrides)
+        for m in ENV_RE.finditer(text)
+        if m.group(2) is None
+    }
+    files: dict[str, list[dict[str, Any]]] = {}
+    for rel, doc in documents:
+        files.setdefault(rel, []).append(overridden(str(doc.get("kind")), doc, overrides))
+    contracts = {
+        rel: docs
+        for rel, docs in files.items()
+        if rel in collector.RUNTIME_CONFIG
+        or any(doc.get("kind") in collector.RUNTIME_KINDS for doc in docs)
+    }
+    summary = collector.Collection(root=Path())
+    collector._summarise(summary, contracts)
+    return required | {str(v["name"]) for v in summary.env_vars if v.get("required")}
 
 
 class BundleRuntime:
@@ -469,8 +492,20 @@ class PreparedBundle:
         if self._owned and self.extract_dir.exists():
             _remove(self.extract_dir)
 
-    def missing_env(self, env: Mapping[str, str], *, production: bool) -> list[str]:
-        required = {str(v["name"]) for v in self.declared_env_vars if v.get("required")}
+    def missing_env(
+        self,
+        env: Mapping[str, str],
+        *,
+        production: bool,
+        resources: Mapping[str, Any] | None = None,
+    ) -> list[str]:
+        """Required variables *env* does not set. With *resources*, a variable counts only where it is
+        still in effect once they are applied, and every one they refer to without a default counts."""
+        if resources:
+            overrides, _used = _checked_resources(resources, self.documents)
+            required = _required_with(self.documents, overrides)
+        else:
+            required = {str(v["name"]) for v in self.declared_env_vars if v.get("required")}
         if production:
             required.add("TUVL_SIGNING_KEY")
         return sorted(name for name in required if not env.get(name))
@@ -508,10 +543,10 @@ class PreparedBundle:
             raise ValueError("role must be all, api or worker")
         if not lazy_pools:
             raise ValueError("pools open in the ASGI lifespan; lazy_pools=False is not supported")
-        missing = self.missing_env(env, production=production)
+        overrides, used = _checked_resources(resources or {}, self.documents)
+        missing = self.missing_env(env, production=production, resources=overrides)
         if missing:
-            raise MissingRuntimeEnvError(missing)
-        overrides, referenced = _checked_resources(resources or {}, env, self.documents)
+            raise MissingRuntimeEnvError(missing, where=used)
         values = dict(env)
         if not values.get("TUVL_SIGNING_KEY"):
             from tuvl.core.auth.keys import generate_private_key_hex
@@ -547,7 +582,7 @@ class PreparedBundle:
             raise BundleError("bad_env", "invalid values: " + "; ".join(problems)) from None
         runtime_env.install(
             values,
-            secret_names=self.secret_names(values) | referenced,
+            secret_names=self.secret_names(values) | set(used),
             guessed_names=self.guessed_secret_names(values),
         )
         config_loader.install_overrides(overrides)

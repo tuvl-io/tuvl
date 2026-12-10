@@ -200,16 +200,10 @@ async def test_a_datasource_is_fed_by_name(
             "main": {"connection": connection, "pooling": {"min_size": 1, "max_size": 3}}
         }
     }
-    env = {
-        **real,
-        "POSTGRES_HOST": "db.invalid",
-        "POSTGRES_PORT": "1",
-        "POSTGRES_DB": "not_this_one",
-        "POSTGRES_USER": "nobody",
-        "POSTGRES_PASSWORD": "decoy-password",
-        "HOST_DB_PASSWORD": real["POSTGRES_PASSWORD"],
-    }
-    running = prepare().start(env=env, resources=resources)
+    env = {k: v for k, v in real.items() if not k.startswith("POSTGRES_")}
+    running = prepare().start(
+        env={**env, "HOST_DB_PASSWORD": real["POSTGRES_PASSWORD"]}, resources=resources
+    )
     try:
         response = await _serve(running.asgi_app, "/api/screen", {"name": "Grace", "ssn": "x"})
         spec = DATASOURCE_REGISTRY["main"]["spec"]
@@ -234,12 +228,12 @@ async def test_a_model_override_moves_its_endpoint_and_key(prepare: Callable[...
         "models": {
             "default": {
                 "api_base": "http://127.0.0.1:9101/v1beta/openai",
-                "api_key": "${LLM_PLACEHOLDER}",
+                "api_key": "${MODEL_PROXY_TOKEN}",
             },
             "small": {"api_base": "http://127.0.0.1:9102/v1"},
         }
     }
-    env = runtime_env(**MODEL_KEYS, LLM_PLACEHOLDER="proxy-placeholder")
+    env = runtime_env(**MODEL_KEYS, MODEL_PROXY_TOKEN="run-token-123")
     prepared = prepare({"llms/models.yaml": MODELS})
     running = prepared.start(env=env, resources=resources)
     try:
@@ -247,7 +241,7 @@ async def test_a_model_override_moves_its_endpoint_and_key(prepare: Callable[...
         moved, embedding = route(), dict(EMBEDDING_REGISTRY["small"])
     finally:
         await running.close()
-    assert moved == ("http://127.0.0.1:9101/v1beta/openai", "proxy-placeholder")
+    assert moved == ("http://127.0.0.1:9101/v1beta/openai", "run-token-123")
     assert embedding["api_base"] == "http://127.0.0.1:9102/v1"
 
     prepared = prepare({"llms/models.yaml": MODELS})
@@ -278,12 +272,7 @@ async def test_a_secret_the_manifest_does_not_spell_out_is_replaced_all_the_same
         "models": {"gateway": {"api_key": "${PROXY_KEY}"}},
         "stores": {"archive": {"session_token": "${HOST_SESSION_TOKEN}"}},
     }
-    env = runtime_env(
-        GATEWAY_KEY_ID="unused",
-        GATEWAY_SECRET="unused",
-        PROXY_KEY="proxy-key-123",
-        HOST_SESSION_TOKEN="session-123",
-    )
+    env = runtime_env(PROXY_KEY="proxy-key-123", HOST_SESSION_TOKEN="session-123")
     running = prepared.start(env=env, resources=resources)
     try:
         config_loader.load_all_configs(prepared.extract_dir)
@@ -306,6 +295,57 @@ async def test_a_variable_an_override_refers_to_is_masked(prepare: Callable[...,
     finally:
         await running.close()
     assert masked == "dsn *****"
+
+
+# ── what env must hold ───────────────────────────────────────────────────────
+
+POOLED_DATASOURCE = """\
+    kind: DataSource
+    version: v1
+    metadata: { name: main, primary: true }
+    spec:
+      type: postgresql
+      driver: asyncpg
+      connection:
+        host: ${POSTGRES_HOST:localhost}
+        port: ${POSTGRES_PORT:5432}
+        database: ${POSTGRES_DB:app}
+        username: ${POSTGRES_USER:app}
+        password: ${POSTGRES_PASSWORD}
+      pooling: { min_size: "${PG_POOL_MIN}", max_size: "${PG_POOL_MAX}" }
+    """
+
+
+async def test_a_variable_counts_only_where_it_is_still_in_effect(
+    prepare: Callable[..., Any],
+) -> None:
+    prepared = prepare({"datasources/postgres.yaml": POOLED_DATASOURCE})
+    connection = {"host": "db.host", "port": 5432, "database": "app", "username": "app"}
+    resources = {
+        "datasources": {"main": {"connection": {**connection, "password": "${HOST_DB_PASSWORD}"}}}
+    }
+    as_written = ["APP_TOKEN", "PG_POOL_MAX", "PG_POOL_MIN", "POSTGRES_PASSWORD"]
+    assert prepared.missing_env({}, production=False) == as_written
+    assert (
+        prepared.missing_env({}, production=False, resources={"datasources": {"main": {}}})
+        == as_written
+    )
+    assert prepared.missing_env({}, production=True, resources=resources) == [
+        "APP_TOKEN",
+        "HOST_DB_PASSWORD",
+        "PG_POOL_MAX",
+        "PG_POOL_MIN",
+        "TUVL_SIGNING_KEY",
+    ]
+
+    env = {k: v for k, v in runtime_env().items() if not k.startswith("POSTGRES_")}
+    with pytest.raises(MissingRuntimeEnvError) as caught:
+        prepared.start(env=env, resources=resources)
+    assert caught.value.missing_vars == ["HOST_DB_PASSWORD", "PG_POOL_MAX", "PG_POOL_MIN"]
+    assert "HOST_DB_PASSWORD (datasources.main.connection.password)" in caught.value.message
+    pooling = {"PG_POOL_MIN": "1", "PG_POOL_MAX": "2", "HOST_DB_PASSWORD": "from-the-host"}
+    running = prepared.start(env={**env, **pooling}, resources=resources)
+    await running.close()
 
 
 # ── refusals ─────────────────────────────────────────────────────────────────
@@ -393,7 +433,7 @@ def test_without_a_bundle_documents_load_as_written(
     root = runtime_project.write(tmp_path / "plain")
     doc = {"kind": "DataSource", "metadata": {"name": "main"}, "spec": {"type": "postgresql"}}
     assert config_loader._overrides == {}
-    assert config_loader._overridden("DataSource", doc) is doc
+    assert config_loader.overridden("DataSource", doc) is doc
     config_loader.load_all_configs(root)
     assert (
         DATASOURCE_REGISTRY["main"]["spec"]["connection"]["host"] == runtime_env()["POSTGRES_HOST"]
