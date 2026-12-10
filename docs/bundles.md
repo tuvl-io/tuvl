@@ -326,8 +326,8 @@ running = prepared.start(env=secrets, resources={
   datasource reaches another server and a model another endpoint, and the bundle stays as it was signed.
 - Values go through the same `${NAME}` expansion as the YAML. A secret key (`password`, `api_key`, `token`,
   `client_secret`, `access_key`, `secret_key` and the other `Storage` credential fields) takes only a `${NAME}`
-  reference to a variable in `env`, neither the value nor a default; so does a password inside a URL. Every variable
-  an override refers to is masked like a declared secret.
+  reference to a variable in `env` (or `""` or `null` for none), neither the value nor a default; so does a password
+  inside a URL. Every variable an override refers to is masked like a declared secret.
 - `start()` checks them before it installs anything, and its messages name the data point and the key, never a
   value: a group or a name the bundle does not have is `unknown_data_point`, a value that is not a mapping where one
   belongs is `bad_resources`, a secret written out is `literal_secret`, and a `${NAME}` without a default that `env`
