@@ -96,6 +96,7 @@ def manifest(
             "models": collection.models,
             "declared_env_vars": collection.env_vars,
             "declared_egress_hosts": collection.egress_hosts,
+            "data_points": collection.data_points,
         },
         "file_hashes": {rel: sha256_hex(data) for rel, data in sorted(contents.items())},
     }

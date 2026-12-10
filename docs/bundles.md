@@ -173,7 +173,23 @@ says the payload was not checked.
     "workflows": ["refund_flow"],
     "models": ["Order", "Refund"],
     "declared_env_vars": [{"name": "OPENAI_API_KEY", "secret": true, "required": true}],
-    "declared_egress_hosts": ["api.openai.com", "api.stripe.com", "mcp.internal.example.com"]
+    "declared_egress_hosts": ["api.openai.com", "api.stripe.com", "mcp.internal.example.com"],
+    "data_points": {
+      "datasources": [{"name": "main_postgres", "kind": "DataSource", "type": "postgresql", "primary": true,
+                       "spec": {"type": "postgresql",
+                                "connection": {"host": {"var": "POSTGRES_HOST", "default": "localhost"},
+                                               "port": 5432, "password": {"var": "POSTGRES_PASSWORD"}},
+                                "pooling": {"max_size": 20}}}],
+      "stores": [{"name": "receipts", "provider": "local",
+                  "spec": {"provider": "local", "prefix": "receipts/",
+                           "root": {"var": "RECEIPTS_ROOT", "default": "./data/storage"}}}],
+      "models": [{"name": "default", "kind": "AgentModel", "spec": {"model": "openai/gpt-4o"},
+                  "key_env": "OPENAI_API_KEY", "default_host": "api.openai.com"}],
+      "vector": {"needed": false, "datasource": ""},
+      "federation": [],
+      "mcp_servers": [],
+      "webhooks": [{"workflow": "refund_flow", "name": "ops", "url": {"var": "OPS_WEBHOOK_URL"}}]
+    }
   },
   "file_hashes": {"agents/score_ticket.py": "…", "pyproject.toml": "…"}
 }
@@ -187,6 +203,28 @@ says the payload was not checked.
 - `declared_egress_hosts`: hosts of literal `http(s)`/`ws(s)` URLs under `url`, `base_url`, `api_base`,
   `endpoint` and `server_url` keys (`http` tools, MCP artifacts, webhooks), plus each model provider's
   default endpoint. A host written as `${VAR}` cannot be known statically and is left out.
+- `data_points`: every resource the contracts name, for a host that provides them. Each document's `spec` is
+  copied as written, and nothing is read from the environment. A string that is exactly one `${NAME}` or
+  `${NAME:default}` becomes `{"var": "NAME", "default": "…"}` (no `default` without one), a string with no `${`
+  stays as it is, and text mixed with `${…}` becomes `{"template": "<the string>"}`; numbers and booleans stay.
+  Under a secret key (`password`, `api_key`, `client_secret`, `token`, `secret_key`, `access_key`, the
+  `Storage` credential fields, …) a reference is `{"var": "NAME"}` only, with `"optional": true` when it has a
+  default: the default is never written. Lists are sorted by name; a document with `enabled: false` is left out.
+  - `datasources`: `DataSource` and `RedisConfig`; `primary` is `metadata.primary`.
+  - `stores`: `Storage`.
+  - `models`: `AgentModel`, `EmbeddingConfig` and each entry of an `EmbeddingRegistry`. `key_env` is the
+    provider's key variable when the spec sets no `api_key`; `default_host` is the host of the provider's endpoint
+    when it sets no `api_base` (`null` when the endpoint is built from the environment, as for `bedrock`).
+  - `vector`: `needed` when an `EmbeddingConfig`, `EmbeddingRegistry`, `CollectionConfig` or
+    `CollectionRegistry` is enabled (the vector store needs pgvector); `datasource` is `spec.vector_datasource` of
+    `config.yaml`, `""` for the primary.
+  - `federation`: `FederationProvider`.
+  - `mcp_servers`: the `type: mcp` artifacts a workflow reaches (`tool.server`, loop `tools[].mcp`);
+    `transport` is `sse` unless the artifact says `stdio`.
+  - `webhooks`: `spec.webhooks` of each workflow, with its `url`.
+
+  `PreparedBundle.data_points` returns this mapping. A bundle built by an older tuvl has none: a reader takes a
+  missing key as "not listed" (`manifest_version` stays `"1"`).
 - `file_hashes`: every payload file except the manifest.
 
 ## Serving a bundle
