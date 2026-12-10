@@ -46,7 +46,15 @@ async def test_list_reports_stores_and_problems(client: httpx.AsyncClient) -> No
 async def test_check_and_browse_roundtrip(client: httpx.AsyncClient, tmp_path: Path) -> None:
     checked = (await client.post("/dev/storage/files/check")).json()
     assert checked["ok"] is True
-    assert [s["step"] for s in checked["steps"]] == ["list", "put", "head", "get", "create-only", "delete", "paging"]
+    assert [s["step"] for s in checked["steps"]] == [
+        "list",
+        "put",
+        "head",
+        "get",
+        "create-only",
+        "delete",
+        "paging",
+    ]
     (tmp_path / "data" / "blobs" / "up").mkdir(parents=True, exist_ok=True)
     (tmp_path / "data" / "blobs" / "up" / "a.txt").write_text("hi")
     listed = (await client.get("/dev/storage/files/objects", params={"prefix": ""})).json()
