@@ -78,6 +78,8 @@ Package the project for production — validate, containerize, and emit a Helm c
 | `--recipient-key-id` | TEXT |  | bundle: the recipient key's name in the envelope (default: its fingerprint). |
 | `--no-encrypt` |  |  | bundle: write the payload unencrypted, on purpose. |
 | `--allow-unlocked-deps` |  |  | bundle: ship although uv.lock is missing or stale. |
+| `--ui` | PATH |  | bundle: carry this web UI folder (in the project, relative to it) under ui/. Default: spec.ui.dir in config.yaml. |
+| `--no-ui` |  |  | bundle: leave the web UI out, whatever config.yaml says. |
 | `--json` |  |  | bundle: print the result as JSON on stdout (logs go to stderr). |
 
 

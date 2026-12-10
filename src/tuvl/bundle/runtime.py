@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import yaml
 
-from tuvl.bundle import BundleError, crypto, verifier
+from tuvl.bundle import BundleError, crypto, ui, verifier
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -345,6 +345,11 @@ class PreparedBundle:
         from tuvl.runtime.code_executor import agent_names
 
         return agent_names()
+
+    @property
+    def ui_dir(self) -> Path | None:
+        """The extracted web UI (the manifest's ``ui`` entry), or ``None`` when the bundle carries none."""
+        return None if ui.from_manifest(self.manifest) is None else self.extract_dir / ui.PREFIX
 
     def cleanup(self) -> None:
         """Undo the imports and remove the extraction directory if this runtime created it."""

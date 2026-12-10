@@ -15,7 +15,7 @@ import subprocess
 import tomllib
 from pathlib import Path
 from string import Template
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import typer
 from rich.console import Console
@@ -514,6 +514,15 @@ def ship_cmd(
         "--allow-unlocked-deps",
         help="bundle: ship although uv.lock is missing or stale.",
     ),
+    ui: Path | None = typer.Option(
+        None,
+        "--ui",
+        help="bundle: carry this web UI folder (in the project, relative to it) under ui/. "
+        "Default: spec.ui.dir in config.yaml.",
+    ),
+    no_ui: bool = typer.Option(
+        False, "--no-ui", help="bundle: leave the web UI out, whatever config.yaml says."
+    ),
     as_json: bool = typer.Option(
         False, "--json", help="bundle: print the result as JSON on stdout (logs go to stderr)."
     ),
@@ -536,6 +545,8 @@ def ship_cmd(
             recipient_key_id=recipient_key_id,
             no_encrypt=no_encrypt,
             allow_unlocked_deps=allow_unlocked_deps,
+            ui=ui,
+            no_ui=no_ui,
             as_json=as_json,
         )
         return
@@ -549,6 +560,9 @@ def ship_cmd(
         Console(stderr=True).print(
             "[red]--json is for --format bundle; image and archive print a report only.[/red]"
         )
+        raise typer.Exit(2)
+    if ui is not None or no_ui:
+        console.print("[red]--ui and --no-ui are for --format bundle.[/red]")
         raise typer.Exit(2)
     want_image, want_archive = fmt in ("image", "both"), fmt in ("archive", "both")
     if not (project_dir / "pyproject.toml").exists():
@@ -922,6 +936,8 @@ def _ship_bundle(
     recipient_key_id: str | None,
     no_encrypt: bool,
     allow_unlocked_deps: bool,
+    ui: Path | None,
+    no_ui: bool,
     as_json: bool,
 ) -> None:
     from tuvl.bundle import BundleError
@@ -948,6 +964,7 @@ def _ship_bundle(
                 no_encrypt=no_encrypt,
             ),
             allow_unlocked_deps=allow_unlocked_deps,
+            ui_dir=ship_bundle.resolve_ui(ui, no_ui),
         )
     except BundleError as exc:
         error = exc
@@ -976,6 +993,7 @@ def _bundle_steps(
     output: Path | None,
     keys: Any,
     allow_unlocked_deps: bool,
+    ui_dir: Path | Literal[False] | None = None,
 ) -> dict[str, Any]:
     from tuvl.bundle import BundleError
     from tuvl_insight import audit
@@ -1011,6 +1029,7 @@ def _bundle_steps(
         extras=extras,
         output=output,
         allow_unlocked_deps=allow_unlocked_deps,
+        ui_dir=ui_dir,
     )
     audit.emit(
         project_dir,

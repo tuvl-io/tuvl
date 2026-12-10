@@ -77,6 +77,52 @@ holds a value instead of a `${VAR}` reference also counts (in a workflow, only w
 
 Agent code is read with `ast.parse` only. Nothing in the project is imported or run while bundling.
 
+## A web UI in the bundle
+
+A project's browser UI, a folder of static files with `index.html` at its top, travels in the bundle when
+`config.yaml` names it; without the setting nothing changes:
+
+```yaml
+kind: ProjectConfig
+spec:
+  ui:
+    dir: ui        # a folder inside the project: no `..`, not reached through a link
+```
+
+`tuvl ship --format bundle --ui DIR` takes another folder (relative to the project) and `--no-ui` leaves the UI
+out. The folder ships as it is, with no build step, and the same files `tuvl deploy` would send: every regular file
+except hidden files, links, `serve.py` (the dev proxy), `tests/`, `specs/`, `node_modules/`, `__pycache__/` and
+`Thumbs.db`. In the payload the files sit under `ui/`, whatever the folder is called; they are hashed in
+`file_hashes`, count toward the 2000-file and 50 MiB limits like any file (ship checks both before it writes), text
+files are scanned for credentials and a key file stops the ship, as above. The ship also stops when the folder has
+no `index.html` at its top, when a UI path starts with a segment the engine answers itself (`admin`, `api`, `auth`,
+`dev`, `health`, `insight`, `mcp`, `models`, `oidc`, `ready`, `registry`), or when another file of the bundle is under
+`ui/` or inside the folder. `tuvl validate` checks the setting.
+
+The manifest gets a `ui` key (`manifest_version` stays `1`; a bundle without a UI has none):
+
+```json
+"ui": {"dir": "ui", "index": "ui/index.html", "files": 57, "sha256": "…"}
+```
+
+`sha256` is the sha256 of the lines `<path> <sha256>\n` (one space) of every payload file under `ui/`, sorted by
+path, with the hashes `file_hashes` holds; a host that is sent the UI separately can check it against the bundle.
+`PreparedBundle.ui_dir` is the extracted folder, or `None`.
+
+A bundle app serves the UI on the API's own origin, so the page calls the API without CORS (`apiBase: ""`):
+
+- every engine and workflow route wins: the UI answers only a GET or HEAD no route matched, with exactly the files
+  the manifest lists; a route that takes another method still answers 405;
+- `GET /` is `index.html` instead of the JSON status (`/health` and `/ready` keep theirs);
+- a path that is no file is `index.html` when the request asks for `text/html` (a page the browser opens), and the
+  engine's 404 otherwise, always under the segments listed above;
+- each file goes out with the content type of its extension (an unknown one is `application/octet-stream`),
+  `X-Content-Type-Options: nosniff`, `Cache-Control: no-cache` and its sha256 as `ETag`, so a browser revalidates
+  and gets a 304 for a file it holds;
+- at start the engine logs `ui.file.shadowed` for each UI file a route answers instead.
+
+`TUVL_SERVE_UI=false` turns this off, for a host that serves the files itself (from `ui_dir`).
+
 ## Wire format `tuvl.bundle/v1`
 
 A `.tuvlpkg` is an **uncompressed POSIX USTAR tar** with exactly three regular-file entries, in order:

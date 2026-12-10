@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from rich.console import Console
 from rich.markup import escape
@@ -60,6 +60,13 @@ def resolve_keys(
     )
 
 
+def resolve_ui(ui: Path | None, no_ui: bool) -> Path | Literal[False] | None:
+    """The web UI to carry: a folder, ``False`` for none, or ``None`` for what config.yaml says."""
+    if ui is not None and no_ui:
+        raise BundleError("ui_conflict", "--ui and --no-ui exclude each other")
+    return False if no_ui else ui
+
+
 def build(
     console: Console,
     project_dir: Path,
@@ -69,11 +76,14 @@ def build(
     extras: list[str],
     output: Path | None,
     allow_unlocked_deps: bool,
+    ui_dir: Path | Literal[False] | None = None,
 ) -> dict[str, Any]:
     """Collect, pack and write the bundle; returns the stable ``--json`` result."""
     from tuvl.bundle import collector, packer
 
-    collection = collector.collect(project_dir, require_uv_lock=not allow_unlocked_deps)
+    collection = collector.collect(
+        project_dir, require_uv_lock=not allow_unlocked_deps, ui_dir=ui_dir
+    )
     for rel in collection.skipped:
         if rel.endswith("/"):
             name = rel.rstrip("/").rsplit("/", 1)[-1]
@@ -83,6 +93,13 @@ def build(
             )
         else:
             console.print(f"  [dim]left out {escape(rel)} (development file)[/dim]")
+    if collection.ui is not None:
+        shown = collection.ui.source.relative_to(collection.root).as_posix()
+        left = f"; left out {', '.join(collection.ui.skipped)}" if collection.ui.skipped else ""
+        console.print(
+            f"  web UI: {len(collection.ui.files)} files from {escape(shown)}/ under ui/"
+            f"[dim]{escape(left)}[/dim]"
+        )
     info = collector.project_info(project_dir)
     packed = packer.pack(
         collection,

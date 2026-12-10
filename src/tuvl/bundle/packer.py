@@ -18,12 +18,15 @@ from tuvl.bundle import (
     MANIFEST_NAME,
     MANIFEST_VERSION,
     MAX_ENVELOPE_BYTES,
+    MAX_FILES,
+    MAX_UNCOMPRESSED_BYTES,
     PAYLOAD_ENC,
     PAYLOAD_PLAIN,
     SIGN_ALG,
     SIGNATURE_NAME,
     BundleError,
     crypto,
+    ui,
 )
 from tuvl.bundle.collector import Collection, sha256_hex
 
@@ -55,6 +58,21 @@ def ustar(entries: list[tuple[str, bytes]]) -> bytes:
     return buf.getvalue()
 
 
+def check_limits(files: dict[str, bytes]) -> None:
+    """Refuse at ship what a reader refuses: more files, or a larger unpacked payload, than a bundle may hold."""
+    if len(files) > MAX_FILES:
+        raise BundleError(
+            "too_many_files", f"{len(files)} files: a bundle holds at most {MAX_FILES}"
+        )
+    blocks = sum(1 + -(-len(data) // tarfile.BLOCKSIZE) for data in files.values()) + 2
+    size = -(-blocks * tarfile.BLOCKSIZE // tarfile.RECORDSIZE) * tarfile.RECORDSIZE
+    if size > MAX_UNCOMPRESSED_BYTES:
+        raise BundleError(
+            "payload_too_large",
+            f"the payload unpacks to {size} bytes: a bundle holds at most {MAX_UNCOMPRESSED_BYTES}",
+        )
+
+
 def payload(files: dict[str, bytes]) -> bytes:
     """The deterministic ``payload.tar.gz``: sorted members, zeroed metadata, gzip mtime 0."""
     raw = ustar(sorted(files.items()))
@@ -75,7 +93,7 @@ def manifest(
     def lock_hash(rel: str) -> str:
         return sha256_hex(contents[rel]) if rel in contents else ""
 
-    return {
+    body: dict[str, Any] = {
         "manifest_version": MANIFEST_VERSION,
         "project": {
             "name": project["name"],
@@ -99,6 +117,9 @@ def manifest(
         },
         "file_hashes": {rel: sha256_hex(data) for rel, data in sorted(contents.items())},
     }
+    if collection.ui is not None:
+        body["ui"] = ui.manifest_entry(body["file_hashes"])
+    return body
 
 
 @dataclass(frozen=True)
@@ -139,6 +160,7 @@ def pack(
     if MANIFEST_NAME in contents:
         raise BundleError("bad_path", f"{MANIFEST_NAME} is reserved for the bundle manifest")
     body = manifest(collection, contents, project=project, tuvl_version=tuvl_version, extras=extras)
+    check_limits({**contents, MANIFEST_NAME: canonical_json(body)})
     inner = payload({**contents, MANIFEST_NAME: canonical_json(body)})
 
     signer_pub = crypto.sign_public(sign_key)
