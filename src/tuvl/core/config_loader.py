@@ -35,10 +35,11 @@ Skipped kinds (handled elsewhere)
 
 from __future__ import annotations
 
+import copy
 import os
 import pathlib
 from collections import defaultdict
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from typing import Any
 
 import yaml
@@ -109,6 +110,58 @@ PROCESS_ORDER: list[str] = [
 #: says otherwise). Callers write there and an upload keeps its file name, so nothing under it is a
 #: project document, whatever it is called.
 DATA_DIR = "data"
+
+#: The kinds an embedding host can override, by the group of ``bundle-manifest.json`` data points they are in.
+OVERRIDE_GROUPS: dict[str, str] = {
+    "DataSource": "datasources",
+    "RedisConfig": "datasources",
+    "Storage": "stores",
+    "AgentModel": "models",
+    "EmbeddingConfig": "models",
+    "EmbeddingRegistry": "models",
+}
+
+# group -> metadata.name (an EmbeddingRegistry entry's name) -> spec keys that replace the document's own
+_overrides: dict[str, dict[str, dict[str, Any]]] = {}
+
+
+def install_overrides(resources: Mapping[str, Mapping[str, Mapping[str, Any]]]) -> None:
+    """Spec keys a host supplies at start, applied at every load until :func:`clear_overrides`.
+    The caller has checked them (``PreparedBundle.start``)."""
+    global _overrides
+    _overrides = {
+        group: {name: copy.deepcopy(dict(keys)) for name, keys in points.items()}
+        for group, points in resources.items()
+    }
+
+
+def clear_overrides() -> None:
+    global _overrides
+    _overrides = {}
+
+
+def _with(node: dict[str, Any], keys: dict[str, Any] | None) -> dict[str, Any]:
+    return node if keys is None else {**node, **copy.deepcopy(keys)}
+
+
+def _overridden(kind: str, data: dict[str, Any]) -> dict[str, Any]:
+    """*data* with the installed keys in place of its spec's own; a block is replaced whole."""
+    points = _overrides.get(OVERRIDE_GROUPS.get(kind, ""))
+    spec = data.get("spec")
+    if not points or not isinstance(spec, dict):
+        return data
+    if kind == "EmbeddingRegistry":
+        entries = spec.get("embeddings")
+        if not isinstance(entries, list):
+            return data
+        replaced = [
+            _with(e, points.get(str(e.get("name") or ""))) if isinstance(e, dict) else e
+            for e in entries
+        ]
+        return {**data, "spec": {**spec, "embeddings": replaced}}
+    metadata = data.get("metadata")
+    keys = points.get(str(metadata.get("name") or "")) if isinstance(metadata, dict) else None
+    return data if keys is None else {**data, "spec": _with(spec, keys)}
 
 
 def is_scanned(root: pathlib.Path, path: pathlib.Path) -> bool:
@@ -296,7 +349,7 @@ def load_all_configs(
                 unknown_kinds.add(kind)
                 continue
 
-            by_kind[kind].append((data, yaml_path.name))
+            by_kind[kind].append((_overridden(kind, data), yaml_path.name))
 
     if unknown_kinds:
         logger.debug("config.yaml.unhandled_kinds", kinds=sorted(unknown_kinds))

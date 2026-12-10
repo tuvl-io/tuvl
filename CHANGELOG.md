@@ -14,6 +14,11 @@ release below is the current one.
 
 ### Added
 
+- **A host can supply a bundle's datasources, stores and models at start.** `PreparedBundle.start(env=…,
+  resources=…)` takes, per data point, spec keys that replace the YAML's: a `local` store becomes `s3`, a datasource
+  reaches another server, a model another endpoint. Secrets go in only as `${NAME}` references to variables in `env`
+  and are masked like them; an unknown name or a written-out secret is refused before anything starts. See
+  [Bundles](docs/bundles.md#resources-from-the-host).
 - **You can hand the spec and deploy approvals to the coding agent you run yourself.** Set
   `TUVL_AGENT_APPROVALS=spec,deploy` in the shell that starts the agent, or `agent_approvals: [spec, deploy]` in
   `.tuvl/agent.yaml` (this developer's file, never committed). `tuvl approve spec` and `tuvl approve deploy` then run for

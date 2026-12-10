@@ -263,7 +263,7 @@ prepared = BundleRuntime.prepare(
     preimport_agents=True,
     strict_version_check=True,
 )
-running = prepared.start(env=secrets, role="all", code_executor=None, production=True)
+running = prepared.start(env=secrets, resources=None, role="all", code_executor=None, production=True)
 # serve running.asgi_app with any ASGI server; pools open in its lifespan
 await running.close()
 ```
@@ -295,6 +295,47 @@ The engine keeps registries, settings and SQL metadata per process, so one bundl
 second `start()` before `close()` raises `BundleRuntimeError`. Bundles started and closed one after
 another share nothing. Code imported by `prepare()` runs with the host's privileges; isolate it with a
 custom `CodeExecutor` (see [engines](engines.md#where-the-function-runs)) or at the process level.
+
+#### Resources from the host
+
+`start(resources=…)` supplies data points in place of what the YAML says, by group and by the names `data_points`
+lists:
+
+```python
+running = prepared.start(env=secrets, resources={
+    "datasources": {"main_postgres": {
+        "connection": {"host": "127.0.0.1", "port": 5432, "database": "d", "username": "u",
+                       "password": "${POSTGRES_PASSWORD}"},
+        "pooling": {"min_size": 1, "max_size": 5}}},
+    "stores": {"po_documents": {
+        "provider": "s3", "endpoint": "http://127.0.0.1:9000", "bucket": "b", "prefix": "app/purchase-orders/",
+        "path_style": True, "access_key": "${X_ACCESS_KEY}", "secret_key": "${X_SECRET_KEY}"}},
+    "models": {"default": {"api_base": "http://127.0.0.1:9101/v1beta/openai", "api_key": "${LLM_KEY}"}},
+})
+```
+
+- `datasources` are `DataSource` and `RedisConfig` documents, `stores` are `Storage`, and `models` are `AgentModel`,
+  `EmbeddingConfig` and the entries of an `EmbeddingRegistry` (by their `name`). A name that two documents of a group
+  share is replaced in both.
+- Each key given replaces that key of the document's `spec` (of the entry, in an `EmbeddingRegistry`); a block such as
+  `connection` or `pooling` is replaced whole, not merged. Keys not given stay as written. The engine applies them
+  each time it loads the extracted contracts, before it registers any of them: a `local` store becomes `s3`, a
+  datasource reaches another server and a model another endpoint, and the bundle stays as it was signed.
+- Values go through the same `${NAME}` expansion as the YAML. A secret key (`password`, `api_key`, `token`,
+  `client_secret`, `access_key`, `secret_key` and the other `Storage` credential fields) takes only a `${NAME}`
+  reference to a variable in `env`, neither the value nor a default; so does a password inside a URL. Every variable
+  an override refers to is masked like a declared secret.
+- `start()` checks them before it installs anything, and its messages name the data point and the key, never a
+  value: a group or a name the bundle does not have is `unknown_data_point`, a value that is not a mapping where one
+  belongs is `bad_resources`, a secret written out is `literal_secret`, and a `${NAME}` without a default that `env`
+  does not set (or sets empty) raises `MissingRuntimeEnvError` (`missing_env`).
+- `missing_env()` still counts every required variable the YAML names, also in a data point you replace: pass a
+  placeholder for each (`POSTGRES_PASSWORD=unused`).
+- `close()` removes them, so a bundle started after it without `resources` reads its YAML as written. A project
+  served from its directory (`tuvl dev`, `tuvl serve app`) has none.
+
+An outbound proxy is not a resource. `httpx` reads `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` from `os.environ` when a
+client is created, and `env` is never written there: export them into the process environment before `start()`.
 
 ## Test vector
 
