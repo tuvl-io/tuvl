@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -233,5 +234,6 @@ def test_reseal_bundle_never_trusts_the_key_in_the_envelope(
     shipped: Path, tmp_path: Path, release_pub: bytes
 ) -> None:
     done = CliRunner().invoke(app, reseal_args(shipped, tmp_path / "out.tuvlpkg", verify_key=None))
-    assert done.exit_code == 2 and "--verify-key" in done.output
+    plain = " ".join(re.sub(r"\x1b\[[0-9;]*m|[│╭╮╰╯─]", "", done.output).split())
+    assert done.exit_code == 2 and "Missing option '--verify-key'" in plain
     assert list(tmp_path.glob("out.tuvlpkg*")) == []
