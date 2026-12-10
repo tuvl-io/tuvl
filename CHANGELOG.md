@@ -28,6 +28,9 @@ release below is the current one.
 
 ### Fixed
 
+- `tuvl ship` bundles the non-Python files under `agents/` (fonts, templates), which code agents read through
+  `__file__`; they are hashed in `file_hashes`, text files are scanned for credentials, and one file may be at most
+  5 MiB. See [Bundles](docs/bundles.md#what-enters-the-payload).
 - The dev API refuses to save a `storage/` file the engine could not load (`PUT /dev/text/storage/…`), with the
   reason, instead of writing it and leaving `tuvl dev` unable to restart.
 - `tuvl import idea --initials` no longer drops the consent, the generic command and the models from an existing

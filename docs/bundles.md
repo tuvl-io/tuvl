@@ -60,6 +60,10 @@ Only these, and only as regular files (a symlink anywhere stops the ship):
   the ship)
 - prose artifacts `artifacts/**/*.md`
 - `agents/**/*.py` and the project modules agent code imports (followed transitively)
+- every other regular file under `agents/` (fonts, templates and the like), so code that reads
+  `Path(__file__).parent / "_fonts" / …` finds them in the bundle; hidden files, caches and the development
+  files below are left out, one file may be at most 5 MiB (the error names it), and a file that should not
+  ship belongs outside `agents/`
 
 Never: `.env*`, keys and certificates (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `*signing_key*`,
 `id_ed25519*` — one among the collected files stops the ship), `idea/`, `specs/`, `tests/`, `fixtures/`,
@@ -69,11 +73,12 @@ Never: `.env*`, keys and certificates (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `*sig
 depth; `tuvl ship` lists each skipped directory below the top level that holds runtime files, such as
 `workflows/build/`.
 
-Before packing, every collected file is scanned for hardcoded credentials (`sk-…`, `sk_live_…`, `AKIA…`,
+Before packing, every collected text file is scanned for hardcoded credentials (`sk-…`, `sk_live_…`, `AKIA…`,
 `AIza…`, `ghp_…`, `xox…-`, private key blocks), and a key such as `password`, `api_key`, `secret` or `token` that
 holds a value instead of a `${VAR}` reference also counts (in a workflow, only where values are sent: `with`,
 `headers`, `auth`, `env`). A match stops the ship and names the file and the line or key, not the value; use an
-`${ENV_VAR}` reference instead. The scan knows these forms only: it is a safety net, not a guarantee.
+`${ENV_VAR}` reference instead. A file under `agents/` that is not UTF-8 text (a font, an image) is not scanned. The scan knows
+these forms only: it is a safety net, not a guarantee.
 
 Agent code is read with `ast.parse` only. Nothing in the project is imported or run while bundling.
 

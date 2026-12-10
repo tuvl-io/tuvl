@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import socket
@@ -18,7 +19,7 @@ import pytest
 from typer.testing import CliRunner
 
 from tests.bundle import runtime_project, vector
-from tuvl.bundle import BundleError, crypto
+from tuvl.bundle import BundleError, collector, crypto, packer
 from tuvl.bundle.runtime import (
     BundleRuntime,
     BundleRuntimeError,
@@ -267,6 +268,51 @@ def test_without_owner_ids_a_given_extract_dir_is_still_checked(
     )
     bundle.cleanup()
     assert (shared / "workflows" / "screen.yaml").exists()
+
+
+def test_an_agent_reads_its_bundled_files_through_file(tmp_path: Path) -> None:
+    src = runtime_project.write(tmp_path / "src")
+    (src / "agents" / "_fonts").mkdir()
+    (src / "agents" / "_fonts" / "a.ttf").write_bytes(b"\x00\x01 font")
+    (src / "agents" / "_templates").mkdir()
+    (src / "agents" / "_templates" / "t.json").write_text('{"title": "PO"}')
+    (src / "agents" / "notes.txt").write_text("notes")
+    (src / "agents" / "reader.py").write_text(
+        "from pathlib import Path\n"
+        "from tuvl import agent\n\n"
+        "HERE = Path(__file__).parent\n\n\n"
+        '@agent("reader")\n'
+        "async def reader(inp, ctx):\n"
+        '    names = ["_fonts/a.ttf", "_templates/t.json", "notes.txt"]\n'
+        "    return {n: (HERE / n).read_bytes() for n in names}\n"
+    )
+    path = tmp_path / "res.tuvlpkg"
+    packed = packer.pack(
+        collector.collect(src),
+        project=collector.project_info(src),
+        tuvl_version="2.1.1",
+        extras=[],
+        sign_key=vector.SIGN_SEED,
+        encrypt_to=None,
+    )
+    path.write_bytes(packed.data)
+    bundle = BundleRuntime.prepare(path, verify_key=VERIFY)
+    try:
+        assert set(bundle.manifest["file_hashes"]) >= {
+            "agents/_fonts/a.ttf",
+            "agents/_templates/t.json",
+            "agents/notes.txt",
+        }
+        module = sys.modules["agents.reader"]
+        assert Path(module.__file__).parent == bundle.extract_dir / "agents"
+        found = asyncio.run(bundle.agents["reader"](None, None))
+        assert found == {
+            "_fonts/a.ttf": b"\x00\x01 font",
+            "_templates/t.json": b'{"title": "PO"}',
+            "notes.txt": b"notes",
+        }
+    finally:
+        bundle.cleanup()
 
 
 def test_a_given_extract_dir_is_left_to_the_caller(bundle_file: Path, tmp_path: Path) -> None:
