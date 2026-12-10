@@ -27,8 +27,9 @@ release below is the current one.
   YAML opens in a text editor with its error, where the page used to say only to fix it in `storage/`.
 - **A bundle names every resource the app needs.** `bundle-manifest.json` lists its datasources, stores, models,
   vector use, federation providers, MCP servers and webhooks under `runtime_summary.data_points`, each value as
-  written (a literal, or the `${VAR}` that holds it; a secret's default never), so a host can provide them without
-  reading the YAML. `manifest_version` stays `1`. See [Bundles](docs/bundles.md#bundle-manifestjson).
+  written (a literal, or the `${VAR}` that holds it; for a secret only the variable names, never a value), so a host
+  can provide them without reading the YAML. `manifest_version` stays `1`. See
+  [Bundles](docs/bundles.md#bundle-manifestjson).
 
 ### Fixed
 

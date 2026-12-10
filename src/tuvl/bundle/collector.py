@@ -568,14 +568,17 @@ def _point_secret_keys() -> frozenset[str]:
 
 def _as_written(node: Any, secret: bool = False) -> Any:
     """*node* with every string as written: a literal, ``{"var", "default"}`` for one ``${VAR}``, or
-    ``{"template"}``. Under a secret key only the variable is kept, never its default."""
+    ``{"template"}``. Under a secret key only variable names are written, never a value or a default:
+    ``{"var", "optional"}``, ``{"vars"}`` for text mixed with references, ``{"literal": true}`` otherwise."""
     if isinstance(node, dict):
         keys = _point_secret_keys()
         return {str(k): _as_written(v, secret or str(k).lower() in keys) for k, v in node.items()}
     if isinstance(node, list):
         return [_as_written(item, secret) for item in node]
-    if node is None or isinstance(node, bool | int | float):
+    if node is None or isinstance(node, bool) or node == "":
         return node
+    if isinstance(node, int | float):
+        return {"literal": True} if secret else node
     text = str(node)
     refs = list(_ENV_REF.finditer(text))
     if len(refs) == 1 and refs[0].group(0) == text:
@@ -584,11 +587,9 @@ def _as_written(node: Any, secret: bool = False) -> Any:
         if default is not None:
             point.update({"optional": True} if secret else {"default": default[1:]})
         return point
-    if "${" not in text:
-        return text
     if secret:
-        text = _ENV_REF.sub(lambda m: "${" + m.group(1) + "}", text)
-    return {"template": text}
+        return {"vars": sorted({m.group(1) for m in refs})} if refs else {"literal": True}
+    return {"template": text} if "${" in text else text
 
 
 def _model_point(name: str, kind: str, spec: dict[str, Any]) -> dict[str, Any]:
