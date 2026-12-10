@@ -14,6 +14,7 @@ release below is the current one.
 
 ### Added
 
+- **`tuvl check storage` tests the two behaviours that differ between S3-compatible services.** A create-only probe writes a key twice with `if_exists: fail` and expects a conflict (a service that ignores `If-None-Match` would overwrite), and a paging probe lists two keys with `limit: 1` and expects a cursor and the second key on the next page (a service that answers in the V1 form would cut lists short). A failed probe says what the service did and which feature is unsafe on it; both clean up their keys. `docs/storage.md` has a section for Oracle Cloud Infrastructure Object Storage (`provider: s3`).
 - **You can hand the spec and deploy approvals to the coding agent you run yourself.** Set
   `TUVL_AGENT_APPROVALS=spec,deploy` in the shell that starts the agent, or `agent_approvals: [spec, deploy]` in
   `.tuvl/agent.yaml` (this developer's file, never committed). `tuvl approve spec` and `tuvl approve deploy` then run for
