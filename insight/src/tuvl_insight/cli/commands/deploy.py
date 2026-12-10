@@ -561,8 +561,10 @@ def deploy_cmd(
         if wallet is not None:
             console.print(f"Wallet: {wallet:,.0f} credits.")
         accepts = me.get("accepts")
-        # a cloud from before bundles does not say what it accepts: it takes archives
-        offered = {str(a) for a in accepts} if isinstance(accepts, list) else {"archive"}
+        # a cloud from before bundles does not say what it accepts: it takes archives and a UI on its own
+        offered = (
+            {str(a) for a in accepts} if isinstance(accepts, list) else {"archive", "ui-upload"}
+        )
         if check_dns or set_hostname:
             slug = project or _project_slug(project_dir)
             if check_dns:
@@ -583,10 +585,12 @@ def deploy_cmd(
             _finish(job, what="rename")
             return
         if ui_only:
-            if "bundle" in offered and "ui-upload" not in offered:
+            if "ui-upload" not in offered:
                 raise _fail(
                     "This cloud takes the web UI inside the bundle, not on its own: name the folder in config.yaml "
-                    "(spec.ui.dir) or pass --ui FOLDER, and run `tuvl deploy` without --ui-only to deploy the app with its UI.",
+                    "(spec.ui.dir) or pass --ui FOLDER, and run `tuvl deploy` without --ui-only to deploy the app with its UI."
+                    if "bundle" in offered
+                    else "This cloud does not take a web UI on its own.",
                     2,
                 )
             slug = project or _project_slug(project_dir)
@@ -612,6 +616,14 @@ def deploy_cmd(
             return
         email = "" if no_admin else (admin_email or "").strip()
         kind = _kind(offered, archive=archive, bundle=bundle)
+        if kind == "archive" and ui_pack and "ui-upload" not in offered:
+            raise _fail(
+                "This cloud takes the web UI only inside a bundle: run `tuvl deploy` without --archive, "
+                "or add --no-ui to deploy the backend alone."
+                if "bundle" in offered
+                else "This cloud does not take a web UI: add --no-ui to deploy the backend alone.",
+                2,
+            )
         if kind == "bundle":
             if ui_pack and ui is None:
                 _ui_left_out(project_dir, ui_pack[3])

@@ -318,11 +318,11 @@ tuvl deploy
 ```
 
 Without a signing key the deploy stops and prints these steps; it never makes a key. The web UI travels inside the bundle
-(`spec.ui.dir`, `--ui DIR`, `--no-ui`) and is not uploaded on its own; `--ui-only` is refused unless the cloud also
-lists `ui-upload`. Each build encrypts with a fresh key, so the bundle is built once: the approval a coding agent waits
-for covers exactly its bytes, kept as `.tuvl/deploy/<digest>.tuvlpkg`, and `tuvl deploy --bundle FILE` uploads such a
-file unchanged (`--bundle` and `--archive` exclude each other). Only the bundle leaves your machine: no private key and
-no secret value.
+(`spec.ui.dir`, `--ui DIR`, `--no-ui`) and is not uploaded on its own; `--ui-only`, and `--archive` with a web UI,
+are refused unless the cloud also lists `ui-upload`. Each build encrypts with a fresh key, so the bundle is built
+once: the approval a coding agent waits for covers exactly its bytes, kept as `.tuvl/deploy/<digest>.tuvlpkg`, and
+`tuvl deploy --bundle FILE` uploads such a file unchanged (`--bundle` and `--archive` exclude each other). Only the
+bundle leaves your machine: no private key and no secret value.
 
 | Request | |
 |---|---|

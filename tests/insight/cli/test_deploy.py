@@ -1658,7 +1658,20 @@ def test_what_a_bundle_cloud_does_not_take_is_said_plainly_before_anything_is_up
     d = project(tmp_path)
     res = run("-d", str(d), "--ui-only", "--url", URL, env=env)
     assert res.exit_code == 2 and "takes the web UI inside the bundle" in flat(res.output)
+    fake.me["accepts"] = ["archive"]
+    for extra in ([], ["--ui-only"]):
+        res = run("-d", str(d), *extra, "--url", URL, "--no-admin", env=env)
+        assert res.exit_code == 2 and "does not take a web UI" in flat(res.output)
+        assert "bundle" not in flat(res.output)
+    fake.me["accepts"] = BUNDLES
+    archive = make_archive(tmp_path)
+    res = run("-d", str(d), "--archive", str(archive), "--ui", str(d / "ui"), "--url", URL, env=env)
+    assert res.exit_code == 2 and "web UI only inside a bundle" in flat(res.output), (
+        "never the backend alone with a UI the cloud cannot take"
+    )
     assert not any(r.method == "POST" for r in fake.requests)
+    res = run("-d", str(d), "--archive", str(archive), "--url", URL, "--no-admin", env=env)
+    assert res.exit_code == 0 and len(uploaded(fake)) == 1 and "archive" in uploaded(fake)[0]
     fake.me["accepts"] = [*BUNDLES, "ui-upload"]
     res = run("-d", str(d), "--ui-only", "--url", URL, env=env)
     assert res.exit_code == 0 and len(fake.ui_uploads) == 1, "a cloud that lists ui-upload takes it"
