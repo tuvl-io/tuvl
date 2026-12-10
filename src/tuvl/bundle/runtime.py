@@ -346,6 +346,12 @@ class PreparedBundle:
 
         return agent_names()
 
+    @property
+    def migrations(self) -> list[dict[str, str]]:
+        """``[{"name", "sha256"}]`` of the bundle's ``migrations/*.sql``, in apply order; the files
+        are in ``extract_dir / "migrations"``. Empty for a bundle without them."""
+        return [dict(entry) for entry in self.manifest.get("migrations", [])]
+
     def cleanup(self) -> None:
         """Undo the imports and remove the extraction directory if this runtime created it."""
         if self._cleaned:

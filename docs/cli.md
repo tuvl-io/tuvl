@@ -108,6 +108,7 @@ any run.
 | `tuvl generate rls` | `-o/--out` | Idempotent row-level-security SQL for tenant-scoped tables |
 | `tuvl verify bundle PATH` | `--verify-key`, `--decrypt-key`, `--json` | Verify a `.tuvlpkg` [bundle](bundles.md): the Ed25519 signature over `envelope.json` and the payload hash first; with `--decrypt-key` (or `TUVL_BUNDLE_DECRYPT_KEY`), or for an unencrypted bundle, also decrypt in memory and check every file against `bundle-manifest.json`. Exit 1 with a structured error otherwise |
 | `tuvl verify rls` | | Exit 1 if a tenant-scoped table lacks its RLS policy, or if the database role is a superuser or has `BYPASSRLS` (it ignores every policy) |
+| `tuvl db migrate` | `-d`, or `--bundle` with `--verify-key` and `--decrypt-key` (as for `serve app --bundle`); `--env-file`, `--dry-run`, `--mark-applied NAME` | Apply the pending `migrations/*.sql` of the project or bundle to the primary database, in order, each once, before a release starts. On a database the engine never started it runs nothing and records the files. Exit 1 at the first file that fails. See [migrations](migrations.md) |
 | `tuvl iam …` | `-d`, `-u/--email` (`TUVL_IAM_EMAIL`), `--password-stdin` (else `TUVL_IAM_PASSWORD`, else a prompt), given after `iam` | Manage users, roles, scopes and client applications where the database is reachable (`kubectl exec`), signed in as an administrator; every command is in [Production IAM](auth.md#production-iam) and the [full option reference](cli-reference.md#tuvl-iam) |
 
 ### Extras: what an image installs

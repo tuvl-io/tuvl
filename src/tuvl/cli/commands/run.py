@@ -1,12 +1,16 @@
 import os
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import typer
 from rich.console import Console
 from rich.panel import Panel
+
+if TYPE_CHECKING:
+    from tuvl.bundle.runtime import PreparedBundle, RunningBundle
 
 console = Console()
 
@@ -187,27 +191,26 @@ def serve_cmd(
     os.execvpe(cmd[0], cmd, env)
 
 
-def _serve_bundle(
+def open_bundle(
     path: Path,
     *,
     verify_key: str | None,
     decrypt_key: str | None,
     env_file: Path | None,
-    extract_dir: Path | None,
-    role: str,
-    host: str,
-    port: int,
-    allow_hosts: list[str],
-    concurrency: int,
-    graceful_timeout: int,
-    drain_timeout: float,
-    forwarded_allow_ips: str | None,
-    limit_max_requests: int | None,
-) -> None:
-    import asyncio
+    extract_dir: Path | None = None,
+    extra_env: Mapping[str, str] | None = None,
+    role: str = "all",
+    preimport_agents: bool = True,
+) -> tuple["PreparedBundle", "RunningBundle"]:
+    """Verify, extract and start a bundle for a command, with the key rules of ``serve app --bundle``.
+
+    The bundle's environment is ``os.environ`` with *env_file*, then *extra_env*, over it. A ``.env``
+    in the current directory supplies nothing, and the decrypt key leaves ``os.environ`` before any
+    bundle code is imported. An error is printed and ends the command; otherwise the caller closes
+    ``running``, which also removes the extracted files.
+    """
     import atexit
 
-    import uvicorn
     from dotenv import dotenv_values
 
     from tuvl.bundle import BundleError, crypto
@@ -221,7 +224,7 @@ def _serve_bundle(
     )
     if not verify:
         console.print(
-            "[red]A bundle is served only with --verify-key (or TUVL_BUNDLE_VERIFY_KEY).[/red]"
+            "[red]A bundle is opened only with --verify-key (or TUVL_BUNDLE_VERIFY_KEY).[/red]"
         )
         raise typer.Exit(2)
     decrypt = decrypt_key or (
@@ -244,25 +247,65 @@ def _serve_bundle(
         env.update({k: v for k, v in dotenv_values(env_file).items() if v is not None})
         for name in private_names:
             env.pop(name, None)
-    env["TUVL_WORKER_CONCURRENCY"] = str(concurrency)
-    env["TUVL_SHUTDOWN_DRAIN_SECONDS"] = str(drain_timeout)
+    env.update(extra_env or {})
+    try:
+        prepared = BundleRuntime.prepare(
+            path,
+            verify_key=trusted,
+            decrypt_key=private,
+            extract_dir=extract_dir,
+            preimport_agents=preimport_agents,
+        )
+    except BundleError as exc:
+        console.print(f"[red]✗ {exc.code}:[/red] {exc.message}")
+        raise typer.Exit(1) from exc
+    atexit.register(prepared.cleanup)
+    try:
+        running = prepared.start(env=env, role=role)  # type: ignore[arg-type]
+    except BundleError as exc:
+        prepared.cleanup()
+        console.print(f"[red]✗ {exc.code}:[/red] {exc.message}")
+        raise typer.Exit(1) from exc
+    return prepared, running
+
+
+def _serve_bundle(
+    path: Path,
+    *,
+    verify_key: str | None,
+    decrypt_key: str | None,
+    env_file: Path | None,
+    extract_dir: Path | None,
+    role: str,
+    host: str,
+    port: int,
+    allow_hosts: list[str],
+    concurrency: int,
+    graceful_timeout: int,
+    drain_timeout: float,
+    forwarded_allow_ips: str | None,
+    limit_max_requests: int | None,
+) -> None:
+    import asyncio
+
+    import uvicorn
+
+    extra = {
+        "TUVL_WORKER_CONCURRENCY": str(concurrency),
+        "TUVL_SHUTDOWN_DRAIN_SECONDS": str(drain_timeout),
+    }
     if allow_hosts:
-        env["TUVL_ALLOWED_HOSTS"] = ",".join(allow_hosts)
+        extra["TUVL_ALLOWED_HOSTS"] = ",".join(allow_hosts)
     with _StopSignals() as stop:
-        try:
-            prepared = BundleRuntime.prepare(
-                path, verify_key=trusted, decrypt_key=private, extract_dir=extract_dir
-            )
-        except BundleError as exc:
-            console.print(f"[red]✗ {exc.code}:[/red] {exc.message}")
-            raise typer.Exit(1) from exc
-        atexit.register(prepared.cleanup)
-        try:
-            running = prepared.start(env=env, role=role)  # type: ignore[arg-type]
-        except BundleError as exc:
-            prepared.cleanup()
-            console.print(f"[red]✗ {exc.code}:[/red] {exc.message}")
-            raise typer.Exit(1) from exc
+        prepared, running = open_bundle(
+            path,
+            verify_key=verify_key,
+            decrypt_key=decrypt_key,
+            env_file=env_file,
+            extract_dir=extract_dir,
+            extra_env=extra,
+            role=role,
+        )
         envelope = prepared.envelope
         console.print(
             Panel(

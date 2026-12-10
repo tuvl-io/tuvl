@@ -25,6 +25,8 @@ release below is the current one.
   location, credentials (`${ENV_VAR}` references) and options, with the file's YAML beside it and **Advanced** to edit
   the YAML as text. A save from the form rewrites only what changed, so the file's comments stay. A file that is not
   YAML opens in a text editor with its error, where the page used to say only to fix it in `storage/`.
+- **Schema migrations for your app's tables.** `migrations/*.sql` travel in a bundle (manifest key `migrations`), and
+  `tuvl db migrate` applies the pending ones, each once, before a release starts. See [Migrations](docs/migrations.md).
 
 ### Fixed
 

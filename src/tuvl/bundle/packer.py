@@ -75,6 +75,10 @@ def manifest(
     def lock_hash(rel: str) -> str:
         return sha256_hex(contents[rel]) if rel in contents else ""
 
+    migrations = [
+        {"name": rel.rsplit("/", 1)[-1], "sha256": sha256_hex(contents[rel])}
+        for rel in collection.migrations
+    ]
     return {
         "manifest_version": MANIFEST_VERSION,
         "project": {
@@ -89,6 +93,8 @@ def manifest(
             "uv_lock_sha256": lock_hash("uv.lock"),
             "pyproject_sha256": lock_hash("pyproject.toml"),
         },
+        # only when there are some: a bundle without them stays what older engines wrote, byte for byte
+        **({"migrations": migrations} if migrations else {}),
         "runtime_summary": {
             "has_code_agents": bool(collection.code_agents),
             "code_agents": collection.code_agents,

@@ -113,6 +113,8 @@ _SECRET_HINT = re.compile(r"(KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL)", re.I
 class Collection:
     root: Path
     files: list[str] = field(default_factory=list)
+    #: ``migrations/*.sql`` in apply order
+    migrations: list[str] = field(default_factory=list)
     code_agents: list[dict[str, Any]] = field(default_factory=list)
     workflows: list[str] = field(default_factory=list)
     models: list[str] = field(default_factory=list)
@@ -423,6 +425,39 @@ def _local_helpers(
     return found
 
 
+def _migrations(root: Path, skipped: list[str]) -> list[str]:
+    """``migrations/*.sql`` in apply order, the byte order of the name; the folder is flat."""
+    from tuvl.core.migrations import FOLDER, MigrationError, check_name
+
+    top = root / FOLDER
+    if top.is_symlink():
+        raise BundleError("symlink", f"{FOLDER}: symlinks are not allowed in a bundle")
+    if not top.is_dir():
+        return []
+    found = []
+    for name in sorted(os.listdir(top)):
+        rel = f"{FOLDER}/{name}"
+        if name.startswith("."):
+            continue
+        if (top / name).is_dir():
+            if _holds_any(top / name, (".sql",)):
+                skipped.append(rel + "/")
+            continue
+        if not name.endswith(".sql"):
+            continue
+        try:
+            check_name(name)
+        except MigrationError as exc:
+            raise BundleError("bad_migration_name", f"{rel}: {exc.message}") from None
+        _check_path(root, rel)
+        try:
+            (root / rel).read_bytes().decode("utf-8")
+        except UnicodeDecodeError:
+            raise BundleError("bad_migration", f"{rel}: not UTF-8 text") from None
+        found.append(rel)
+    return found
+
+
 def collect(root: Path, *, require_uv_lock: bool = True) -> Collection:
     """The bundle's files and static summary; :class:`BundleError` on anything unsafe."""
     root = root.resolve()
@@ -467,6 +502,9 @@ def collect(root: Path, *, require_uv_lock: bool = True) -> Collection:
             continue
         _check_path(root, rel)
         files.add(rel)
+
+    out.migrations = _migrations(root, out.skipped)
+    files.update(out.migrations)
 
     trees: dict[str, ast.Module] = {}
     for rel in _walk(root, root / "agents", (".py",), out.skipped):

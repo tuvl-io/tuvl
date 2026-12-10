@@ -314,6 +314,8 @@ def register(app: typer.Typer) -> None:
     for verb, panel, _ in VERBS:
         app.add_typer(groups[verb].app, name=verb, rich_help_panel=panel)
 
+    app.add_typer(db.db_group, name="db", rich_help_panel="Admin")
+
     from tuvl.cli.commands.iam import iam_app
 
     app.add_typer(iam_app, name="iam", rich_help_panel="Admin")

@@ -51,7 +51,7 @@ def test_the_help_lists_only_the_verbs() -> None:
     }
     for verb, _, _ in verbs.VERBS:
         assert verb in rows
-    for old in ("validate", "codegen", "doctor", "spec", "runs", "audit", "agent", "keys", "db"):
+    for old in ("validate", "codegen", "doctor", "spec", "runs", "audit", "agent", "keys"):
         assert old not in rows
 
 

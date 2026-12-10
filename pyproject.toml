@@ -173,7 +173,8 @@ line-ending = "auto"
 # Accepted S (flake8-bandit) findings, by file, so a new one anywhere else is flagged. Reasons:
 #   S105  the name of an environment variable, an alphabet, a URL or a placeholder, not a secret
 #   S603 S605 S606 S607  fixed command lines (git, gh, uvicorn, the user's editor) from our own arguments
-#   S608  a quoted identifier from our own models, never a value
+#   S608  a quoted identifier from our own models, never a value; in migrations.py also a file name and
+#         a digest checked against a strict pattern
 #   S314  XML answered by the object store or page the operator pointed at; expat refuses entity-expansion bombs
 #   S104  0.0.0.0 is the documented default of the server inside a container
 #   S110 S112  best-effort cleanup that must not mask the error being handled
@@ -201,6 +202,7 @@ line-ending = "auto"
 "src/tuvl/core/auth/router.py" = ["S105"]
 "src/tuvl/core/config.py" = ["S105"]
 "src/tuvl/core/datasources/postgres.py" = ["S110", "S608"]
+"src/tuvl/core/migrations.py" = ["S608"]
 "src/tuvl/core/project_info.py" = ["S603", "S607"]
 "src/tuvl/runtime/builtins.py" = ["S608"]
 "src/tuvl/storage/azure.py" = ["S314"]

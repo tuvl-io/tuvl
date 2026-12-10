@@ -1011,6 +1011,24 @@ Delete trace files (prompts, agent output) older than N days. The ledger is kept
 | `--older-than` | FLOAT | `30` | Days; the trace only, never the ledger |
 
 
+## `tuvl db`
+
+
+### `tuvl db migrate`
+
+Apply the pending migrations/*.sql to the primary database, in order and once each.
+
+| Option | Value | Default | What it does |
+|---|---|---|---|
+| `--project-dir`, `-d` | DIRECTORY |  | The project whose migrations/ to apply. Defaults to the current directory. |
+| `--bundle` | FILE |  | Apply the migrations of a signed .tuvlpkg bundle instead of a project directory. |
+| `--verify-key` | TEXT |  | With --bundle: the trusted Ed25519 public key (file, base64 or env:NAME). Default: TUVL_BUNDLE_VERIFY_KEY. Required. |
+| `--decrypt-key` | TEXT |  | With --bundle: the X25519 private key (file, base64 or env:NAME). Default: TUVL_BUNDLE_DECRYPT_KEY. |
+| `--env-file` | FILE |  | Variables added to the environment the datasource is read with; with --bundle, the environment the bundle is served with. |
+| `--dry-run` |  |  | Say what would run or be recorded; change nothing. |
+| `--mark-applied` | TEXT |  | Record the migrations up to and including NAME as applied without running them: once, for a database whose files were applied by other means. |
+
+
 ## `tuvl iam`
 
 Options for every `tuvl iam` command:
