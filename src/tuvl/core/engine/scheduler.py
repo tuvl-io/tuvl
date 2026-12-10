@@ -224,6 +224,17 @@ def loop_state(stall_seconds: float) -> str | None:
     return "stalled" if late > stall_seconds else "running"
 
 
+def next_fire() -> datetime | None:
+    """When the loop fires next, in UTC; ``None`` where it does not run. It stays at a due slot until the loop
+    has started that fire (see :func:`firing`), so it can be in the past."""
+    return None if _next_wake is None else _next_wake.astimezone(UTC)
+
+
+def firing() -> bool:
+    """Whether a fire is still enqueueing its runs."""
+    return bool(_FIRE_TASKS)
+
+
 async def scheduler_loop() -> None:
     """Lifespan background task — see module docstring."""
     schedules = schedulable()

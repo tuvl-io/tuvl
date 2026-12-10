@@ -258,6 +258,28 @@ second `start()` before `close()` raises `BundleRuntimeError`. Bundles started a
 another share nothing. Code imported by `prepare()` runs with the host's privileges; isolate it with a
 custom `CodeExecutor` (see [engines](engines.md#where-the-function-runs)) or at the process level.
 
+#### Sleeping an idle app
+
+A host that stops or freezes idle processes asks `await running.activity()` (the same as
+`tuvl.runtime.activity.current()`) whether the process may sleep and when it must run again. Ask on the event loop
+that serves `asgi_app`, once its lifespan has started. Each answer is one database query plus the process's own
+state, so asking every few seconds is fine. It returns `Activity(busy, next_wake, reasons)`:
+
+- `busy`: there is work now; keep the process running. A run is queued, running or compensating (in any process,
+  for any tenant); this process executes a run; a cron slot is due or its fire is still enqueueing runs; an
+  approval is past its deadline and waits for the sweep that expires it; a webhook notification is due or this
+  process is sending one.
+- `next_wake`: the earliest time known work comes due, a timezone-aware UTC `datetime`: the next cron fire, the
+  nearest deadline of a pending approval, the next retry of a pending webhook notification. Have the process
+  running by then. `None` when no work is scheduled: only a request brings new work. It is in the past only
+  while `busy`.
+- `reasons`: what makes it busy, for logs: `runs`, `worker`, `schedule`, `approvals`, `webhooks`.
+
+When `activity()` raises (the database does not answer, the runtime has not started or has stopped) or does not
+return within the time the host allows, treat the process as busy. Open HTTP requests are not counted: the host
+sees those itself. Each process reports the database and its own work, so a host that sleeps an app of several
+processes asks each of them.
+
 ## Test vector
 
 `tests/bundle/vectors/v1/` holds a fixed encrypted bundle for other implementations:

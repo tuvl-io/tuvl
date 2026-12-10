@@ -341,6 +341,11 @@ class Worker:
                     await asyncio.wait_for(self._stopping.wait(), delay)
         await self.drain()
 
+    @property
+    def executing(self) -> int:
+        """How many runs this process is executing now."""
+        return len(self._active)
+
     async def stop(self) -> None:
         self._stopping.set()
 

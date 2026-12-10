@@ -25,6 +25,9 @@ release below is the current one.
   location, credentials (`${ENV_VAR}` references) and options, with the file's YAML beside it and **Advanced** to edit
   the YAML as text. A save from the form rewrites only what changed, so the file's comments stay. A file that is not
   YAML opens in a text editor with its error, where the page used to say only to fix it in `storage/`.
+- **A host that sleeps idle processes can ask the app when it may.** `await running.activity()` (or
+  `tuvl.runtime.activity.current()`) returns `busy` and `next_wake`, the next cron fire, approval deadline or webhook
+  retry in UTC. See [Plugin bundles](docs/bundles.md#sleeping-an-idle-app).
 
 ### Fixed
 

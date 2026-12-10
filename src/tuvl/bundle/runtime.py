@@ -34,6 +34,7 @@ from tuvl.bundle import BundleError, crypto, verifier
 if TYPE_CHECKING:
     from fastapi import FastAPI
 
+    from tuvl.runtime.activity import Activity
     from tuvl.runtime.code_executor import CodeExecutor
 
 Role = Literal["all", "api", "worker"]
@@ -509,6 +510,13 @@ class RunningBundle:
     _keys: Any = field(repr=False)
     _rsa_key: Any = field(repr=False)
     _closed: bool = field(default=False, repr=False)
+
+    async def activity(self) -> Activity:
+        """Whether the app has work now and when it next will (:func:`tuvl.runtime.activity.current`). Ask on
+        the event loop that serves ``asgi_app``, once its lifespan has started."""
+        from tuvl.runtime.activity import current
+
+        return await current()
 
     async def close(self) -> None:
         """Close pools and background work (when the server's lifespan did not), restore the
