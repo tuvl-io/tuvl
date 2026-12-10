@@ -14,6 +14,10 @@ release below is the current one.
 
 ### Added
 
+- **`tuvl iam` works on a bundle**: `tuvl iam --bundle app.tuvlpkg --verify-key … --env-file prod.env reset-admin <email>`
+  creates the administrator of an app that has no project folder, and a host can call
+  `tuvl.bundle.iam.reset_admin(prepared, env=…, email=…, password=…)` (or `tuvl.bundle.tasks.run`) without a CLI.
+  See [Bundles](docs/bundles.md#embedding-maintenance-tasks).
 - **You can hand the spec and deploy approvals to the coding agent you run yourself.** Set
   `TUVL_AGENT_APPROVALS=spec,deploy` in the shell that starts the agent, or `agent_approvals: [spec, deploy]` in
   `.tuvl/agent.yaml` (this developer's file, never committed). `tuvl approve spec` and `tuvl approve deploy` then run for
