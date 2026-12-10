@@ -9,6 +9,7 @@ import base64
 import io
 import json
 import os
+import re
 import stat
 import tarfile
 from pathlib import Path
@@ -19,11 +20,15 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from rich.console import Console
 from typer.testing import CliRunner
 
+from tuvl.bundle import collector, crypto, packer, verifier
 from tuvl.cli import app
 from tuvl_insight.cli import cloud, webui
 from tuvl_insight.cli.commands import deploy as deploy_mod
+from tuvl_insight.cli.commands import ship as ship_mod
+from tuvl_insight.cli.commands import ship_bundle
 
 pytestmark = pytest.mark.requires_insight
 
@@ -105,7 +110,9 @@ class FakeCloud:
                 },
             },
         ]
-        self.start_status, self.start_body = 202, None
+        self.start_status, self.start_body, self.refusal = 202, None, None
+        self.open_key, public = crypto.generate_encrypt_keypair()
+        self.bundle_key = {"public_key": crypto.b64e(public), "key_id": "console-2026-12"}
         self.check = {
             "hostname": "shop.tuvl.app",
             "base_domain": "tuvl.app",
@@ -153,7 +160,11 @@ class FakeCloud:
                     "public_key": self.public_pem,
                 },
             )
+        if path == "/client/v1/bundle-key":
+            return httpx.Response(200, json=self.bundle_key)
         if path == "/client/v1/deployments" and request.method == "POST":
+            if self.refusal:
+                return httpx.Response(422, json=self.refusal)
             if self.start_status != 202:
                 return httpx.Response(self.start_status, json={"detail": self.start_body})
             return httpx.Response(202, json=self.job)
@@ -233,6 +244,19 @@ def make_archive(tmp_path: Path, project="shop", version="0.1.0") -> Path:
 
 def run(*args, env=None, input=None):
     return runner.invoke(app, ["deploy", *args], env=env, input=input)
+
+
+def form(request: httpx.Request) -> dict[str, tuple[str | None, bytes]]:
+    """The fields of a multipart upload: name -> (file name, bytes), exactly as sent."""
+    boundary = request.headers["content-type"].split("boundary=", 1)[1].encode()
+    fields = {}
+    for part in request.content.split(b"--" + boundary)[1:-1]:
+        head, _, data = part[2:].partition(b"\r\n\r\n")
+        name = re.search(rb'; name="([^"]*)"', head)
+        filename = re.search(rb'; filename="([^"]*)"', head)
+        assert name and data.endswith(b"\r\n")
+        fields[name[1].decode()] = (filename[1].decode() if filename else None, data[:-2])
+    return fields
 
 
 # ---- addresses and tokens
@@ -1349,3 +1373,412 @@ def test_the_deploy_digest_names_every_choice():
     )
     assert one != deploy_mod.deploy_digest(b"a", b"ui", plan="hobby", hostname="", admin_email="")
     assert one != deploy_mod.deploy_digest(b"b", None, plan="hobby", hostname="", admin_email="")
+    assert one != deploy_mod.deploy_digest(
+        b"a", None, plan="hobby", hostname="", admin_email="", kind="bundle"
+    )
+    from tuvl_insight import approvals
+
+    assert one == approvals.digest_bytes(
+        json.dumps(
+            {
+                "archive": approvals.digest_bytes(b"a"),
+                "ui": "",
+                "plan": "hobby",
+                "hostname": "",
+                "admin_email": "",
+            },
+            sort_keys=True,
+        ).encode()
+    ), "an archive's approval is computed as before bundles"
+
+
+# ---- bundles: a cloud whose /me lists "bundle" in "accepts"
+
+BUNDLES = ["archive", "bundle"]
+
+
+def flat(text: str) -> str:
+    return " ".join(text.split())
+
+
+@pytest.fixture
+def dev_key(tmp_path, monkeypatch):
+    """The developer's signing key pair, as `tuvl generate key --type bundle-sign --write -o keys/dev` writes it."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    for var in ("TUVL_BUNDLE_SIGN_KEY", "TUVL_BUNDLE_ENCRYPT_TO"):
+        monkeypatch.delenv(var, raising=False)
+    private, public = crypto.generate_sign_keypair()
+    keys = tmp_path / "keys"
+    keys.mkdir()
+    (keys / "dev.key").write_text(crypto.b64e(private) + "\n")
+    (keys / "dev.pub").write_text(crypto.b64e(public) + "\n")
+    return keys / "dev.key", private, public
+
+
+def mini_project(tmp_path: Path) -> Path:
+    d = tmp_path / "mini"
+    d.mkdir(exist_ok=True)
+    (d / "pyproject.toml").write_text('[project]\nname = "shop"\nversion = "0.1.0"\n')
+    (d / "tuvl.lock").write_text("tuvl: 2.2.0\n")
+    return d
+
+
+def make_bundle(tmp_path: Path, private: bytes, recipient: bytes, key_id: str) -> Path:
+    """A real bundle of a tiny project, signed with *private* and encrypted to *recipient*."""
+    project = mini_project(tmp_path)
+    packed = packer.pack(
+        collector.collect(project, require_uv_lock=False, ui_dir=False),
+        project=collector.project_info(project),
+        tuvl_version="2.2.0",
+        extras=[],
+        sign_key=private,
+        encrypt_to=recipient,
+        recipient_key_id=key_id,
+    )
+    path = tmp_path / "shop-0.1.0.tuvlpkg"
+    path.write_bytes(packed.data)
+    return path
+
+
+def for_the_cloud(tmp_path: Path, private: bytes, fake: FakeCloud) -> Path:
+    return make_bundle(
+        tmp_path, private, crypto.encrypt_public(fake.open_key), fake.bundle_key["key_id"]
+    )
+
+
+def fast_ship(monkeypatch, tmp_path) -> list[dict]:
+    """The ship step without its gate: ship_bundle.build() on a tiny project, with the keys and UI deploy passes."""
+    calls: list[dict] = []
+
+    def steps(project_dir, **kw):
+        calls.append(kw)
+        return ship_bundle.build(
+            Console(file=io.StringIO()),
+            mini_project(tmp_path),
+            keys=kw["keys"],
+            tuvl_version="2.2.0",
+            extras=[],
+            output=kw["output"],
+            allow_unlocked_deps=True,
+            ui_dir=False,
+        )
+
+    monkeypatch.setattr(ship_mod, "_bundle_steps", steps)
+    return calls
+
+
+def uploaded(fake) -> list[dict[str, tuple[str | None, bytes]]]:
+    return [
+        form(r)
+        for r in fake.requests
+        if r.url.path == "/client/v1/deployments" and r.method == "POST"
+    ]
+
+
+def sent(request: httpx.Request) -> tuple[str, str, str, bytes]:
+    """A request with its multipart boundary, random for each request, blanked out."""
+    ctype, body = request.headers.get("content-type", ""), request.content
+    if "boundary=" in ctype:
+        boundary = ctype.split("boundary=", 1)[1]
+        ctype, body = ctype.replace(boundary, "B"), body.replace(boundary.encode(), b"B")
+    return request.method, str(request.url), ctype, body
+
+
+@pytest.fixture
+def demo(tmp_path, monkeypatch) -> Path:
+    monkeypatch.setattr("tuvl_insight.coding_agents.detect", lambda *a, **k: [])
+    monkeypatch.setattr("tuvl_insight.shipgate.uv_lock_current", lambda project: None)
+    done = runner.invoke(
+        app, ["init", str(tmp_path / "demo"), "--sample", "-y", "--preset", "ollama", "--no-git"]
+    )
+    assert done.exit_code == 0, done.output
+    (tmp_path / "demo" / "uv.lock").write_text("version = 1\n")
+    return tmp_path / "demo"
+
+
+def test_a_cloud_that_takes_bundles_gets_one_signed_by_you_and_encrypted_to_its_key(
+    fake, demo, dev_key
+):
+    key_file, private, public = dev_key
+    fake.me["accepts"] = BUNDLES
+    res = run(
+        "-d",
+        str(demo),
+        "--url",
+        URL,
+        "--no-admin",
+        "--sign-key",
+        str(key_file),
+        env={cloud.TOKEN_ENV: TOKEN},
+    )
+    assert res.exit_code == 0, res.output
+    assert "tuvl ship --format bundle" in res.output and "Deployed" in res.output
+    assert [(r.method, r.url.path) for r in fake.requests][:3] == [
+        ("GET", "/client/v1/me"),
+        ("GET", "/client/v1/bundle-key"),
+        ("POST", "/client/v1/deployments"),
+    ]
+    (fields,) = uploaded(fake)
+    assert set(fields) == {"plan", "bundle"}, "the bundle in place of the archive"
+    name, data = fields["bundle"]
+    opened = verifier.verify(data, verify_key=public, decrypt_key=fake.open_key)
+    assert name == "demo-0.1.0.tuvlpkg" and opened.signer_key_id == crypto.key_id(public)
+    assert opened.envelope["encryption"]["recipient_key_id"] == "console-2026-12"
+    assert "workflows/triage_ticket.yaml" in opened.files
+    secret = crypto.b64e(private).encode()
+    assert not any(secret in r.content or private in r.content for r in fake.requests)
+    assert secret.decode() not in res.output
+
+
+def test_an_agent_waits_with_the_bundle_it_built_and_deploys_exactly_those_bytes_once_approved(
+    fake, tmp_path, dev_key, monkeypatch
+):
+    from tuvl_insight import approvals
+
+    key_file, _, public = dev_key
+    fake.me["accepts"] = BUNDLES
+    calls = fast_ship(monkeypatch, tmp_path)
+    proj, env = project_dir(tmp_path), {cloud.TOKEN_ENV: TOKEN}
+    monkeypatch.setenv("CLAUDECODE", "1")
+    waiting = run("-d", str(proj), "--url", URL, "--no-admin", "--sign-key", str(key_file), env=env)
+    assert waiting.exit_code == deploy_mod.WAITING, waiting.output
+    record = next((proj / deploy_mod.KEEP_DIR).glob("*.json"))
+    kept = proj / deploy_mod.KEEP_DIR / f"{record.stem}.tuvlpkg"
+    held = json.loads(record.read_text())
+    assert held["digest"] == deploy_mod.deploy_digest(
+        kept.read_bytes(), None, plan="hobby", hostname="", admin_email="", kind="bundle"
+    )
+    assert "shop as a signed bundle" in held["what"] and "--bundle" in waiting.output
+    assert len(calls) == 1 and not uploaded(fake)
+    approvals.record(proj, "deploy", held["digest"], URL, by="Pat")
+    fake.requests.clear()
+    done = run("-d", str(proj), "--bundle", str(kept), "--url", URL, "--no-admin", env=env)
+    assert done.exit_code == 0, done.output
+    (fields,) = uploaded(fake)
+    assert fields["bundle"][1] == kept.read_bytes() and len(calls) == 1, (
+        "the approved bytes are the uploaded bytes, never built again"
+    )
+    opened = verifier.verify(fields["bundle"][1], verify_key=public, decrypt_key=fake.open_key)
+    assert opened.envelope["encryption"]["recipient_key_id"] == "console-2026-12"
+    assert not any(r.url.path == "/client/v1/bundle-key" for r in fake.requests)
+
+
+def test_a_bundle_file_is_uploaded_unchanged_and_options_that_clash_are_refused_first(
+    fake, tmp_path, dev_key, monkeypatch
+):
+    _, private, _ = dev_key
+    fake.me["accepts"] = BUNDLES
+    monkeypatch.setattr(
+        ship_mod, "_bundle_steps", lambda *a, **k: pytest.fail("a given bundle is never rebuilt")
+    )
+    bundle, archive = for_the_cloud(tmp_path, private, fake), make_archive(tmp_path)
+    env = {cloud.TOKEN_ENV: TOKEN}
+    for args in (
+        ["--bundle", str(bundle), "--archive", str(archive)],
+        ["--bundle", str(bundle), "--sign-key", "env:X"],
+        ["--archive", str(archive), "--sign-key", "env:X"],
+        ["--bundle", str(bundle), "--ui", str(tmp_path)],
+        ["--bundle", str(bundle), "--no-ui"],
+        ["--bundle", str(bundle), "--ui-only"],
+        ["--bundle", str(bundle), "--set-hostname", "a.tuvl.app"],
+        ["--bundle", str(bundle), "--check-dns"],
+        ["--bundle", str(archive)],
+    ):
+        res = run(*args, "--url", URL, "--no-admin", env=env)
+        assert res.exit_code == 2, (args, res.output)
+    assert (
+        "exclude each other"
+        in run("--bundle", str(bundle), "--archive", str(archive), "--url", URL, env=env).output
+    )
+    assert fake.requests == []
+    res = run("--bundle", str(bundle), "--url", URL, "--no-admin", env=env)
+    assert res.exit_code == 0, res.output
+    (fields,) = uploaded(fake)
+    assert fields["bundle"] == ("shop-0.1.0.tuvlpkg", bundle.read_bytes())
+    assert not any(r.url.path == "/client/v1/bundle-key" for r in fake.requests)
+    other = make_bundle(tmp_path, private, crypto.generate_encrypt_keypair()[1], "someone-else")
+    fake.refusal = {
+        "detail": "the bundle is not encrypted to this platform",
+        "code": "cannot-decrypt",
+    }
+    res = run("--bundle", str(other), "--url", URL, "--no-admin", env=env)
+    assert res.exit_code == 1 and "encrypted to key someone-else" in flat(res.output)
+    assert "without --bundle" in flat(res.output)
+
+
+def test_a_cloud_that_does_not_say_what_it_accepts_gets_todays_requests_byte_for_byte(
+    fake, tmp_path, dev_key, monkeypatch
+):
+    key_file, private, _ = dev_key
+    monkeypatch.setenv("TUVL_BUNDLE_SIGN_KEY", key_file.read_text())
+    monkeypatch.setattr(
+        ship_mod, "_bundle_steps", lambda *a, **k: pytest.fail("an old cloud never gets a bundle")
+    )
+    archive = make_archive(tmp_path)
+    monkeypatch.setattr(deploy_mod, "_ship", lambda *a, **k: archive)
+    d = project(tmp_path, with_ui=False)
+    args = ["-d", str(d), "--url", URL, "--plan", "standard", "--hostname", "shop.tuvl.app"]
+    res = run(*args, "--no-admin", env={cloud.TOKEN_ENV: TOKEN})
+    assert res.exit_code == 0, res.output
+    upload = httpx.Request(
+        "POST",
+        f"{URL}/client/v1/deployments",
+        data={"plan": "standard", "hostname": "shop.tuvl.app"},
+        files={"archive": ("shop-0.1.0.tar.gz", archive.read_bytes(), "application/gzip")},
+    )
+    upload.read()
+    poll = ("GET", f"{URL}/client/v1/deployments/{'ab' * 16}", "", b"")
+    assert [sent(r) for r in fake.requests] == [
+        ("GET", f"{URL}/client/v1/me", "", b""),
+        sent(upload),
+        poll,
+        poll,
+    ]
+    assert {r.headers["authorization"] for r in fake.requests} == {f"Bearer {TOKEN}"}
+    fake.requests.clear()
+    res = run(
+        "--bundle",
+        str(for_the_cloud(tmp_path, private, fake)),
+        "--url",
+        URL,
+        "--no-admin",
+        env={cloud.TOKEN_ENV: TOKEN},
+    )
+    assert res.exit_code == 2 and "does not take bundles" in flat(res.output)
+    assert [r.url.path for r in fake.requests] == ["/client/v1/me"]
+
+
+def test_what_a_bundle_cloud_does_not_take_is_said_plainly_before_anything_is_uploaded(
+    fake, tmp_path
+):
+    fake.me["accepts"] = ["bundle"]
+    env = {cloud.TOKEN_ENV: TOKEN}
+    res = run("--archive", str(make_archive(tmp_path)), "--url", URL, "--no-admin", env=env)
+    assert res.exit_code == 2 and "takes bundles, not archives" in flat(res.output)
+    d = project(tmp_path)
+    res = run("-d", str(d), "--ui-only", "--url", URL, env=env)
+    assert res.exit_code == 2 and "takes the web UI inside the bundle" in flat(res.output)
+    assert not any(r.method == "POST" for r in fake.requests)
+    fake.me["accepts"] = [*BUNDLES, "ui-upload"]
+    res = run("-d", str(d), "--ui-only", "--url", URL, env=env)
+    assert res.exit_code == 0 and len(fake.ui_uploads) == 1, "a cloud that lists ui-upload takes it"
+
+
+def test_the_web_ui_goes_inside_the_bundle_and_never_on_its_own(
+    fake, tmp_path, dev_key, monkeypatch
+):
+    key_file, _, _ = dev_key
+    fake.me["accepts"] = BUNDLES
+    calls = fast_ship(monkeypatch, tmp_path)
+    d = project(tmp_path)
+    env = {cloud.TOKEN_ENV: TOKEN, "TUVL_BUNDLE_SIGN_KEY": key_file.read_text()}
+    res = run("-d", str(d), "--url", URL, "--no-admin", env=env)
+    assert res.exit_code == 0, res.output
+    assert calls[-1]["ui_dir"] is None and "config.yaml names none" in flat(res.output)
+    (d / "config.yaml").write_text("kind: ProjectConfig\nspec:\n  ui:\n    dir: ui\n")
+    res = run("-d", str(d), "--url", URL, "--no-admin", env=env)
+    assert res.exit_code == 0 and "names none" not in flat(res.output)
+    res = run("-d", str(d), "--no-ui", "--url", URL, "--no-admin", env=env)
+    assert res.exit_code == 0 and calls[-1]["ui_dir"] is False
+    res = run("-d", str(d), "--ui", str(d / "ui"), "--url", URL, "--no-admin", env=env)
+    assert res.exit_code == 0 and calls[-1]["ui_dir"] == (d / "ui").absolute()
+    assert fake.ui_uploads == [] and not any(r.url.path.endswith("/ui") for r in fake.requests)
+
+
+@pytest.mark.parametrize(
+    "refusal, says",
+    [
+        ({"code": "signer-unknown", "key_id": "SIGNER"}, ["key id SIGNER", "dev.pub"]),
+        (
+            {"code": "missing-secrets", "names": ["GEMINI_API_KEY", "MAIL_PASSWORD"]},
+            ["Not set: GEMINI_API_KEY, MAIL_PASSWORD", "app's page"],
+        ),
+        ({"code": "engine-too-old"}, ["made for tuvl 2.2.0", "this engine is 2.1.0"]),
+        (
+            {"code": "bundle-too-old"},
+            ["made for tuvl 2.2.0", "this engine is 2.1.0", "tuvl upgrade project"],
+        ),
+        ({"code": "cannot-decrypt"}, ["encrypted to key console-2026-12", "deploy` again"]),
+        ({"code": "bad-bundle"}, ["cannot read the bundle"]),
+    ],
+)
+def test_a_refused_bundle_says_what_to_do_and_never_shows_a_secret(
+    fake, tmp_path, dev_key, monkeypatch, refusal, says
+):
+    key_file, private, public = dev_key
+    fake.me["accepts"] = BUNDLES
+    fast_ship(monkeypatch, tmp_path)
+    monkeypatch.setenv("GEMINI_API_KEY", "sk-live-never-shown")
+    detail = "refused: the bundle needs tuvl 2.2.0 or newer; this engine is 2.1.0"
+    fake.refusal = {
+        "detail": detail,
+        **{k: crypto.key_id(public) if v == "SIGNER" else v for k, v in refusal.items()},
+    }
+    res = run(
+        "-d",
+        str(project_dir(tmp_path)),
+        "--url",
+        URL,
+        "--no-admin",
+        "--sign-key",
+        str(key_file),
+        env={cloud.TOKEN_ENV: TOKEN},
+    )
+    out = "".join(res.output.split())  # a long path is folded anywhere
+    assert res.exit_code == 1 and detail.replace(" ", "") in out
+    for fragment in says:
+        assert fragment.replace("SIGNER", crypto.key_id(public)).replace(" ", "") in out, fragment
+    for secret in ("sk-live-never-shown", crypto.b64e(private)):
+        assert secret not in res.output
+        assert not any(secret.encode() in r.content for r in fake.requests)
+
+
+def test_without_a_signing_key_it_says_how_to_make_one_and_makes_none(
+    fake, tmp_path, dev_key, monkeypatch
+):
+    key_file, _, _ = dev_key
+    fake.me["accepts"] = BUNDLES
+    calls = fast_ship(monkeypatch, tmp_path)
+    proj = project_dir(tmp_path)
+    res = run("-d", str(proj), "--url", URL, "--no-admin", env={cloud.TOKEN_ENV: TOKEN})
+    out = flat(res.output)
+    assert res.exit_code == 1
+    assert "tuvl generate key --type bundle-sign --write" in out
+    assert "TUVL_BUNDLE_SIGN_KEY" in out and "~/.tuvl/keys/bundle-sign.pub" in out
+    assert "Bundle signing keys" in out and "nothing was uploaded" in out
+    assert calls == [] and not uploaded(fake)
+    assert not (Path(os.environ["HOME"]) / ".tuvl").exists(), "no key is made behind your back"
+    fake.bundle_key = {"public_key": "env:HOME", "key_id": "x"}
+    res = run(
+        "-d",
+        str(proj),
+        "--url",
+        URL,
+        "--no-admin",
+        "--sign-key",
+        str(key_file),
+        env={cloud.TOKEN_ENV: TOKEN},
+    )
+    assert res.exit_code == 1 and "bundle key cannot be used" in flat(res.output)
+    assert calls == [] and not uploaded(fake)
+
+
+def test_a_new_project_missing_its_secrets_fails_with_the_jobs_message_and_a_deploy_shows_what_is_unset(
+    fake, tmp_path, dev_key
+):
+    _, private, _ = dev_key
+    fake.me["accepts"] = BUNDLES
+    bundle, env = for_the_cloud(tmp_path, private, fake), {cloud.TOKEN_ENV: TOKEN}
+    message = "missing-secrets: GEMINI_API_KEY is not set; enter it on the page of shop in the console, then deploy again"
+    done = fake.finals[-1]
+    fake.finals[-1] = {**fake.job, "state": "failed", "step": "failed", "message": message}
+    res = run("--bundle", str(bundle), "--url", URL, "--no-admin", env=env)
+    assert res.exit_code == 1 and message in flat(res.output)
+    fake.job_polls.clear()
+    fake.finals[-1] = {
+        **done,
+        "result": {**done["result"], "release": "shop 0.1.0", "unset": ["MAIL_FROM"]},
+    }
+    res = run("--bundle", str(bundle), "--url", URL, "--no-admin", env=env)
+    out = flat(res.output)
+    assert res.exit_code == 0 and "Release shop 0.1.0" in out and "Not set yet: MAIL_FROM" in out

@@ -304,6 +304,46 @@ second `start()` before `close()` raises `BundleRuntimeError`. Bundles started a
 another share nothing. Code imported by `prepare()` runs with the host's privileges; isolate it with a
 custom `CodeExecutor` (see [engines](engines.md#where-the-function-runs)) or at the process level.
 
+## Deploying to a tuvl cloud
+
+`tuvl deploy` sends a bundle to a cloud whose `GET /client/v1/me` lists `bundle` in `accepts`; a cloud that answers
+without `accepts` gets the archive, as before. The bundle is built the way `tuvl ship --format bundle` builds it (the same
+gate, in the same process), signed with your key and encrypted to the key the cloud publishes:
+
+```bash
+tuvl generate key --type bundle-sign --write                        # once: ~/.tuvl/keys/bundle-sign.key and .pub
+export TUVL_BUNDLE_SIGN_KEY="$(cat ~/.tuvl/keys/bundle-sign.key)"   # or pass --sign-key FILE
+# register ~/.tuvl/keys/bundle-sign.pub in the cloud's console: Settings, Bundle signing keys
+tuvl deploy
+```
+
+Without a signing key the deploy stops and prints these steps; it never makes a key. The web UI travels inside the bundle
+(`spec.ui.dir`, `--ui DIR`, `--no-ui`) and is not uploaded on its own; `--ui-only` is refused unless the cloud also
+lists `ui-upload`. Each build encrypts with a fresh key, so the bundle is built once: the approval a coding agent waits
+for covers exactly its bytes, kept as `.tuvl/deploy/<digest>.tuvlpkg`, and `tuvl deploy --bundle FILE` uploads such a
+file unchanged (`--bundle` and `--archive` exclude each other). Only the bundle leaves your machine: no private key and
+no secret value.
+
+| Request | |
+|---|---|
+| `GET /client/v1/me` | adds `"accepts": ["archive", "bundle"]`, with `"ui-upload"` when the cloud takes a UI on its own |
+| `GET /client/v1/bundle-key` | `{"public_key": "<base64 X25519>", "key_id": "…"}`; the envelope names `key_id` as the recipient |
+| `POST /client/v1/deployments` | the file field `bundle` (the `.tuvlpkg`) in place of `archive`; `plan`, `hostname`, `admin_email` and `admin_envelope` as for an archive; `202` with the job |
+| the job's `result` | `release` and `unset` (names still without a value) are printed when present |
+
+A refusal is `422` with `{"detail": "<message>", "code": "<code>"}`; `tuvl deploy` prints the message, what to do, and
+exits 1:
+
+| `code` | Also printed |
+|---|---|
+| `signer-unknown` (with `key_id`) | the key id and the `.pub` file to register: beside the `--sign-key` file, or `~/.tuvl/keys/bundle-sign.pub` |
+| `missing-secrets` (with `names`) | the names, never a value, to enter on the app's page in the console |
+| `engine-too-old`, `bundle-too-old` | the tuvl version the bundle was made for; the message names the cloud's engine |
+| `cannot-decrypt`, `bad-bundle` | the recipient key id, and how to build the bundle again |
+
+A new project cannot hold secrets before it exists, so for one the cloud registers the project and ends the job as
+failed, naming what is missing; `tuvl deploy` prints that message and exits 1.
+
 ## Test vector
 
 `tests/bundle/vectors/v1/` holds a fixed encrypted bundle for other implementations:
