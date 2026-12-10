@@ -41,4 +41,9 @@ done
 curl -sf "http://127.0.0.1:${PORT}/health" >/dev/null || { cat "$WORK/dev.log"; exit 1; }
 
 cd "$ROOT/ui"
-TUVL_SMOKE_URL="http://127.0.0.1:${PORT}" pnpm exec playwright test "$@" || { tail -50 "$WORK/dev.log"; exit 1; }
+TUVL_SMOKE_URL="http://127.0.0.1:${PORT}" pnpm exec playwright test "$@" || {
+  echo "::group::inotify"; cat /proc/sys/fs/inotify/max_user_watches /proc/sys/fs/inotify/max_user_instances
+  for f in /proc/[0-9]*/fdinfo/*; do grep -c '^inotify' "$f" 2>/dev/null; done | awk '{s+=$1} END {print "watches in use:", s}'
+  ps -eo pid,ppid,etimes,cmd | grep -E 'uvicorn|tuvl' | grep -v grep; echo "::endgroup::"
+  echo "::group::dev.log"; grep -vE '"GET /(health|insight/assets|insight/fonts)' "$WORK/dev.log"; echo "::endgroup::"
+  exit 1; }
