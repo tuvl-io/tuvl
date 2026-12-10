@@ -28,6 +28,11 @@ release below is the current one.
 
 ### Fixed
 
+- **Webhooks and the `http` tool's `{{ }}` host can go through an outbound proxy.** Set `TUVL_OUTBOUND_PROXY=http://host:port`
+  where a process reaches the internet only through a proxy (a sandbox with only an egress proxy): deliveries and a host that arrives through
+  `{{ }}` then tunnel through it, with no local name lookup, and the proxy's allow-list decides which hosts are reached.
+  Literal internal and metadata addresses are still refused. `HTTPS_PROXY` is not read for these two senders; with the
+  setting empty nothing changes. See [Webhooks](docs/webhooks.md#security).
 - The dev API refuses to save a `storage/` file the engine could not load (`PUT /dev/text/storage/…`), with the
   reason, instead of writing it and leaving `tuvl dev` unable to restart.
 - `tuvl import idea --initials` no longer drops the consent, the generic command and the models from an existing

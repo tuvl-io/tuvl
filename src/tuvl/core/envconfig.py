@@ -139,6 +139,11 @@ ENGINE_CATALOG: dict[str, EnvVar] = dict(
             default="false",
         ),
         _v(
+            "TUVL_OUTBOUND_PROXY",
+            "`http://host:port` proxy for webhook deliveries and for a `tool: http` host that comes from a `{{ }}` value. "
+            "Set, the proxy's allow-list decides which hosts are reached; empty, tuvl resolves, checks and pins the address.",
+        ),
+        _v(
             "TUVL_SHUTDOWN_DRAIN_SECONDS",
             "Seconds the worker waits for running runs at shutdown.",
             default="20.0",

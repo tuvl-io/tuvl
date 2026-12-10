@@ -62,6 +62,16 @@ enough.
   checked, so a second lookup cannot return something else.
 - **No redirects, no proxies from the environment, no response body kept.** A `3xx` is a failure. A
   body of up to 16 KiB with a declared length is read and dropped, so the connection can be reused.
+  `HTTPS_PROXY` and its kin are never read: only `TUVL_OUTBOUND_PROXY` (below) sends deliveries through a proxy.
+- **An outbound proxy, when you set one.** Where the process has no route of its own (a sandbox that reaches the
+  internet only through an egress proxy), set `TUVL_OUTBOUND_PROXY=http://host:port`. Deliveries then go to that
+  proxy, which tunnels to the receiver (TLS is still verified against the receiver's host name), and tuvl does not
+  look the name up or pin an address: with an outbound proxy, the proxy's allow-list decides which hosts are reached.
+  A literal internal address, a cloud-metadata address, an internal host name and every other URL rule are still
+  refused here, and `allow_private` only relaxes those text checks. A host the proxy refuses (`403` on the tunnel)
+  is a failed attempt like any other, retried on the usual schedule, with the proxy's answer in `last_error`. The
+  same setting serves the `http` tool for a host that arrives through `{{ }}`
+  ([engines](engines.md#use-http)). Unset (the default), nothing changes.
 - **Connections are reused only for the same destination.** A kept-alive connection serves the same host
   name and checked address only; each notification is still resolved and checked before it is sent.
 - **Fixed request.** Authors cannot add headers or change the body.
