@@ -208,8 +208,11 @@ says the payload was not checked.
   `${NAME:default}` becomes `{"var": "NAME", "default": "…"}` (no `default` without one), a string with no `${`
   stays as it is, and text mixed with `${…}` becomes `{"template": "<the string>"}`; numbers and booleans stay.
   Under a secret key (`password`, `api_key`, `client_secret`, `token`, `secret_key`, `access_key`, the
-  `Storage` credential fields, …) a reference is `{"var": "NAME"}` only, with `"optional": true` when it has a
-  default: the default is never written. Lists are sorted by name; a document with `enabled: false` is left out.
+  `Storage` credential fields, …) only variable names are written, never a value or a default: exactly one
+  reference is `{"var": "NAME"}`, with `"optional": true` when it has a default; text mixed with references is
+  `{"vars": ["NAME", …]}` (the names, sorted); text or a number with no reference is `{"literal": true}`. An empty
+  string, `true`/`false` and `null` stay as they are. Lists are sorted by name; a document with `enabled: false` is
+  left out.
   - `datasources`: `DataSource` and `RedisConfig`; `primary` is `metadata.primary`.
   - `stores`: `Storage`.
   - `models`: `AgentModel`, `EmbeddingConfig` and each entry of an `EmbeddingRegistry`. `key_env` is the

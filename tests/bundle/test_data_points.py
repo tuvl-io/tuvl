@@ -377,7 +377,17 @@ def test_secret_defaults_and_the_environment_never_reach_the_manifest(
         ("${PASSWORD}", True, {"var": "PASSWORD"}),
         ("${PASSWORD:hunter2}", True, {"var": "PASSWORD", "optional": True}),
         ("${PASSWORD:}", True, {"var": "PASSWORD", "optional": True}),
-        ("Bearer ${TOKEN:hunter2}", True, {"template": "Bearer ${TOKEN}"}),
+        ("Bearer ${TOKEN:hunter2}", True, {"vars": ["TOKEN"]}),
+        ("postgresql://u:literalpass@${HOST}/db", True, {"vars": ["HOST"]}),
+        ("${B}-${A:x}-${B}", True, {"vars": ["A", "B"]}),
+        ("hunter2", True, {"literal": True}),
+        ("${not a reference}", True, {"literal": True}),
+        (271828, True, {"literal": True}),
+        (2.5, True, {"literal": True}),
+        (datetime.date(2026, 12, 10), True, {"literal": True}),
+        ("", True, ""),
+        (True, True, True),
+        (None, True, None),
     ],
 )
 def test_each_value_is_written_by_one_rule(value: Any, secret: bool, expected: Any) -> None:
@@ -396,6 +406,64 @@ def test_a_secret_key_is_known_by_name_at_any_depth() -> None:
         "sas_token": {"var": "SAS", "optional": True},
         "token": {"inner": {"var": "T", "optional": True}},
         "headers": {"X-Key": {"var": "K", "default": "w"}},
+    }
+
+
+def test_no_literal_under_a_secret_key_reaches_the_manifest(tmp_path: Path) -> None:
+    # the build stops only on a text or whole-number literal under a key of _SECRET_KEYS: these get through
+    base = {k: FILES[k] for k in ("pyproject.toml", "uv.lock", "tuvl.lock")}
+    root = write(
+        tmp_path / "d",
+        {
+            **base,
+            "storage/blobs.yaml": """\
+                kind: Storage
+                metadata: { name: blobs }
+                spec:
+                  provider: azure
+                  account: acme
+                  container: docs
+                  account_key: literal-account-key-value
+                  sas_token: "sv=2024-01-01&sig=literal-signature${SAS_SUFFIX}"
+                """,
+            "datasources/db.yaml": """\
+                kind: DataSource
+                metadata: { name: db }
+                spec:
+                  type: postgresql
+                  connection: { host: "${PGHOST}", password: "literalpass-${PW_SUFFIX}" }
+                ---
+                kind: RedisConfig
+                metadata: { name: cache }
+                spec:
+                  type: redis
+                  connection: { host: localhost, password: 2.71828 }
+                """,
+        },
+    )
+    points = collector.collect(root).data_points
+    store = points["stores"][0]["spec"]
+    assert store["account_key"] == {"literal": True}
+    assert store["sas_token"] == {"vars": ["SAS_SUFFIX"]}
+    connections = {d["name"]: d["spec"]["connection"] for d in points["datasources"]}
+    assert connections["db"]["password"] == {"vars": ["PW_SUFFIX"]}
+    assert connections["cache"]["password"] == {"literal": True}
+    raw = packer.canonical_json(points)
+    for text in (b"literal-account-key-value", b"literal-signature", b"literalpass", b"2.71828"):
+        assert text not in raw
+
+
+def test_a_whole_number_under_a_password_is_written_as_a_literal() -> None:
+    doc = {
+        "kind": "DataSource",
+        "metadata": {"name": "db"},
+        "spec": {"type": "postgresql", "connection": {"host": "db", "password": 271828}},
+    }
+    assert collector._literal_secrets(doc) == ["spec.connection.password"]  # the build stops first
+    points = collector._data_points({"datasources/db.yaml": [doc]})
+    assert points["datasources"][0]["spec"]["connection"] == {
+        "host": "db",
+        "password": {"literal": True},
     }
 
 
