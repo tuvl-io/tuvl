@@ -267,6 +267,11 @@ class Settings(BaseSettings):
     otel_exporter_otlp_endpoint: str = ""  # standard OTel env var alias
     tuvl_otlp_protocol: str = "http/protobuf"
     otel_exporter_otlp_protocol: str = ""  # standard OTel env var alias
+    # "otlp" (default; unset means otlp) sends spans and metrics to the collector; "none" keeps the tracer
+    # and the trace ids in log lines but sends nothing. OTEL_TRACES_EXPORTER=none selects none when
+    # TUVL_TELEMETRY_EXPORTER is not set.
+    tuvl_telemetry_exporter: str = ""
+    otel_traces_exporter: str = ""  # standard OTel env var alias
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -279,6 +284,15 @@ class Settings(BaseSettings):
     def otlp_protocol(self) -> str:
         """Resolved OTLP protocol — standard OTel env var takes precedence."""
         return self.otel_exporter_otlp_protocol or self.tuvl_otlp_protocol
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def telemetry_exporter(self) -> str:
+        """``TUVL_TELEMETRY_EXPORTER``, else ``none`` for ``OTEL_TRACES_EXPORTER=none``; empty when neither is set."""
+        own = self.tuvl_telemetry_exporter.strip().lower()
+        if own:
+            return own
+        return "none" if self.otel_traces_exporter.strip().lower() == "none" else ""
 
     # Service name attached to every span.  Useful when multiple tuvl
     # instances report to the same collector.

@@ -14,6 +14,11 @@ release below is the current one.
 
 ### Added
 
+- **`TUVL_TELEMETRY_EXPORTER=none` keeps tracing on without exporting.** Spans stay real, so log lines keep `trace_id` and
+  `span_id` and an incoming `traceparent` is honoured, but no OTLP exporter is built and nothing is sent (no connection
+  errors when there is no collector). `OTEL_TRACES_EXPORTER=none` selects it when `TUVL_TELEMETRY_EXPORTER` is not set;
+  `.tuvl/telemetry.yaml` takes `exporter: none`. The default (`otlp`) is unchanged, and `TUVL_TELEMETRY_ENABLED=false`
+  still turns tracing off, ids included. See [Observability](docs/observability.md#7-configuration-reference).
 - **You can hand the spec and deploy approvals to the coding agent you run yourself.** Set
   `TUVL_AGENT_APPROVALS=spec,deploy` in the shell that starts the agent, or `agent_approvals: [spec, deploy]` in
   `.tuvl/agent.yaml` (this developer's file, never committed). `tuvl approve spec` and `tuvl approve deploy` then run for
