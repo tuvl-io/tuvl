@@ -71,6 +71,18 @@ MODELS = """\
     """
 MODEL_KEYS = {"GEMINI_API_KEY": "customer-gemini-key", "OPENAI_API_KEY": "customer-openai-key"}
 SECRET = "s3cret-literal-value"
+UNSPELLED = """\
+    kind: AgentModel
+    metadata: { name: gateway }
+    spec:
+      model: openai/gpt-4o-mini
+      api_base: https://gateway.example.com/v1
+      api_key: "${GATEWAY_KEY_ID}:${GATEWAY_SECRET}"
+    ---
+    kind: Storage
+    metadata: { name: archive }
+    spec: { provider: s3, bucket: b, endpoint: "https://s3.example.com", session_token: written-out }
+    """
 
 
 def _bundle(root: Path, extra: dict[str, str]) -> Path:
@@ -249,6 +261,37 @@ async def test_a_model_override_moves_its_endpoint_and_key(prepare: Callable[...
         "https://generativelanguage.googleapis.com/v1beta/openai",
         "customer-gemini-key",
     )
+
+
+async def test_a_secret_the_manifest_does_not_spell_out_is_replaced_all_the_same(
+    prepare: Callable[..., Any],
+) -> None:
+    from tuvl.core.models.agent_models import AGENT_MODEL_REGISTRY
+    from tuvl.storage import STORE_REGISTRY
+
+    prepared = prepare({"llms/gateway.yaml": UNSPELLED})
+    points = prepared.data_points
+    model = next(m for m in points["models"] if m["name"] == "gateway")
+    assert model["spec"]["api_key"] == {"vars": ["GATEWAY_KEY_ID", "GATEWAY_SECRET"]}
+    assert points["stores"][0]["spec"]["session_token"] == {"literal": True}
+    resources = {
+        "models": {"gateway": {"api_key": "${PROXY_KEY}"}},
+        "stores": {"archive": {"session_token": "${HOST_SESSION_TOKEN}"}},
+    }
+    env = runtime_env(
+        GATEWAY_KEY_ID="unused",
+        GATEWAY_SECRET="unused",
+        PROXY_KEY="proxy-key-123",
+        HOST_SESSION_TOKEN="session-123",
+    )
+    running = prepared.start(env=env, resources=resources)
+    try:
+        config_loader.load_all_configs(prepared.extract_dir)
+        api_key = AGENT_MODEL_REGISTRY["gateway"]["api_key"]
+        session_token = STORE_REGISTRY["archive"].session_token
+    finally:
+        await running.close()
+    assert (api_key, session_token) == ("${PROXY_KEY}", "${HOST_SESSION_TOKEN}")
 
 
 async def test_a_variable_an_override_refers_to_is_masked(prepare: Callable[..., Any]) -> None:
