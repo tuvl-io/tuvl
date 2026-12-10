@@ -158,7 +158,7 @@ spec:
   models: [Order, Refund]                # allow-list for tool:db and ctx.db
   trigger:
     http:     { path: /api/refunds, method: POST, public: false, sync_timeout: 30s }   # enabled: false unmounts it
-    schedule: "0 * * * *"                # optional cron (UTC); or { cron, enabled, input: {…} }
+    schedule: "0 * * * *"                # optional cron; or { cron, enabled, input: {…}, timezone }
     tenants: [acme, globex]              # multi_tenant mode: one scheduled run per tenant
     mcp:      { enabled: true }          # optional MCP export (api.md)
     input:    { order_id: uuid, reason: str, message: str }
@@ -208,8 +208,10 @@ Every template in a `body` must reference keys produced on **every** path to tha
   carry a file. See `docs/storage.md`.
 - `http.enabled: false` keeps the route's settings but does not mount it; the workflow can still be
   started with `POST /api/workflows/{name}/runs`.
-- `schedule`: cron in UTC; each slot fires once across all workers. The object form
-  `{ cron, enabled, input }` adds an off switch and the input every scheduled run starts with —
+- `schedule`: cron, read in `timezone` (an IANA name such as `Asia/Riyadh`), else in
+  `TUVL_SCHEDULE_TIMEZONE` (UTC unless set); each slot fires once across all workers, and the run's
+  trigger holds the slot in UTC. The object form `{ cron, enabled, input, timezone }` adds an off
+  switch, the zone and the input every scheduled run starts with —
   `input` must satisfy `trigger.input` (V019). A workflow can have both an `http` trigger and a
   schedule. In `multi_tenant` mode add `tenants: [acme, …]`: each slot starts one run per tenant (see
   `docs/runtime.md`).

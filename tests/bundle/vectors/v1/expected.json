@@ -1,6 +1,6 @@
 {
-  "bundle_sha256": "60cd3169e47902ed63df5d30115617272957f1cb8ed750dc5436704495f066bf",
-  "content_sha256": "69976be4505796e79fb9cfc20b67630721fddaa2d6ce2e9ed53bc760b8403296",
+  "bundle_sha256": "b0f42624169b72c4b5af1a583d53e494a5f13e571451a789e4f1edf92e8f424d",
+  "content_sha256": "216a3031e4dfd3042ac9f08b9db959ea36a840b92d1f090910e3bbbafaf4d852",
   "envelope": {
     "created_at": "2026-12-03T14:00:00Z",
     "encrypted": true,
@@ -15,8 +15,8 @@
     ],
     "format": "tuvl.bundle/v1",
     "payload_name": "payload.tar.gz.enc",
-    "payload_sha256": "e3154ac7e5db12acb25aaf41585783bf2e0d59cb3c415c08a23444dcdb3af108",
-    "payload_size_bytes": 2131,
+    "payload_sha256": "5a038c5f31d476381249a5bb8c842e0e8ab018610eb4161dec2e1a3d5fe7603e",
+    "payload_size_bytes": 2207,
     "project_name": "refund_flow",
     "project_version": "0.1.0",
     "signer": {
@@ -40,7 +40,7 @@
       "pyproject.toml": "b4a15e741674e017e980a6211185672592dfa99599864a9132494d74bd514e36",
       "tuvl.lock": "6cb058a869dc2ecc2ab631a090103cbb953fa7add8a7f99eafd7c8fb75bbcc13",
       "uv.lock": "dbab12665d98aef021ba64953c61b0ed8a908cfb56a1c01e2fcb4b052b71a2a1",
-      "workflows/refund_flow.yaml": "a9147754cf57bcde9ae74b45bbaa64e2b2fc0a40dbfc1485f741a572dfd22d7e"
+      "workflows/refund_flow.yaml": "cbfed264e221665130cb463db8094a4195fa26fc8e9911286ed7ad69e5dbd326"
     },
     "locks": {
       "pyproject_sha256": "b4a15e741674e017e980a6211185672592dfa99599864a9132494d74bd514e36",
@@ -103,6 +103,14 @@
       "models": [
         "Order",
         "Refund"
+      ],
+      "schedules": [
+        {
+          "cron": "0 6 * * *",
+          "tenants": [],
+          "timezone": "Europe/Berlin",
+          "workflow": "refund_flow"
+        }
       ],
       "workflows": [
         "refund_flow"

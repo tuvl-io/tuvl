@@ -14,6 +14,12 @@ release below is the current one.
 
 ### Added
 
+- **Scheduled workflows follow a time zone and can catch up after a late start.** `trigger.schedule.timezone` (an IANA
+  name; else `TUVL_SCHEDULE_TIMEZONE`, UTC unless set) is the zone the cron is read in, with daylight saving as Debian
+  cron has it; fire times, run triggers and logs stay in UTC, and without a zone nothing changes.
+  `TUVL_SCHEDULE_CATCH_UP_SECONDS` (0, off) makes a starting process run each schedule's latest slot, once, when it
+  passed at most that long ago. The bundle manifest lists the schedules (`runtime_summary.schedules`), and
+  `tuvl.schedules.upcoming()` gives a host the engine's own fire times. See [Runtime](docs/runtime.md#scheduler).
 - **You can hand the spec and deploy approvals to the coding agent you run yourself.** Set
   `TUVL_AGENT_APPROVALS=spec,deploy` in the shell that starts the agent, or `agent_approvals: [spec, deploy]` in
   `.tuvl/agent.yaml` (this developer's file, never committed). `tuvl approve spec` and `tuvl approve deploy` then run for

@@ -11,7 +11,7 @@ export function StartNode({ data, selected }: NodeProps) {
         <p className={`text-xs font-mono ${apiOn(trigger) ? 'text-slate-200' : 'text-slate-500 line-through'}`}>{trigger.http.method ?? 'POST'} {trigger.http.path}</p>
       )}
       {trigger.schedule && (
-        <p className={`text-xs font-mono ${trigger.schedule.enabled ? 'text-slate-200' : 'text-slate-500 line-through'}`}>⏰ {trigger.schedule.cron}</p>
+        <p className={`text-xs font-mono ${trigger.schedule.enabled ? 'text-slate-200' : 'text-slate-500 line-through'}`}>⏰ {trigger.schedule.cron}{trigger.schedule.timezone && ` · ${trigger.schedule.timezone}`}</p>
       )}
       {!apiOn(trigger) && !trigger.schedule?.enabled && <p className="text-xs text-slate-400">no trigger enabled</p>}
       <p className={`mt-0.5 text-[10px] font-mono truncate ${who.kind === 'public' ? 'text-amber-300' : who.kind === 'signed-in' ? 'text-slate-400' : 'text-sky-300'}`}

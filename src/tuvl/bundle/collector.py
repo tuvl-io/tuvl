@@ -115,6 +115,8 @@ class Collection:
     files: list[str] = field(default_factory=list)
     code_agents: list[dict[str, Any]] = field(default_factory=list)
     workflows: list[str] = field(default_factory=list)
+    #: ``{workflow, cron, timezone, tenants}`` of every schedule that fires, by workflow
+    schedules: list[dict[str, Any]] = field(default_factory=list)
     models: list[str] = field(default_factory=list)
     env_vars: list[dict[str, Any]] = field(default_factory=list)
     egress_hosts: list[str] = field(default_factory=list)
@@ -503,6 +505,7 @@ def _summarise(out: Collection, documents: dict[str, list[dict[str, Any]]]) -> N
     refs: dict[str, bool] = {}
     hosts: set[str] = set()
     workflows: set[str] = set()
+    schedules: dict[str, dict[str, Any]] = {}
     models: set[str] = set()
     for rel, docs in sorted(documents.items()):
         for doc in docs:
@@ -514,6 +517,9 @@ def _summarise(out: Collection, documents: dict[str, list[dict[str, Any]]]) -> N
             spec = doc.get("spec") if isinstance(doc.get("spec"), dict) else {}
             if kind == "Workflow" and isinstance(name, str):
                 workflows.add(name)
+                entry = _schedule(rel, name, spec)
+                if entry is not None:
+                    schedules[name] = entry
             elif kind == "ModelDefinition" and isinstance(name, str):
                 models.add(name)
             elif kind == "EnvConfig":
@@ -548,7 +554,37 @@ def _summarise(out: Collection, documents: dict[str, list[dict[str, Any]]]) -> N
     out.env_vars = [declared[k] for k in sorted(declared)]
     out.egress_hosts = sorted(hosts)
     out.workflows = sorted(workflows)
+    out.schedules = [schedules[k] for k in sorted(schedules)]
     out.models = sorted(models)
+
+
+def _schedule(rel: str, workflow: str, spec: Any) -> dict[str, Any] | None:
+    """The manifest entry of *workflow*'s schedule; ``None`` when it has none or it is turned off."""
+    from pydantic import ValidationError
+
+    from tuvl.contract.schema import Schedule
+
+    trigger = spec.get("trigger") if isinstance(spec, dict) else None
+    if not isinstance(trigger, dict) or trigger.get("schedule") is None:
+        return None
+    raw = trigger["schedule"]
+    try:
+        schedule = Schedule.model_validate({"cron": raw} if isinstance(raw, str) else raw)
+    except ValidationError as exc:
+        problems = "; ".join(
+            f"{'.'.join(str(p) for p in ('schedule', *e['loc']))}: {e['msg']}"
+            for e in exc.errors(include_url=False)
+        )
+        raise BundleError("bad_schedule", f"{rel}: workflow {workflow}: {problems}") from None
+    if not schedule.enabled:
+        return None
+    tenants = trigger.get("tenants")
+    return {
+        "workflow": workflow,
+        "cron": schedule.cron,
+        "timezone": schedule.timezone,
+        "tenants": [str(t) for t in tenants] if isinstance(tenants, list) else [],
+    }
 
 
 def project_info(root: Path) -> dict[str, str]:

@@ -43,6 +43,8 @@ FILES: dict[str, str] = {
         metadata:
           name: refund_flow
         spec:
+          trigger:
+            schedule: { cron: "0 6 * * *", timezone: Europe/Berlin }
           models: [Order, Refund]
           agents:
             - id: notify

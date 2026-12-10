@@ -134,6 +134,17 @@ ENGINE_CATALOG: dict[str, EnvVar] = dict(
             default="true",
         ),
         _v(
+            "TUVL_SCHEDULE_TIMEZONE",
+            "IANA time zone a schedule's cron is read in when `trigger.schedule.timezone` names none.",
+            default="UTC",
+            example="Asia/Riyadh",
+        ),
+        _v(
+            "TUVL_SCHEDULE_CATCH_UP_SECONDS",
+            "At start, run each schedule's latest slot once when it passed at most this many seconds ago; 0: skip it.",
+            default="0.0",
+        ),
+        _v(
             "TUVL_WEBHOOKS_ENABLED",
             "Deliver the notifications workflows declare in `spec.webhooks`.",
             default="false",

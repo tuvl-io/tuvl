@@ -6,7 +6,7 @@ from typing import Any, Literal
 from urllib.parse import quote_plus
 
 import yaml
-from pydantic import computed_field
+from pydantic import computed_field, field_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 from tuvl.core import env as runtime_env
@@ -232,6 +232,11 @@ class Settings(BaseSettings):
     # In-process cron scheduler for workflows with ``trigger.schedule``.
     # Single-fire across workers is enforced via Postgres advisory locks.
     tuvl_scheduler_enabled: bool = True
+    #: The IANA time zone a schedule's cron is read in when the schedule names none.
+    tuvl_schedule_timezone: str = "UTC"
+    #: At start, the latest slot of each schedule still runs (once) when it passed at most this many
+    #: seconds ago; 0: a slot missed while no process ran is skipped.
+    tuvl_schedule_catch_up_seconds: float = 0.0
     #: Seconds the worker waits for running runs at shutdown before interrupting them.
     tuvl_shutdown_drain_seconds: float = 20.0
     #: Seconds an unused MCP session of a ``tool`` agent (``use: mcp``) stays open for reuse;
@@ -344,6 +349,16 @@ class Settings(BaseSettings):
     tuvl_oauth_microsoft_client_secret: str = ""
     # Tenant: "common" (any MS account), "organizations", or a specific tenant UUID.
     tuvl_oauth_microsoft_tenant_id: str = "common"
+
+    @field_validator("tuvl_schedule_timezone")
+    @classmethod
+    def _schedule_timezone(cls, value: str) -> str:
+        from tuvl.schedules import is_zone
+
+        value = value.strip() or "UTC"
+        if value != "UTC" and not is_zone(value):
+            raise ValueError("not an IANA time zone name, such as Europe/Berlin or UTC")
+        return value
 
     @property
     def is_production(self) -> bool:
