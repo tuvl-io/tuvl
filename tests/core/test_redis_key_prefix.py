@@ -89,7 +89,7 @@ async def use_every_key(jti: str, sub: str) -> tuple[str, str]:
         "exp": time.time() + 600,
     }
     await token_blacklist.revoke("raw", claims=claims)
-    assert await token_blacklist.is_revoked("raw", claims)
+    assert await token_blacklist.refusal("raw", claims)
     await token_blacklist.end_sessions(sub, 300)
     assert await token_blacklist.sessions_ended_at(sub)
     assert await token_blacklist.refusal("raw", claims)
