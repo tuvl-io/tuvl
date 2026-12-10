@@ -37,9 +37,7 @@ def upgrade_project_cmd(
     ] = Path("."),
     to: Annotated[
         str | None,
-        typer.Option(
-            "--to", help="Upgrade the project to this tuvl version (for example 2.2.0b1)."
-        ),
+        typer.Option("--to", help="Upgrade the project to this tuvl version (for example 2.2.0)."),
     ] = None,
     check: Annotated[
         bool,

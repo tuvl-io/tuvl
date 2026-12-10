@@ -17,7 +17,7 @@ Start with the command, run with the tuvl you are moving to (it reads the engine
 checks a project still on 2.1.0):
 
 ```bash
-uvx --from "tuvl[standard]==2.2.0b1" tuvl upgrade project --to 2.2.0b1 --check   # or --json
+uvx --from "tuvl[standard]==2.2.0" tuvl upgrade project --to 2.2.0 --check   # or --json
 ```
 
 It reports every point below that applies, with the file and line, as automatic, a file edit, or for a person.
@@ -57,19 +57,21 @@ grep -rnE '^(from|import) tuvl\.(spec|specgen|taskrun|codegen|coding_agents|skil
 
 A missing folder is fine (no finding). Client code (the UI, other services) is read by hand for [crud], [abort] and [iam-api].
 
-## 2. Pin 2.2.0b1 (the person's go)
+## 2. Pin 2.2.0 (the person's go)
 
 1. Before the first 2.2 start against a database that matters, the person backs it up (`pg_dump -Fc`).
-2. The tool: on 2.1.1 or later the person runs `tuvl upgrade self --to 2.2.0b1` (`tuvl upgrade self --check --pre`
-   shows the plan); older: `uv tool install --force "tuvl[standard]==2.2.0b1"`. Undo: the same with the old version.
-3. The project: a beta is pinned exactly, `tuvl` and `tuvl-insight` together. In `pyproject.toml`:
+2. The tool: on 2.1.1 or later the person runs `tuvl upgrade self --to 2.2.0` (`tuvl upgrade self --to 2.2.0 --check`
+   shows the plan); older: `uv tool install --force "tuvl[standard]==2.2.0"`. Undo: the same with the old version.
+3. The project: `tuvl` and `tuvl-insight` release together, and the `standard` extra pins the matching
+   `tuvl-insight`. In `pyproject.toml`:
    ```toml
-   dependencies = ["tuvl==2.2.0b1"]                         # keep extras it had: "tuvl[mcp]==2.2.0b1"
+   dependencies = ["tuvl>=2.2.0"]                           # keep extras it had: "tuvl[mcp]>=2.2.0"
    [dependency-groups]
-   dev = ["tuvl[standard]==2.2.0b1", "tuvl-insight==2.2.0b1"]
+   dev = ["tuvl[standard]>=2.2.0"]
    ```
-   Delete `prerelease = "allow"` under `[tool.uv]` and the gone extras `codegen`, `test`, `tui`, `review`, `pdf`.
-   Then `uv lock -P tuvl -P tuvl-insight`, `uv sync`; `uv run tuvl --version` shows `2.2.0b1`.
+   A pin written with `==` stays `==`. A project on the 2.2.0 beta moves its own `tuvl-insight==2.2.0b1` line to
+   `2.2.0` as well. Delete `prerelease = "allow"` under `[tool.uv]` and the gone extras `codegen`, `test`, `tui`,
+   `review`, `pdf`. Then `uv lock -P tuvl -P tuvl-insight`, `uv sync`; `uv run tuvl --version` shows `2.2.0`.
 4. `tuvl update skills --diff`, then `tuvl update skills`; from here read the project's copy of this skill.
 5. `tuvl generate lock`, in every project: `tuvl.lock` records the tuvl version, so `tuvl verify lock` reports V024
    until it is regenerated. With [artifacts] their hashes change too.

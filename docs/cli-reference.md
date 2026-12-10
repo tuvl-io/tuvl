@@ -208,7 +208,7 @@ Bring an older project up to date.
 | Option | Value | Default | What it does |
 |---|---|---|---|
 | `--project-dir`, `-d` | DIRECTORY | `.` | Project directory. |
-| `--to` | TEXT |  | Upgrade the project to this tuvl version (for example 2.2.0b1). |
+| `--to` | TEXT |  | Upgrade the project to this tuvl version (for example 2.2.0). |
 | `--check` |  |  | Report only; change nothing. Exit 1 when manual steps remain. |
 | `--json` |  |  | One JSON document on stdout (messages go to stderr). |
 | `--yes`, `-y` |  |  | Apply without asking. |
