@@ -28,6 +28,11 @@ release below is the current one.
 
 ### Fixed
 
+- **`TUVL_REDIS_KEY_PREFIX` sets the start of every key tuvl writes to Redis** (default `tuvl:`, the keys of today), so a Redis user
+  limited to `acme:*` can hold revoked tokens, ended sessions and sign-in state with `TUVL_REDIS_KEY_PREFIX=acme:tuvl:`. It
+  covers the four key families (`blacklist:`, `sessions-ended:`, `oauth_state:`, `oauth_device:`), also for `tuvl iam` and
+  a bundle started with `env`. A value that is not 1 to 64 characters of letters, digits, `_ - . :` ending in `:` stops the
+  start. See [Authentication](docs/auth.md).
 - The dev API refuses to save a `storage/` file the engine could not load (`PUT /dev/text/storage/…`), with the
   reason, instead of writing it and leaving `tuvl dev` unable to restart.
 - `tuvl import idea --initials` no longer drops the consent, the generic command and the models from an existing

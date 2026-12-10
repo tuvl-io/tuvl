@@ -118,6 +118,12 @@ ENGINE_CATALOG: dict[str, EnvVar] = dict(
             default="false",
         ),
         _v(
+            "TUVL_REDIS_KEY_PREFIX",
+            "Start of every key tuvl writes to Redis, for a Redis user limited to one prefix (`acme:tuvl:` for "
+            "`acme:*`). Letters, digits, `_ - . :`, up to 64 characters, ending in `:`.",
+            default="tuvl:",
+        ),
+        _v(
             "TUVL_REQUIRE_TENANT_CONTEXT",
             "In multi-tenant mode, fail a request that reaches the database without a tenant.",
             default="true",
