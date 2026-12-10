@@ -1228,3 +1228,24 @@ List users with their roles.
 Let a user who is made to wait after failed sign-ins try again now.
 
 Arguments: `<email>`
+
+
+## `tuvl reseal`
+
+
+### `tuvl reseal bundle`
+
+Sign a verified bundle again for another host or recipient; the payload stays byte for byte.
+
+Arguments: `<path>`
+
+| Option | Value | Default | What it does |
+|---|---|---|---|
+| `--output`, `-o` | FILE |  | Where the re-sealed .tuvlpkg is written. |
+| `--verify-key` | TEXT |  | The original signer's trusted Ed25519 public key: a file holding base64, a base64 literal, or env:NAME. |
+| `--decrypt-key` | TEXT |  | X25519 private key (file or env:NAME) that opens an encrypted bundle. Default: TUVL_BUNDLE_DECRYPT_KEY when set. |
+| `--sign-key` | TEXT |  | The new signer's Ed25519 private key (a file holding base64, or env:NAME). Default: TUVL_BUNDLE_SIGN_KEY. Required. |
+| `--encrypt-to` | TEXT |  | The new recipient's X25519 public key (a file holding base64, or base64). Default: TUVL_BUNDLE_ENCRYPT_TO. |
+| `--recipient-key-id` | TEXT |  | The recipient key's name in the envelope (default: its fingerprint). |
+| `--no-encrypt` |  |  | Write the payload unencrypted, on purpose. |
+| `--json` |  |  | Machine-readable result |

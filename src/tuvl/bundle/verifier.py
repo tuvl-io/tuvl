@@ -47,6 +47,7 @@ class Verified:
     content_sha256: str | None = None
     manifest: dict[str, Any] | None = None
     files: dict[str, bytes] = field(default_factory=dict)
+    content: bytes | None = field(default=None, repr=False)
 
     def summary(self) -> dict[str, Any]:
         """The stable fields ``tuvl verify bundle --json`` reports."""
@@ -240,7 +241,15 @@ def verify(data: bytes, *, verify_key: bytes, decrypt_key: bytes | None = None) 
         inner = entry
 
     result.content_sha256 = hashlib.sha256(inner).hexdigest()
-    files = dict(read_ustar(_gunzip(inner), max_entries=MAX_FILES))
+    result.manifest, result.files = read_payload(inner)
+    result.decrypted = bool(encrypted)
+    result.content = inner
+    return result
+
+
+def read_payload(content: bytes) -> tuple[dict[str, Any], dict[str, bytes]]:
+    """``(manifest, files)`` of a decrypted ``payload.tar.gz``, every file hash checked."""
+    files = dict(read_ustar(_gunzip(content), max_entries=MAX_FILES))
     raw_manifest = files.pop(MANIFEST_NAME, None)
     if raw_manifest is None:
         raise BundleError("bad_manifest", f"{MANIFEST_NAME} is missing")
@@ -255,13 +264,10 @@ def verify(data: bytes, *, verify_key: bytes, decrypt_key: bytes | None = None) 
         raise BundleError(
             "file_hash_mismatch", "file_hashes does not list exactly the payload files"
         )
-    for name, content in files.items():
-        if hashes[name] != hashlib.sha256(content).hexdigest():
+    for name, data in files.items():
+        if hashes[name] != hashlib.sha256(data).hexdigest():
             raise BundleError("file_hash_mismatch", f"{name} does not match its file hash")
-    result.decrypted = bool(encrypted)
-    result.manifest = manifest
-    result.files = files
-    return result
+    return manifest, files
 
 
 def read_bundle(path: Path) -> bytes:

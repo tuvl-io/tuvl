@@ -6,7 +6,7 @@ tuvl is two packages that release together and give you one command, `tuvl`.
 |---|---|---|
 | What it is | Parses the project's YAML, connects to the database, runs workflows, serves the API | Everything that exists to develop a project |
 | Install | `uv tool install tuvl` | `uv tool install "tuvl[standard]"` (adds this and the production extras) |
-| Commands | `serve app`, `run workflow`, `list runs`, `show run`, `follow run`, `pin run`, `list objects`, `check system`, `check storage`, `verify bundle`, `generate key`, `generate rls`, `verify rls`, `prune memory`, `prune runs`, `upgrade self`, `iam` | `init`, `dev`, `ship`, `deploy`, `lint project`, `generate code/spec/tasks/lock/ui-spec`, `run tests`, `replay runs`, `review code`, `serve mcp`, the spec and idea commands, ... |
+| Commands | `serve app`, `run workflow`, `list runs`, `show run`, `follow run`, `pin run`, `list objects`, `check system`, `check storage`, `verify bundle`, `reseal bundle`, `generate key`, `generate rls`, `verify rls`, `prune memory`, `prune runs`, `upgrade self`, `iam` | `init`, `dev`, `ship`, `deploy`, `lint project`, `generate code/spec/tasks/lock/ui-spec`, `run tests`, `replay runs`, `review code`, `serve mcp`, the spec and idea commands, ... |
 | HTTP | The API, auth, the live-state `/dev` routes (schedules, memory, breakpoints, judges, storage), the artifact routes | The file-based `/dev` API (files, specs, jobs, validation, canvas, probes), the code-assist routes and the Insight UI |
 | Where it runs | Production and development | Development only |
 

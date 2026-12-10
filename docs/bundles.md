@@ -258,6 +258,48 @@ second `start()` before `close()` raises `BundleRuntimeError`. Bundles started a
 another share nothing. Code imported by `prepare()` runs with the host's privileges; isolate it with a
 custom `CodeExecutor` (see [engines](engines.md#where-the-function-runs)) or at the process level.
 
+#### Re-sealing for another signer or recipient
+
+A host that hands a developer's bundle to workers it does not give its own decryption key re-seals it: it verifies
+and decrypts the bundle, then puts the same payload under a new envelope, signed with a key the workers trust and
+encrypted to the workers' key or not at all.
+
+```python
+from tuvl.bundle import packer, verifier
+
+verified = verifier.verify(data, verify_key=developer_pub, decrypt_key=host_priv)
+packed = packer.reseal(
+    verified,
+    sign_key=release_priv,             # raw Ed25519 private key of the new signer
+    encrypt_to=None,                   # or the workers' raw X25519 public key
+    recipient_key_id=None,             # with encrypt_to: its name in the envelope (default: its fingerprint)
+    timestamp=None,                    # default: now, or SOURCE_DATE_EPOCH
+)
+# packed.data is the new .tuvlpkg; a worker loads it with release_pub alone
+```
+
+What stays equal: the payload byte for byte, so `content_sha256`, every file and `bundle-manifest.json` with its
+`file_hashes`; and from the envelope `project_name`, `project_version`, `extras` and `tuvl_version`, the engine the
+code was shipped for, which `prepare()` checks. What is new: the signer, the encryption (and with it the payload
+entry's name, `payload_sha256` and size), `created_at` and the signature. The old signature and signer are not
+kept: record `verified.signer_key_id` beside the release to keep the origin.
+
+`reseal()` takes only a payload that `verify()` decrypted and checked (`not_decrypted` otherwise) and refuses one
+whose payload, files, manifest or envelope changed after verification (`reseal_mismatch`): a changed bundle is a
+new ship. The payload's gzip bytes are kept, not rebuilt, so a host whose zlib compresses differently gets the same
+`content_sha256`. On the command line:
+
+```bash
+tuvl reseal bundle dist/refund_flow-0.1.0.tuvlpkg -o release/refund_flow-0.1.0.tuvlpkg \
+  --verify-key developer.pub --decrypt-key ~/.tuvl/keys/host.key \
+  --sign-key ~/.tuvl/keys/release.key --no-encrypt --json
+```
+
+It takes the key options of `tuvl ship --format bundle` for the new seal (`--sign-key`, `--encrypt-to` or
+`--no-encrypt`, `--recipient-key-id`, with the same `TUVL_BUNDLE_*` defaults) and those of `tuvl verify bundle`
+for the bundle it opens, writes nothing unless every check passes, and reads nothing from a `.env` file. `--json`
+names the original signer as `previous_signer_key_id`.
+
 ## Test vector
 
 `tests/bundle/vectors/v1/` holds a fixed encrypted bundle for other implementations:

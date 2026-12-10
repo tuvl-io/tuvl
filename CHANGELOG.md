@@ -25,6 +25,10 @@ release below is the current one.
   location, credentials (`${ENV_VAR}` references) and options, with the file's YAML beside it and **Advanced** to edit
   the YAML as text. A save from the form rewrites only what changed, so the file's comments stay. A file that is not
   YAML opens in a text editor with its error, where the page used to say only to fix it in `storage/`.
+- **A host can re-seal a verified bundle for its own workers**: `tuvl.bundle.packer.reseal()` and `tuvl reseal bundle`
+  put the payload of a bundle that was verified and decrypted, byte for byte, under a new envelope signed with another
+  key and encrypted to another recipient or not at all; `content_sha256`, the files, the manifest, the project and
+  `tuvl_version` stay the original's. See [Plugin bundles](docs/bundles.md#re-sealing-for-another-signer-or-recipient).
 
 ### Fixed
 
