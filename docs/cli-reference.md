@@ -1035,9 +1035,13 @@ Options for every `tuvl iam` command:
 
 | Option | Value | Default | What it does |
 |---|---|---|---|
-| `--project-dir`, `-d` | PATH | `.` | tuvl project directory |
+| `--project-dir`, `-d` | PATH |  | tuvl project directory |
 | `--email`, `-u` | TEXT |  | Administrator email to sign in as. (`TUVL_IAM_EMAIL`) |
 | `--password-stdin` |  |  | Read the administrator password from stdin (else TUVL_IAM_PASSWORD, else a prompt). |
+| `--bundle` | FILE |  | Work on a signed .tuvlpkg bundle instead of a project directory. |
+| `--verify-key` | TEXT |  | With --bundle: the trusted Ed25519 public key (file, base64 or env:NAME). Default: TUVL_BUNDLE_VERIFY_KEY. Required. |
+| `--decrypt-key` | TEXT |  | With --bundle: the X25519 private key (file, base64 or env:NAME). Default: TUVL_BUNDLE_DECRYPT_KEY. |
+| `--env-file` | FILE |  | With --bundle: the environment the bundle is served with, over the process's. |
 
 
 ### `tuvl iam app-roles assign`

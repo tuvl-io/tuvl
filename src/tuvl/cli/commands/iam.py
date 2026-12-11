@@ -25,8 +25,10 @@ from typing import TYPE_CHECKING, Annotated, Any
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
+from tuvl.bundle import BundleError, tasks
 from tuvl.extras import toolchain_installed
 
 if TYPE_CHECKING:
@@ -65,14 +67,18 @@ class _Opts:
     project_dir: Path
     email: str | None
     password_stdin: bool
+    bundle: Path | None = None
+    verify_key: str | None = None
+    decrypt_key: str | None = None
+    env_file: Path | None = None
 
 
 @iam_app.callback()
 def _common(
     ctx: typer.Context,
     project_dir: Annotated[
-        Path, typer.Option("--project-dir", "-d", help="tuvl project directory")
-    ] = Path("."),
+        Path | None, typer.Option("--project-dir", "-d", help="tuvl project directory")
+    ] = None,
     email: Annotated[
         str | None,
         typer.Option(
@@ -86,8 +92,48 @@ def _common(
             help="Read the administrator password from stdin (else TUVL_IAM_PASSWORD, else a prompt).",
         ),
     ] = False,
+    bundle: Annotated[
+        Path | None,
+        typer.Option(
+            "--bundle",
+            exists=True,
+            dir_okay=False,
+            help="Work on a signed .tuvlpkg bundle instead of a project directory.",
+        ),
+    ] = None,
+    verify_key: Annotated[
+        str | None,
+        typer.Option(
+            "--verify-key",
+            help="With --bundle: the trusted Ed25519 public key (file, base64 or env:NAME). "
+            "Default: TUVL_BUNDLE_VERIFY_KEY. Required.",
+        ),
+    ] = None,
+    decrypt_key: Annotated[
+        str | None,
+        typer.Option(
+            "--decrypt-key",
+            help="With --bundle: the X25519 private key (file, base64 or env:NAME). "
+            "Default: TUVL_BUNDLE_DECRYPT_KEY.",
+        ),
+    ] = None,
+    env_file: Annotated[
+        Path | None,
+        typer.Option(
+            "--env-file",
+            exists=True,
+            dir_okay=False,
+            help="With --bundle: the environment the bundle is served with, over the process's.",
+        ),
+    ] = None,
 ) -> None:
-    ctx.obj = _Opts(project_dir, email, password_stdin)
+    if bundle is not None and project_dir is not None:
+        raise typer.BadParameter("--bundle and --project-dir exclude each other")
+    if bundle is None and any(v is not None for v in (verify_key, decrypt_key, env_file)):
+        raise typer.BadParameter("--verify-key, --decrypt-key and --env-file need --bundle")
+    ctx.obj = _Opts(
+        project_dir or Path(), email, password_stdin, bundle, verify_key, decrypt_key, env_file
+    )
 
 
 # ── plumbing ──────────────────────────────────────────────────────────────────
@@ -138,8 +184,11 @@ def _load_project(project_dir: Path) -> None:
     _ensure_project_loaded(project_dir.resolve())
 
 
-def _load_config(project_dir: Path) -> None:
+def _load_config(opts: _Opts) -> None:
     """Load the project's documents only: no database is contacted."""
+    if opts.bundle is not None:
+        raise _fail("This command reads the project folder: it does not take --bundle.")
+    project_dir = opts.project_dir
     from tuvl.core.config import settings, use_project
     from tuvl.core.config_loader import load_all_configs
 
@@ -158,48 +207,39 @@ def _execute[T](
     """Load the project, sign the administrator in (unless *auth* is off) and run *op*."""
     opts: _Opts = ctx.find_object(_Opts)  # type: ignore[assignment]
     credentials = _admin_credentials(opts) if auth else None
-    _load_project(opts.project_dir)
 
-    async def main() -> T:
-        from tuvl.core.datasources import postgres
-        from tuvl.core.infra.redis import (
-            close_redis,
-            init_redis,
-            is_redis_available,
-            redis_configured,
-        )
-
-        if postgres._PRIMARY_DS not in postgres._sessions_rw:
-            raise _fail(
-                "No primary PostgreSQL datasource is configured. Run this from the project "
-                "directory (or pass --project-dir) with the database settings in the environment."
+    async def task(session: Any) -> T:
+        actor: str | None = None
+        if credentials:
+            admin = await _svc().authenticate_admin(
+                session, login_str=credentials[0], password=credentials[1]
             )
+            actor = admin.email
+        return await op(session, actor)
+
+    async def in_project() -> T:
         # revocations and session ends go where the server reads them: Redis when the project has one
-        await init_redis()
-        if redis_configured() and not is_redis_available():
-            raise _fail(
-                "A Redis datasource is configured but cannot be reached from here, so this change could "
-                "not end the sessions the server keeps in Redis. Fix the connection and run it again."
-            )
-        generator = postgres.get_primary_rw_session()
-        session = await generator.__anext__()
-        try:
-            actor: str | None = None
-            if credentials:
-                admin = await _svc().authenticate_admin(
-                    session, login_str=credentials[0], password=credentials[1]
-                )
-                actor = admin.email
-            return await op(session, actor)
-        finally:
-            await generator.aclose()
-            await close_redis()
-            await postgres.close_db()
+        async with tasks.primary_session() as session:
+            return await task(session)
 
     try:
-        return asyncio.run(main())
+        if opts.bundle is not None:
+            from tuvl.cli.commands.run import open_bundle
+
+            _prepared, running = open_bundle(
+                opts.bundle,
+                verify_key=opts.verify_key,
+                decrypt_key=opts.decrypt_key,
+                env_file=opts.env_file,
+                preimport_agents=False,
+            )
+            return asyncio.run(tasks.run_started(running, task))
+        _load_project(opts.project_dir)
+        return asyncio.run(in_project())
     except typer.Exit:
         raise
+    except BundleError as exc:
+        raise _fail(f"{exc.code}: {escape(exc.message)}") from None
     except _svc().IamError as exc:
         raise _fail(str(exc) or exc.__class__.__name__) from None
 
@@ -545,7 +585,7 @@ def _project_scopes() -> dict[str, list[str]]:
 def scopes_list(ctx: typer.Context) -> None:
     """List the scopes this project enforces and what each guards."""
     opts: _Opts = ctx.find_object(_Opts)  # type: ignore[assignment]
-    _load_config(opts.project_dir)
+    _load_config(opts)
     table = Table("Scope", "Guards")
     for scope, guards in sorted(_project_scopes().items()):
         table.add_row(scope, ", ".join(sorted(guards)))
