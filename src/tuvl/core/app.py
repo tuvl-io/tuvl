@@ -276,6 +276,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     mount_ui(app)  # after the trigger routes: it warns about each UI file one of them answers
 
+    if settings.tuvl_outbound_proxy:
+        from urllib.parse import urlsplit
+
+        from tuvl.webhooks import allow_private_declared
+
+        proxy = urlsplit(settings.tuvl_outbound_proxy)
+        logger.info(
+            "outbound_proxy.on",
+            proxy=f"{proxy.hostname}:{proxy.port}",
+            allow_private_ignored_by_proxy=allow_private_declared(),
+        )
+
     # Cron scheduler for workflows declaring trigger.schedule.
     if settings.tuvl_scheduler_enabled:
         from tuvl.core.engine.scheduler import scheduler_loop

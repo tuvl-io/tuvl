@@ -169,6 +169,13 @@ chose it) must resolve to a public address, and the request goes to the address 
 admits loopback, private and link-local ones for that host. The cloud-metadata address (`169.254.169.254` and its kin) is
 refused either way, with `destination_refused`.
 
+With `TUVL_OUTBOUND_PROXY=http://host:port` set, a host that arrives through `{{ }}` is sent through that proxy instead:
+tuvl does not look the name up and does not pin an address (TLS is still verified against the host name, and
+`HTTPS_PROXY` is not read for this), so the proxy's allow-list decides which hosts are reached, and a host it refuses
+ends the step with `transient`. A literal loopback, private or link-local address, an internal host name and the
+metadata address are still refused here with `destination_refused`; `allow_private` then admits only the text checks,
+not what the proxy lets through. A host written in the `url` follows the process environment (`HTTPS_PROXY`) as before.
+
 A value rendered into the `url` stays in the part of the URL it was written in. In the host, a placeholder that is the
 whole host takes a host name or an IP address (`https://{{ host }}/…`), one that is part of it takes a single label
 (`https://{{ tenant }}.api.example.com/…`), and one after the `:` takes a port; in the path a value is one segment,

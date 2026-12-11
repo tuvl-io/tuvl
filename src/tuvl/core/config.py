@@ -276,6 +276,10 @@ class Settings(BaseSettings):
     tuvl_expose_errors: bool | None = None
     #: Largest response body (bytes) a ``tool: http`` step reads; a larger one ends the step with ``too_large``.
     tuvl_http_tool_max_bytes: int = 10 * 1024 * 1024
+    #: An ``http://host:port`` forward proxy for webhook deliveries and for the ``tool: http`` host that arrives
+    #: through ``{{ }}``. Set, those two stop resolving names themselves and the proxy's allow-list decides which
+    #: hosts are reached. ``HTTPS_PROXY`` is never read for them. Empty (the default): resolve, check, pin.
+    tuvl_outbound_proxy: str = ""
 
     # OTLP collector endpoint (Jaeger, Grafana Tempo, etc.). The default protocol
     # is OTLP over HTTP (port 4318); "grpc" needs the ``tuvl[otel-grpc]`` extra.
