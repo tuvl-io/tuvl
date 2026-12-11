@@ -230,8 +230,8 @@ httpx's standard proxy variables and each AgentModel's `api_base`.
 
 ## Scheduler
 
-`trigger.schedule` (cron, UTC) enqueues one run per slot across all workers, guarded by a Postgres
-advisory lock. A slot missed while every process was down is skipped; there is no catch-up.
+`trigger.schedule` (cron) enqueues one run per slot across all workers, guarded by a Postgres
+advisory lock.
 
 ```yaml
 trigger:
@@ -239,12 +239,33 @@ trigger:
     cron: "0 9 * * 1-5"
     enabled: true            # false pauses it and keeps the settings
     input: { report: daily } # every scheduled run starts with this; checked against trigger.input
+    timezone: Asia/Riyadh    # the zone the cron is read in; default TUVL_SCHEDULE_TIMEZONE (UTC)
 ```
 
 A bare cron string (`schedule: "0 9 * * 1-5"`) is the same schedule with no input. Scheduled runs have
 no caller, so a workflow whose `trigger.input` has required fields needs them in `input`.
 `tuvl lint project` reports a mismatch (V019). The schedule is read at boot; in dev the server reloads
 when the YAML changes.
+
+**Time zone.** The cron is read in the schedule's `timezone`, else in `TUVL_SCHEDULE_TIMEZONE` (set per
+deployment, checked at start), else UTC. A zone is an IANA name (`Europe/Berlin`); the engine carries the
+`tzdata` package, so the same names resolve on every system, also a slim image without the old aliases
+(`US/Eastern`). An unknown name is refused like an invalid cron: by `tuvl lint project`, by `tuvl ship` and when
+the workflow loads. Every fire time is UTC from then on: the run's trigger (`schedule:2027-03-28T01:00:00+00:00`),
+the once-only lock, the logs and the API. With no zone anywhere nothing changes. Daylight saving follows Debian
+cron: `30 2 * * *` in Europe/Berlin fires at 03:00 local (01:00 UTC) on 2027-03-28, when 02:30 does not exist, and
+once on 2027-10-31, when it exists twice; `0 * * * *` fires every real hour.
+
+**A late start.** A slot missed while no process ran is skipped. With `TUVL_SCHEDULE_CATCH_UP_SECONDS` set (0,
+off, by default) a starting process also runs each schedule's latest slot when it passed at most that many
+seconds ago: one slot per schedule, never a backlog, and once, however many processes start (a slot that already
+has its run is not fired again). The run is the slot's own (trigger `schedule:<slot>`); the log line
+`scheduler.catch_up` names the workflow, the slot and how many seconds late it ran.
+
+**Fire times for a host.** `tuvl.schedules.upcoming(cron, timezone, after, count)` returns the next fire times
+in UTC with the engine's own evaluator, without an app, settings or a database (`timezone` `None` is UTC). A host
+that wakes an app for its schedules computes the wake times with it; a bundle lists its schedules in
+`runtime_summary.schedules` ([bundles](bundles.md)).
 
 ## Multi-tenant mode
 
