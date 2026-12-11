@@ -29,6 +29,10 @@ release below is the current one.
   `${VAR:https://host}` URL, fields ending in `_url`, `_uri`, `_base` or `_endpoint`, and the new
   `spec.egress` list in `config.yaml` for hosts only a code agent knows. The new `runtime_summary.egress_vars`
   names each variable that supplies a URL with its default host. See [Bundles](docs/bundles.md#declare-your-outbound-hosts).
+- **A host can re-seal a verified bundle for its own workers**: `tuvl.bundle.packer.reseal()` and `tuvl reseal bundle`
+  put the payload of a bundle that was verified and decrypted, byte for byte, under a new envelope signed with another
+  key and encrypted to another recipient or not at all; `content_sha256`, the files, the manifest, the project and
+  `tuvl_version` stay the original's. See [Plugin bundles](docs/bundles.md#re-sealing-for-another-signer-or-recipient).
 
 ### Fixed
 
