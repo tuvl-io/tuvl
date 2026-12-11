@@ -26,6 +26,12 @@ release below is the current one.
   only the variables still in effect after the overrides, so a replaced connection needs no placeholders. See
   [Bundles](docs/bundles.md#resources-from-the-host).
 
+### Fixed
+
+- `tuvl ship` bundles the non-Python files under `agents/` (fonts, templates), which code agents read through
+  `__file__`; they are hashed in `file_hashes`, text files are scanned for credentials, and one file may be at most
+  5 MiB. See [Bundles](docs/bundles.md#what-enters-the-payload).
+
 ## [2.2.0] — 2026-12-10
 
 **The 2.2 release: one tuvl application can be the sign-in for all the others, a project can ship as one signed and
