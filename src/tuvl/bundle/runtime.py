@@ -2,9 +2,9 @@
 
 ``BundleRuntime.prepare()`` verifies, decrypts and extracts the bundle, checks the engine version,
 parses the contracts and imports the code agents. It reads no environment variable, opens no
-connection and starts nothing. ``PreparedBundle.start(env=...)`` then installs the explicit
-environment, builds the ASGI app and returns a :class:`RunningBundle`; database and Redis pools open
-in the app's lifespan.
+connection and starts nothing. ``PreparedBundle.start(env=..., resources=...)`` then installs the
+explicit environment and the host's data points, builds the ASGI app and returns a
+:class:`RunningBundle`; database and Redis pools open in the app's lifespan.
 
 The engine keeps its registries, settings and SQL metadata per process, so one bundle runs at a
 time in a process. Prepared bundles that are started and closed one after another do not see each
@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -50,6 +51,7 @@ ENGINE_SECRETS = (
 )
 _SECRET_HINT = re.compile(r"(KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL)", re.IGNORECASE)
 _VERSION = re.compile(r"^\s*(\d+)\.(\d+)(?:\.(\d+))?")
+_PLAIN_REF = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
 
 
 class BundleVersionError(BundleError):
@@ -60,11 +62,10 @@ class BundleVersionError(BundleError):
 class MissingRuntimeEnvError(BundleError):
     """Required variables are missing; it carries their names, never any value."""
 
-    def __init__(self, missing_vars: list[str]) -> None:
+    def __init__(self, missing_vars: list[str], *, where: Mapping[str, str] | None = None) -> None:
         self.missing_vars = sorted(missing_vars)
-        super().__init__(
-            "missing_env", "required variables are not set: " + ", ".join(self.missing_vars)
-        )
+        named = [f"{n} ({where[n]})" if where and n in where else n for n in self.missing_vars]
+        super().__init__("missing_env", "required variables are not set: " + ", ".join(named))
 
 
 class BundleRuntimeError(BundleError):
@@ -253,6 +254,136 @@ def _documents(root: Path) -> tuple[tuple[tuple[str, dict[str, Any]], ...], dict
     return tuple(documents), workflows
 
 
+def _data_point_names(documents: tuple[tuple[str, dict[str, Any]], ...]) -> dict[str, set[str]]:
+    """What a host can override, by group: ``metadata.name`` of each document with a ``spec``, and the
+    ``name`` of each ``EmbeddingRegistry`` entry."""
+    from tuvl.core.config_loader import OVERRIDE_GROUPS
+
+    names: dict[str, set[str]] = {group: set() for group in OVERRIDE_GROUPS.values()}
+    for _rel, doc in documents:
+        kind, spec, metadata = doc.get("kind"), doc.get("spec"), doc.get("metadata")
+        group = OVERRIDE_GROUPS.get(str(kind))
+        if group is None or not isinstance(spec, dict):
+            continue
+        if kind == "EmbeddingRegistry":
+            entries = spec.get("embeddings")
+            found = (
+                [e.get("name") for e in entries if isinstance(e, dict)]
+                if isinstance(entries, list)
+                else []
+            )
+        else:
+            found = [metadata.get("name")] if isinstance(metadata, dict) else []
+        names[group].update(str(name) for name in found if name)
+    return names
+
+
+def _url_password(text: str) -> bool:
+    """Whether *text* is a URL whose password is written out rather than a ``${NAME}`` reference."""
+    if "://" not in text:
+        return False
+    try:
+        password = urlsplit(text).password
+    except ValueError:
+        return False
+    return bool(password) and not _PLAIN_REF.match(password or "")
+
+
+def _checked_resources(
+    resources: Mapping[str, Any], documents: tuple[tuple[str, dict[str, Any]], ...]
+) -> tuple[dict[str, dict[str, dict[str, Any]]], dict[str, str]]:
+    """*resources* as plain data, and where each variable they refer to is used. Refuses a group or
+    a name the bundle does not have and a secret written as a value; the messages name the data
+    point and the key, never a value."""
+    from tuvl.bundle.collector import _point_secret_keys
+    from tuvl.core.engine.templating import ENV_RE
+
+    if not isinstance(resources, Mapping):
+        raise BundleError("bad_resources", "resources must map datasources, stores or models")
+    known = _data_point_names(documents)
+    secret_keys = _point_secret_keys()
+    used: dict[str, str] = {}
+
+    def plain(node: Any, where: str, secret: bool) -> Any:
+        if isinstance(node, Mapping):
+            return {
+                str(k): plain(v, f"{where}.{k}", secret or str(k).lower() in secret_keys)
+                for k, v in node.items()
+            }
+        if isinstance(node, list | tuple):
+            return [plain(item, f"{where}[{i}]", secret) for i, item in enumerate(node)]
+        names: list[str] = []
+        if secret and node is not None and node != "":
+            match = _PLAIN_REF.match(node) if isinstance(node, str) else None
+            if match is None:
+                raise BundleError(
+                    "literal_secret",
+                    f"{where} takes a ${{NAME}} reference to a variable in env, not a value",
+                )
+            names = [match.group(1)]
+        elif isinstance(node, str):
+            if _url_password(node):
+                raise BundleError(
+                    "literal_secret",
+                    f"{where} holds a password: write ${{NAME}} in its place and put it in env",
+                )
+            names = [m.group(1) for m in ENV_RE.finditer(node)]
+        for name in names:
+            used.setdefault(name, where)
+        return node
+
+    checked: dict[str, dict[str, dict[str, Any]]] = {}
+    for group, points in resources.items():
+        if group not in known:
+            raise BundleError(
+                "unknown_data_point", f"resources: no group {group!r} (datasources, stores, models)"
+            )
+        if not isinstance(points, Mapping):
+            raise BundleError("bad_resources", f"{group} must map data point names to spec keys")
+        for name, keys in points.items():
+            where = f"{group}.{name}"
+            if str(name) not in known[group]:
+                listed = ", ".join(sorted(known[group])) or "none"
+                raise BundleError(
+                    "unknown_data_point",
+                    f"{where}: the bundle has no such data point ({group}: {listed})",
+                )
+            if not isinstance(keys, Mapping):
+                raise BundleError("bad_resources", f"{where} must map spec keys to values")
+            checked.setdefault(group, {})[str(name)] = plain(keys, where, False)
+    return checked, used
+
+
+def _required_with(
+    documents: tuple[tuple[str, dict[str, Any]], ...],
+    overrides: Mapping[str, Mapping[str, dict[str, Any]]],
+) -> set[str]:
+    """The variables the contracts require once *overrides* are applied, by the rule of the manifest's
+    ``declared_env_vars``: a key an override replaced no longer counts, its own references do."""
+    from tuvl.bundle import collector
+    from tuvl.core.config_loader import overridden
+    from tuvl.core.engine.templating import ENV_RE
+
+    required = {
+        m.group(1)
+        for text in collector._strings(overrides)
+        for m in ENV_RE.finditer(text)
+        if m.group(2) is None
+    }
+    files: dict[str, list[dict[str, Any]]] = {}
+    for rel, doc in documents:
+        files.setdefault(rel, []).append(overridden(str(doc.get("kind")), doc, overrides))
+    contracts = {
+        rel: docs
+        for rel, docs in files.items()
+        if rel in collector.RUNTIME_CONFIG
+        or any(doc.get("kind") in collector.RUNTIME_KINDS for doc in docs)
+    }
+    summary = collector.Collection(root=Path())
+    collector._summarise(summary, contracts)
+    return required | {str(v["name"]) for v in summary.env_vars if v.get("required")}
+
+
 class BundleRuntime:
     @staticmethod
     def prepare(
@@ -361,8 +492,20 @@ class PreparedBundle:
         if self._owned and self.extract_dir.exists():
             _remove(self.extract_dir)
 
-    def missing_env(self, env: Mapping[str, str], *, production: bool) -> list[str]:
-        required = {str(v["name"]) for v in self.declared_env_vars if v.get("required")}
+    def missing_env(
+        self,
+        env: Mapping[str, str],
+        *,
+        production: bool,
+        resources: Mapping[str, Any] | None = None,
+    ) -> list[str]:
+        """Required variables *env* does not set. With *resources*, a variable counts only where it is
+        still in effect once they are applied, and every one they refer to without a default counts."""
+        if resources:
+            overrides, _used = _checked_resources(resources, self.documents)
+            required = _required_with(self.documents, overrides)
+        else:
+            required = {str(v["name"]) for v in self.declared_env_vars if v.get("required")}
         if production:
             required.add("TUVL_SIGNING_KEY")
         return sorted(name for name in required if not env.get(name))
@@ -380,12 +523,17 @@ class PreparedBundle:
         self,
         *,
         env: Mapping[str, str],
+        resources: Mapping[str, Any] | None = None,
         role: Role = "all",
         code_executor: CodeExecutor | None = None,
         lazy_pools: bool = True,
         production: bool = True,
     ) -> RunningBundle:
-        """Install *env*, wire the executor and build the ASGI app. Pools open in its lifespan."""
+        """Install *env* and the host's *resources*, wire the executor and build the ASGI app. Pools
+        open in its lifespan.
+
+        *resources* replaces spec keys of data points, by group and name:
+        ``{"datasources": {...}, "stores": {...}, "models": {...}}`` (see docs/bundles.md)."""
         global _running
         if self._cleaned or self._started:
             raise BundleRuntimeError("this prepared bundle was already started or cleaned up")
@@ -395,16 +543,17 @@ class PreparedBundle:
             raise ValueError("role must be all, api or worker")
         if not lazy_pools:
             raise ValueError("pools open in the ASGI lifespan; lazy_pools=False is not supported")
-        missing = self.missing_env(env, production=production)
+        overrides, used = _checked_resources(resources or {}, self.documents)
+        missing = self.missing_env(env, production=production, resources=overrides)
         if missing:
-            raise MissingRuntimeEnvError(missing)
+            raise MissingRuntimeEnvError(missing, where=used)
         values = dict(env)
         if not values.get("TUVL_SIGNING_KEY"):
             from tuvl.core.auth.keys import generate_private_key_hex
 
             values["TUVL_SIGNING_KEY"] = generate_private_key_hex()
 
-        from tuvl.core import config
+        from tuvl.core import config, config_loader
         from tuvl.core import env as runtime_env
         from tuvl.core.auth.keys import swap_key_manager
         from tuvl.core.oidc.keys import swap_rsa_key
@@ -433,9 +582,10 @@ class PreparedBundle:
             raise BundleError("bad_env", "invalid values: " + "; ".join(problems)) from None
         runtime_env.install(
             values,
-            secret_names=self.secret_names(values),
+            secret_names=self.secret_names(values) | set(used),
             guessed_names=self.guessed_secret_names(values),
         )
+        config_loader.install_overrides(overrides)
         previous = config.replace_settings(explicit)
         previous_keys = swap_key_manager(None)
         previous_rsa_key = swap_rsa_key(None)
@@ -448,6 +598,7 @@ class PreparedBundle:
             cx.set_executor(None)
             config.restore_settings(previous)
             runtime_env.uninstall()
+            config_loader.clear_overrides()
             swap_key_manager(previous_keys)
             swap_rsa_key(previous_rsa_key)
             raise
@@ -526,7 +677,7 @@ class RunningBundle:
             if not getattr(self.asgi_app.state, "shut_down", False):
                 await _close_pools()
         finally:
-            from tuvl.core import config
+            from tuvl.core import config, config_loader
             from tuvl.core import env as runtime_env
             from tuvl.core.auth.keys import swap_key_manager
             from tuvl.core.oidc.keys import swap_rsa_key
@@ -535,6 +686,7 @@ class RunningBundle:
             cx.set_executor(None)
             config.restore_settings(self._settings)
             runtime_env.uninstall()
+            config_loader.clear_overrides()
             swap_key_manager(self._keys)
             swap_rsa_key(self._rsa_key)
             self._prepared.cleanup()
