@@ -53,6 +53,9 @@ release below is the current one.
   `TUVL_SCHEDULE_CATCH_UP_SECONDS` (0, off) makes a starting process run each schedule's latest slot, once, when it
   passed at most that long ago. The bundle manifest lists the schedules (`runtime_summary.schedules`), and
   `tuvl.schedules.upcoming()` gives a host the engine's own fire times. See [Runtime](docs/runtime.md#scheduler).
+- **A host that sleeps idle processes can ask the app when it may.** `await running.activity()` (or
+  `tuvl.runtime.activity.current()`) returns `busy` and `next_wake`, the next cron fire, approval deadline or webhook
+  retry in UTC. See [Plugin bundles](docs/bundles.md#sleeping-an-idle-app).
 
 ### Fixed
 
