@@ -194,7 +194,8 @@ says the payload was not checked.
       "federation": [],
       "mcp_servers": [],
       "webhooks": [{"workflow": "refund_flow", "name": "ops", "url": {"var": "OPS_WEBHOOK_URL"}}]
-    }
+    },
+    "egress_vars": [{"var": "OPS_WEBHOOK_URL", "default_host": null}]
   },
   "file_hashes": {"agents/score_ticket.py": "…", "pyproject.toml": "…"}
 }
@@ -205,9 +206,16 @@ says the payload was not checked.
 - `declared_env_vars`: `EnvConfig` variables, then every other `${VAR}` reference in the contracts and
   each model provider's key variable. Names and flags only, never values. A reference with a default
   (`${VAR:…}`) is not required; for undeclared variables `secret` is guessed from the name.
-- `declared_egress_hosts`: hosts of literal `http(s)`/`ws(s)` URLs under `url`, `base_url`, `api_base`,
-  `endpoint` and `server_url` keys (`http` tools, MCP artifacts, webhooks), plus each model provider's
-  default endpoint. A host written as `${VAR}` cannot be known statically and is left out.
+- `declared_egress_hosts`: a sorted list of plain host names (or `*.example.com` patterns) the app may
+  call: hosts of literal `http(s)`/`ws(s)` URLs in fields named `url`, `base_url`, `api_base`,
+  `endpoint`, `server_url` or ending in `_url`, `_uri`, `_base` or `_endpoint` (`http` tools, MCP
+  artifacts, webhooks); the host of the default in `${VAR:https://host/path}`; each model provider's
+  default endpoint; and `spec.egress` in `config.yaml`. A host written inside a URL as `${VAR}` or
+  `{{ … }}` cannot be known statically and is left out. The list is an allow-list for a host to show
+  for review, not a record of calls: it can hold a host the server never contacts.
+- `egress_vars`: one `{"var", "default_host"}` entry per variable that supplies a URL field, sorted by
+  `var`. `default_host` is the host of the variable's default, or `null` when it has none. A host that
+  builds an allow-list resolves each variable's deploy-time value and allows that host too.
 - `data_points`: every resource the contracts name, for a host that provides them. Each document's `spec` is
   copied as written, and nothing is read from the environment. A string that is exactly one `${NAME}` or
   `${NAME:default}` becomes `{"var": "NAME", "default": "…"}` (no `default` without one), a string with no `${`
@@ -234,6 +242,22 @@ says the payload was not checked.
   `PreparedBundle.data_points` returns this mapping. A bundle built by an older tuvl has none: a reader takes a
   missing key as "not listed" (`manifest_version` stays `"1"`).
 - `file_hashes`: every payload file except the manifest.
+
+### Declare your outbound hosts
+
+Hosts named in contracts are found for you. A Python code agent that calls out through `ctx.http`
+names no host in any file, so list its hosts in `config.yaml`:
+
+```yaml
+kind: ProjectConfig
+spec:
+  egress:
+    - api.partner.example
+    - "*.cdn.partner.example"   # any subdomain
+```
+
+Each entry is a lower-case host name of at least two labels (letters, digits and `-`), with no scheme,
+port or path. `tuvl lint project` and `tuvl ship` refuse any other entry and name it.
 
 ## Serving a bundle
 

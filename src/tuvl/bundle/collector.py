@@ -110,6 +110,9 @@ _SECRET_KEYS = frozenset(
 
 _ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(:[^}]*)?\}")
 _URL_KEYS = frozenset({"url", "base_url", "api_base", "endpoint", "server_url"})
+_URL_KEY_SUFFIXES = ("_url", "_uri", "_base", "_endpoint")
+_EGRESS_LABEL = r"[a-z0-9]([a-z0-9-]*[a-z0-9])?"
+_EGRESS_HOST = re.compile(rf"(\*\.)?{_EGRESS_LABEL}(\.{_EGRESS_LABEL})+")
 _SECRET_HINT = re.compile(r"(KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL)", re.IGNORECASE)
 
 
@@ -123,6 +126,7 @@ class Collection:
     env_vars: list[dict[str, Any]] = field(default_factory=list)
     egress_hosts: list[str] = field(default_factory=list)
     data_points: dict[str, Any] = field(default_factory=dict)
+    egress_vars: list[dict[str, Any]] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
 
     def read(self, rel: str) -> bytes:
@@ -226,6 +230,29 @@ def _strings(node: Any) -> list[str]:
     return out
 
 
+def _is_url_key(key: str) -> bool:
+    key = key.lower()
+    return key in _URL_KEYS or key.endswith(_URL_KEY_SUFFIXES)
+
+
+def parse_egress(value: Any) -> list[str]:
+    """The host names of ``spec.egress`` in config.yaml; ``ValueError`` names an entry that is not one."""
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ValueError("spec.egress must be a list of host names")
+    out: list[str] = []
+    for entry in value:
+        if not isinstance(entry, str) or not _EGRESS_HOST.fullmatch(entry):
+            raise ValueError(
+                f"spec.egress entry {entry!r} is not a host name: lower case letters, digits and '-' "
+                "in at least two dot-separated labels, no scheme, port or path; "
+                "a leading '*.' allows subdomains"
+            )
+        out.append(entry)
+    return out
+
+
 def _url_values(node: Any) -> list[str]:
     out: list[str] = []
     stack = [node]
@@ -233,7 +260,7 @@ def _url_values(node: Any) -> list[str]:
         item = stack.pop()
         if isinstance(item, dict):
             for key, value in item.items():
-                if isinstance(value, str) and str(key).lower() in _URL_KEYS:
+                if isinstance(value, str) and _is_url_key(str(key)):
                     out.append(value)
                 else:
                     stack.append(value)
@@ -252,6 +279,23 @@ def _host(url: str) -> str | None:
     if parts.scheme not in ("http", "https", "ws", "wss") or not parts.hostname:
         return None
     return parts.hostname.lower()
+
+
+def _url_hosts(value: str, hosts: set[str], env_vars: dict[str, str | None]) -> None:
+    """Hosts of a URL field; for ``${VAR:default}`` the default's host, and the variable itself."""
+    ref = _ENV_REF.match(value.strip())
+    if ref is None:
+        host = _host(value)
+        if host:
+            hosts.add(host)
+        return
+    default = (ref.group(2) or "")[1:]
+    host = _host(default) if default else None
+    if host:
+        hosts.add(host)
+    name = ref.group(1)
+    known = env_vars.get(name)
+    env_vars[name] = host if known is None or (host and host < known) else known
 
 
 def _provider_needs(spec: dict[str, Any], hosts: set[str], refs: dict[str, bool]) -> None:
@@ -547,6 +591,7 @@ def _summarise(out: Collection, documents: dict[str, list[dict[str, Any]]]) -> N
     declared: dict[str, dict[str, Any]] = {}
     refs: dict[str, bool] = {}
     hosts: set[str] = set()
+    url_vars: dict[str, str | None] = {}
     workflows: set[str] = set()
     models: set[str] = set()
     for rel, docs in sorted(documents.items()):
@@ -582,9 +627,12 @@ def _summarise(out: Collection, documents: dict[str, list[dict[str, Any]]]) -> N
                     required = match.group(2) is None
                     refs[match.group(1)] = refs.get(match.group(1), False) or required
             for url in _url_values(doc):
-                host = _host(url)
-                if host:
-                    hosts.add(host)
+                _url_hosts(url, hosts, url_vars)
+            if kind == "ProjectConfig":
+                try:
+                    hosts.update(parse_egress((spec or {}).get("egress")))
+                except ValueError as exc:
+                    raise BundleError("bad_egress", f"{rel}: {exc}") from exc
     for name, required in refs.items():
         declared.setdefault(
             name,
@@ -592,6 +640,7 @@ def _summarise(out: Collection, documents: dict[str, list[dict[str, Any]]]) -> N
         )
     out.env_vars = [declared[k] for k in sorted(declared)]
     out.egress_hosts = sorted(hosts)
+    out.egress_vars = [{"var": k, "default_host": url_vars[k]} for k in sorted(url_vars)]
     out.workflows = sorted(workflows)
     out.models = sorted(models)
     out.data_points = _data_points(documents)

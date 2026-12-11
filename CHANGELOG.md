@@ -25,6 +25,10 @@ release below is the current one.
   and are masked like them; an unknown name or a written-out secret is refused before anything starts. `env` needs
   only the variables still in effect after the overrides, so a replaced connection needs no placeholders. See
   [Bundles](docs/bundles.md#resources-from-the-host).
+- **A bundle lists every host the app may call.** `declared_egress_hosts` now includes the default of a
+  `${VAR:https://host}` URL, fields ending in `_url`, `_uri`, `_base` or `_endpoint`, and the new
+  `spec.egress` list in `config.yaml` for hosts only a code agent knows. The new `runtime_summary.egress_vars`
+  names each variable that supplies a URL with its default host. See [Bundles](docs/bundles.md#declare-your-outbound-hosts).
 
 ### Fixed
 
