@@ -314,8 +314,9 @@ started.
 `start(env=…)` checks every required variable of the manifest (and `TUVL_SIGNING_KEY` when `production`)
 and raises `MissingRuntimeEnvError` naming the missing ones, never a value. The engine then reads its
 configuration from `env` alone (not from `/run/secrets` either: put what you keep there into `env`); nothing is
-written to `os.environ`. A value that does not fit a setting (a port that is not a number) raises a `BundleError`
-naming the variable, not the value. Secret values (declared secrets, engine secrets, any variable named like a
+written to `os.environ`. A value that does not fit a setting (a port that is not a number, a `TUVL_REDIS_KEY_PREFIX` that is not a valid
+prefix) raises a `BundleError` naming the variable, not the value. `TUVL_REDIS_KEY_PREFIX` in `env` is the start of every
+Redis key the bundle's engine writes (default `tuvl:`), for a Redis user limited to one prefix. Secret values (declared secrets, engine secrets, any variable named like a
 key, token or password, and the password inside any connection URL) are replaced by `*****` in logs, in the error
 messages a run records and returns, and in trace spans. Values shorter than six characters, and anything derived
 from a secret (encoded, truncated), are not recognised. A secret an agent puts in its own outputs is data: it is

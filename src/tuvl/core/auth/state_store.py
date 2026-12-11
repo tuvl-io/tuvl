@@ -26,10 +26,11 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from tuvl.core.auth.models import IAMOAuthState
+from tuvl.core.infra.redis import redis_key as _key
 
 _STATE_TTL: int = 600  # seconds (10 min)
-_REDIS_KEY_PREFIX = "tuvl:oauth_state:"
-_DEVICE_PREFIX = "tuvl:oauth_device:"
+_STATE_KEY = "oauth_state:"
+_DEVICE_KEY = "oauth_device:"
 _STATE, _DEVICE = "state", "device"
 _TABLE = IAMOAuthState.__table__  # type: ignore[attr-defined]
 
@@ -116,7 +117,7 @@ class OAuthStateStore:
         body = dict(payload or {})
         if self._use_redis():
             blob = json.dumps({"provider": provider, "payload": body})
-            await self._redis().set(f"{_REDIS_KEY_PREFIX}{state}", blob, ex=_STATE_TTL)
+            await self._redis().set(_key(_STATE_KEY, state), blob, ex=_STATE_TTL)
         else:
             await self._put(self._need(session), state, _STATE, provider, body, _STATE_TTL)
         return state
@@ -133,8 +134,8 @@ class OAuthStateStore:
         if self._use_redis():
             redis = self._redis()
             async with redis.pipeline(transaction=True) as pipe:
-                pipe.get(f"{_REDIS_KEY_PREFIX}{state}")
-                pipe.delete(f"{_REDIS_KEY_PREFIX}{state}")
+                pipe.get(_key(_STATE_KEY, state))
+                pipe.delete(_key(_STATE_KEY, state))
                 raw, _ = await pipe.execute()
             if raw is None:
                 return None
@@ -168,7 +169,7 @@ class OAuthStateStore:
         handle = secrets.token_urlsafe(32)
         if self._use_redis():
             blob = json.dumps({"provider": provider, "payload": payload})
-            await self._redis().set(f"{_DEVICE_PREFIX}{handle}", blob, ex=ttl)
+            await self._redis().set(_key(_DEVICE_KEY, handle), blob, ex=ttl)
         else:
             await self._put(self._need(session), handle, _DEVICE, provider, payload, ttl)
         return handle
@@ -178,7 +179,7 @@ class OAuthStateStore:
     ) -> dict[str, Any] | None:
         """The stored payload for *handle*, or ``None`` if unknown, expired or another provider's."""
         if self._use_redis():
-            raw = await self._redis().get(f"{_DEVICE_PREFIX}{handle}")
+            raw = await self._redis().get(_key(_DEVICE_KEY, handle))
             if raw is None:
                 return None
             stored_provider, payload = self._decode(raw)
@@ -199,7 +200,7 @@ class OAuthStateStore:
 
     async def drop_device(self, handle: str, *, session: AsyncSession | None = None) -> None:
         if self._use_redis():
-            await self._redis().delete(f"{_DEVICE_PREFIX}{handle}")
+            await self._redis().delete(_key(_DEVICE_KEY, handle))
             return
         db = self._need(session)
         await db.exec(delete(_TABLE).where(_TABLE.c.handle == handle, _TABLE.c.kind == _DEVICE))

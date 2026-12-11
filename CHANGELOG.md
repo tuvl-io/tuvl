@@ -44,6 +44,11 @@ release below is the current one.
 - `tuvl ship` bundles the non-Python files under `agents/` (fonts, templates), which code agents read through
   `__file__`; they are hashed in `file_hashes`, text files are scanned for credentials, and one file may be at most
   5 MiB. See [Bundles](docs/bundles.md#what-enters-the-payload).
+- **`TUVL_REDIS_KEY_PREFIX` sets the start of every key tuvl writes to Redis** (default `tuvl:`, the keys of today), so a Redis user
+  limited to `acme:*` can hold revoked tokens, ended sessions and sign-in state with `TUVL_REDIS_KEY_PREFIX=acme:tuvl:`. It
+  covers the four key families (`blacklist:`, `sessions-ended:`, `oauth_state:`, `oauth_device:`), also for `tuvl iam` and
+  a bundle started with `env`. A value that is not 1 to 64 characters of letters, digits, `_ - . :` ending in `:` stops the
+  start. See [Authentication](docs/auth.md).
 
 ## [2.2.0] — 2026-12-10
 
