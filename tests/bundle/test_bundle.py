@@ -268,6 +268,79 @@ def test_a_hardcoded_key_in_yaml_fails_the_build(project: Path) -> None:
     assert "abcdefghij" not in caught.value.message
 
 
+def _write_resources(project: Path) -> None:
+    (project / "agents" / "_fonts").mkdir()
+    (project / "agents" / "_fonts" / "a.ttf").write_bytes(b"\x00\x01\x00\x00\xff\xfe font")
+    (project / "agents" / "_templates").mkdir()
+    (project / "agents" / "_templates" / "t.json").write_text('{"title": "PO"}\n')
+    (project / "agents" / "notes.txt").write_text("plain notes\n")
+
+
+def test_files_next_to_agent_code_are_bundled_and_hashed(project: Path) -> None:
+    _write_resources(project)
+    collection = collector.collect(project)
+    wanted = {"agents/_fonts/a.ttf", "agents/_templates/t.json", "agents/notes.txt"}
+    assert wanted <= set(collection.files)
+    packed = packer.pack(
+        collection,
+        project=collector.project_info(project),
+        tuvl_version="2.1.1",
+        extras=[],
+        sign_key=vector.SIGN_SEED,
+        encrypt_to=None,
+    )
+    verified = verifier.verify(packed.data, verify_key=VERIFY_KEY)
+    manifest = verified.manifest
+    assert wanted <= set(manifest["file_hashes"])
+    assert (
+        manifest["file_hashes"]["agents/_fonts/a.ttf"]
+        == hashlib.sha256((project / "agents" / "_fonts" / "a.ttf").read_bytes()).hexdigest()
+    )
+
+
+def test_development_files_hidden_files_and_caches_under_agents_stay_out(project: Path) -> None:
+    (project / "agents" / ".hidden").write_text("x")
+    (project / "agents" / "README.md").write_text("# notes\n")
+    (project / "agents" / "__pycache__").mkdir(exist_ok=True)
+    (project / "agents" / "__pycache__" / "x.pyc").write_bytes(b"\x00pyc")
+    found = collector.collect(project)
+    assert not [
+        f for f in found.files if f.startswith("agents/") and f.endswith((".hidden", ".md", ".pyc"))
+    ]
+    assert "agents/README.md" in found.skipped
+
+
+def test_a_secret_named_resource_fails(project: Path) -> None:
+    (project / "agents" / "key.pem").write_text("x")
+    with pytest.raises(BundleError) as caught:
+        collector.collect(project)
+    assert caught.value.code == "denied_file"
+
+
+def test_a_credential_in_a_text_resource_fails_but_not_in_a_binary_one(project: Path) -> None:
+    key = b"AKIAABCDEFGHIJKLMNOP"
+    (project / "agents" / "blob.bin").write_bytes(b"\x00\x01" + key)
+    (project / "agents" / "latin.dat").write_bytes(b"\xff\xfe" + key)
+    assert {"agents/blob.bin", "agents/latin.dat"} <= set(collector.collect(project).files)
+    (project / "agents" / "notes.txt").write_bytes(b"token " + key + b"\n")
+    with pytest.raises(BundleError) as caught:
+        collector.collect(project)
+    assert caught.value.code == "secret_found"
+    assert "agents/notes.txt:1" in caught.value.message
+    assert "agents/blob.bin" not in caught.value.message
+
+
+def test_a_resource_over_the_file_limit_fails_with_its_name(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(collector, "MAX_RESOURCE_BYTES", 100)
+    (project / "agents" / "dataset.csv").write_bytes(b"x" * 101)
+    with pytest.raises(BundleError) as caught:
+        collector.collect(project)
+    assert caught.value.code == "resource_too_large"
+    assert "agents/dataset.csv" in caught.value.message
+
+
 @pytest.mark.parametrize("rel", ["agents/signing_key.py", "agents/id_ed25519_helper.py"])
 def test_secret_named_files_among_collected_ones_fail(project: Path, rel: str) -> None:
     (project / rel).write_text("X = 1\n")

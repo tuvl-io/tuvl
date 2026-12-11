@@ -1,7 +1,7 @@
 """Choose the files a bundle carries and describe them, without running any project code.
 
-Only runtime contracts, ``code`` agents, their local helpers and the dependency locks
-are collected. Agent sources are read with :func:`ast.parse`; nothing is imported.
+Only runtime contracts, ``code`` agents, the files next to them, their local helpers and the
+dependency locks are collected. Agent sources are read with :func:`ast.parse`; nothing is imported.
 """
 
 from __future__ import annotations
@@ -78,6 +78,9 @@ _SECRET_NAMES = (
 )
 # Development files skipped quietly when they sit among collected files.
 _DEV_NAMES = frozenset({"AGENTS.md", "CLAUDE.md", "GEMINI.md", "README.md", "RUN.md"})
+# Largest resource file (a font, a template) a bundle carries; a stray dataset is caught as itself.
+MAX_RESOURCE_BYTES = 5 * 1024 * 1024
+_SNIFF_BYTES = 8192
 
 _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("an OpenAI-style API key (sk-…)", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}")),
@@ -271,6 +274,31 @@ def _provider_needs(spec: dict[str, Any], hosts: set[str], refs: dict[str, bool]
             refs.setdefault(name, True)
     if provider.key_env and provider.name not in KEYLESS and not spec.get("api_key"):
         refs.setdefault(provider.key_env, True)
+
+
+def is_text(data: bytes) -> bool:
+    """Whether *data* is UTF-8 text without NUL bytes; only text is scanned for credentials."""
+    if b"\0" in data[:_SNIFF_BYTES]:
+        return False
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def _resource_files(root: Path, start: Path, skipped: list[str]) -> list[str]:
+    """Regular non-Python files under *start* that are not development files or caches."""
+    out = []
+    for rel in _walk(root, start, ("",)):
+        name = PurePosixPath(rel).name
+        if name.startswith(".") or name.endswith((".py", ".pyc")):
+            continue
+        if name in _DEV_NAMES:
+            skipped.append(rel)
+            continue
+        out.append(rel)
+    return out
 
 
 def _secret_scan(rel: str, data: bytes) -> list[str]:
@@ -477,6 +505,18 @@ def collect(root: Path, *, require_uv_lock: bool = True) -> Collection:
         trees[rel] = _parse(root, rel)
     files.update(_local_helpers(root, trees, out.skipped))
 
+    resources = _resource_files(root, root / "agents", out.skipped)
+    for rel in resources:
+        _check_path(root, rel)
+        size = (root / rel).stat().st_size
+        if size > MAX_RESOURCE_BYTES:
+            raise BundleError(
+                "resource_too_large",
+                f"{rel}: {size} bytes is over the {MAX_RESOURCE_BYTES}-byte limit for a file "
+                "an agent reads; keep it outside agents/",
+            )
+    files.update(resources)
+
     for rel, tree in sorted(trees.items()):
         top_level = rel.count("/") == 1 and not PurePosixPath(rel).name.startswith("_")
         if top_level:
@@ -484,7 +524,10 @@ def collect(root: Path, *, require_uv_lock: bool = True) -> Collection:
 
     problems: list[str] = []
     for rel in sorted(files):
-        problems += _secret_scan(rel, (root / rel).read_bytes())
+        data = (root / rel).read_bytes()
+        if rel in resources and not is_text(data):
+            continue
+        problems += _secret_scan(rel, data)
     for rel, docs in sorted(documents.items()):
         for doc in docs:
             problems += [
