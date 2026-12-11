@@ -40,6 +40,10 @@ release below is the current one.
   still turns tracing off, ids included. See [Observability](docs/observability.md#7-configuration-reference).
 - **Schema migrations for your app's tables.** `migrations/*.sql` travel in a bundle (manifest key `migrations`), and
   `tuvl db migrate` applies the pending ones, each once, before a release starts. See [Migrations](docs/migrations.md).
+- **`tuvl iam` works on a bundle**: `tuvl iam --bundle app.tuvlpkg --verify-key … --env-file prod.env reset-admin <email>`
+  creates the administrator of an app that has no project folder, and a host can call
+  `tuvl.bundle.iam.reset_admin(prepared, env=…, email=…, password=…)` (or `tuvl.bundle.tasks.run`) without a CLI.
+  See [Bundles](docs/bundles.md#embedding-maintenance-tasks).
 
 ### Fixed
 

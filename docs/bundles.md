@@ -420,6 +420,33 @@ It takes the key options of `tuvl ship --format bundle` for the new seal (`--sig
 for the bundle it opens, writes nothing unless every check passes, and reads nothing from a `.env` file. `--json`
 names the original signer as `previous_signer_key_id`.
 
+### Embedding: maintenance tasks
+
+A host that holds a bundle and no project folder can run one task against the app's database, with no HTTP
+server: `tuvl.bundle.tasks.run` starts the bundle with `env` (as above), loads its configuration from the
+extracted folder, opens the primary datasource and Redis, hands `task` a session, then closes everything and
+removes the extracted folder, also when the task fails. No table is created.
+
+```python
+from tuvl.bundle import iam, tasks
+
+roles = await iam.reset_admin(prepared, env=env, email="admin@example.com", password=password)
+
+async def task(session):                      # any other work on the session
+    ...
+await tasks.run(prepared, env=env, task=task)
+```
+
+`prepared` is used up by the call. It is safe to call again in the same process with a new `prepare()`. When a
+Redis datasource is configured but cannot be reached the call raises `BundleError` (`redis_unreachable`) before
+the task runs, so a change never leaves the server's Redis copy stale. Errors name variables, never values.
+Pass the password in memory, not on a command line.
+
+The same from a shell, for people: `tuvl iam --bundle app.tuvlpkg --verify-key … --env-file prod.env reset-admin
+admin@example.com` (also `--decrypt-key`; the key rules are those of `serve app --bundle`, and `--bundle` and
+`--project-dir` exclude each other). The new password is read from stdin (twice) or `TUVL_IAM_NEW_PASSWORD`.
+`iam scopes list` reads the project folder and does not take `--bundle`.
+
 ## Test vector
 
 `tests/bundle/vectors/v1/` holds a fixed encrypted bundle for other implementations:
