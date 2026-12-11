@@ -44,6 +44,7 @@ release below is the current one.
   creates the administrator of an app that has no project folder, and a host can call
   `tuvl.bundle.iam.reset_admin(prepared, env=…, email=…, password=…)` (or `tuvl.bundle.tasks.run`) without a CLI.
   See [Bundles](docs/bundles.md#embedding-maintenance-tasks).
+- **A bundle carries the web UI `spec.ui.dir` names (`tuvl ship --ui DIR`/`--no-ui`), and a bundle app serves it on the API's origin** (`TUVL_SERVE_UI`); see [Bundles](docs/bundles.md#a-web-ui-in-the-bundle).
 
 ### Fixed
 

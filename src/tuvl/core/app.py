@@ -6,8 +6,8 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from importlib.metadata import version as pkg_version
 from typing import Any
 
-from fastapi import Depends, FastAPI
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi import Depends, FastAPI, Request
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 
 from tuvl.api.runs import router as runs_router
 from tuvl.core.api.admin_router import router as admin_router
@@ -272,6 +272,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     check_artifact_refs_at_boot()
 
     await _start_runtime(app)
+    from tuvl.api.webui import mount_ui
+
+    mount_ui(app)  # after the trigger routes: it warns about each UI file one of them answers
 
     # Cron scheduler for workflows declaring trigger.schedule.
     if settings.tuvl_scheduler_enabled:
@@ -451,7 +454,11 @@ def _meta_routes(app: FastAPI, system_in_docs: bool) -> None:
         response_model=None,
         include_in_schema=system_in_docs,
     )
-    async def root() -> RedirectResponse | dict[str, str]:
+    async def root(request: Request) -> Response | dict[str, str]:
+        web_ui = getattr(app.state, "web_ui", None)
+        if web_ui is not None:
+            page: Response = web_ui.page(request)
+            return page
         # Insight is mounted by ``tuvl.main`` (dev mode only) once ``tuvl_insight`` is importable.
         import importlib.util as _iutil
 

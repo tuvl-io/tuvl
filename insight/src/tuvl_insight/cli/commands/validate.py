@@ -275,6 +275,10 @@ def _validate_project_config(project_dir: Path, result: ValidateResult) -> None:
     if data is None:
         result.warn("config.yaml", "File is empty")
         return
+    from tuvl.bundle.ui import config_problems
+
+    for problem in config_problems(project_dir, data):
+        result.error("config.yaml", problem)
     if data.get("kind") != "ProjectConfig":
         result.error("config.yaml", f"Expected kind='ProjectConfig', got '{data.get('kind')}'")
         return

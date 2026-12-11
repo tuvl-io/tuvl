@@ -170,3 +170,75 @@ def test_the_apps_migrations_ship_in_apply_order(demo: Path, keys: dict[str, Pat
     assert result.manifest is not None
     assert [m["name"] for m in result.manifest["migrations"]] == ["0001_a.sql", "0002_b.sql"]
     assert result.files["migrations/0001_a.sql"] == b"SELECT 1;\n"
+
+
+def _web_ui(project: Path, folder: str = "ui", **files: str) -> None:
+    for rel, text in {
+        "index.html": "<p>app</p>",
+        "js/app.js": "1",
+        "serve.py": "dev",
+        **files,
+    }.items():
+        (project / folder / rel).parent.mkdir(parents=True, exist_ok=True)
+        (project / folder / rel).write_text(text)
+
+
+def _payload(out: dict, keys: dict[str, Path]) -> verifier.Verified:
+    return verifier.verify(
+        Path(out["output_path"]).read_bytes(),
+        verify_key=crypto.resolve_key(str(keys["sign_pub"]), what="v"),
+    )
+
+
+def test_the_web_ui_config_yaml_names_ships_and_no_ui_leaves_it_out(
+    demo: Path, keys: dict[str, Path]
+) -> None:
+    _web_ui(demo)
+    (demo / "config.yaml").write_text("kind: ProjectConfig\nspec:\n  ui:\n    dir: ui\n")
+    done = ship(demo, "--sign-key", str(keys["sign"]), "--no-encrypt")
+    assert done.exit_code == 0, done.output
+    assert "web UI: 2 files from ui/ under ui/" in done.output
+    done = ship(demo, "--sign-key", str(keys["sign"]), "--no-encrypt", "--json")
+    verified = _payload(json.loads(done.stdout), keys)
+    assert verified.manifest is not None and verified.manifest["ui"]["files"] == 2
+    assert [n for n in verified.files if n.startswith("ui/")] == ["ui/index.html", "ui/js/app.js"]
+    done = ship(demo, "--sign-key", str(keys["sign"]), "--no-encrypt", "--no-ui", "--json")
+    verified = _payload(json.loads(done.stdout), keys)
+    assert verified.manifest is not None and "ui" not in verified.manifest
+    assert not [n for n in verified.files if n.startswith("ui/")]
+
+
+def test_ui_picks_another_folder_and_its_mistakes_stop_the_ship(
+    demo: Path, keys: dict[str, Path]
+) -> None:
+    _web_ui(demo, "web", **{"api/x.js": "1"})
+    done = ship(demo, "--sign-key", str(keys["sign"]), "--no-encrypt", "--ui", "web", "--json")
+    assert done.exit_code == 1
+    assert json.loads(done.stdout)["error"]["code"] == "ui_reserved_path"
+    (demo / "web" / "api" / "x.js").unlink()
+    done = ship(demo, "--sign-key", str(keys["sign"]), "--no-encrypt", "--ui", "web", "--json")
+    assert done.exit_code == 0, done.output
+    assert _payload(json.loads(done.stdout), keys).manifest["ui"]["files"] == 2  # type: ignore[index]
+    (demo / "web" / "index.html").unlink()
+    done = ship(demo, "--sign-key", str(keys["sign"]), "--no-encrypt", "--ui", "web", "--json")
+    assert json.loads(done.stdout)["error"]["code"] == "ui_no_index"
+    done = ship(
+        demo, "--sign-key", str(keys["sign"]), "--no-encrypt", "--ui", "web", "--no-ui", "--json"
+    )
+    assert json.loads(done.stdout)["error"]["code"] == "ui_conflict"
+    done = runner.invoke(app, ["ship", "-d", str(demo), "--format", "image", "--ui", "web"])
+    assert done.exit_code == 2 and "--format bundle" in done.output
+
+
+@pytest.mark.parametrize(
+    ("ui", "message"),
+    [("../elsewhere", "without '..'"), ("missing", "no such folder"), ("{dir: 3}", "must name")],
+)
+def test_validate_checks_the_web_ui_setting(demo: Path, ui: str, message: str) -> None:
+    from tuvl_insight.cli.commands.validate import run_validation
+
+    if not ui.startswith("{"):
+        ui = f"{{dir: {ui}}}"
+    (demo / "config.yaml").write_text(f"kind: ProjectConfig\nspec:\n  ui: {ui}\n")
+    result, *_ = run_validation(demo, echo=False)
+    assert [i.message for i in result.errors if message in i.message], result.errors

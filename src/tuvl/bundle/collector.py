@@ -15,12 +15,12 @@ import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import yaml
 
-from tuvl.bundle import BundleError
+from tuvl.bundle import BundleError, ui
 
 RUNTIME_KINDS = frozenset(
     {
@@ -122,6 +122,8 @@ class Collection:
     files: list[str] = field(default_factory=list)
     #: ``migrations/*.sql`` in apply order
     migrations: list[str] = field(default_factory=list)
+    #: the web UI folder carried under ``ui/``
+    ui: ui.Selection | None = None
     code_agents: list[dict[str, Any]] = field(default_factory=list)
     workflows: list[str] = field(default_factory=list)
     models: list[str] = field(default_factory=list)
@@ -132,6 +134,8 @@ class Collection:
     skipped: list[str] = field(default_factory=list)
 
     def read(self, rel: str) -> bytes:
+        if self.ui is not None and rel.startswith(f"{ui.PREFIX}/"):
+            return (self.ui.source / rel[len(ui.PREFIX) + 1 :]).read_bytes()
         return (self.root / rel).read_bytes()
 
 
@@ -532,8 +536,16 @@ def _migrations(root: Path, skipped: list[str]) -> list[str]:
     return found
 
 
-def collect(root: Path, *, require_uv_lock: bool = True) -> Collection:
-    """The bundle's files and static summary; :class:`BundleError` on anything unsafe."""
+def collect(
+    root: Path,
+    *,
+    require_uv_lock: bool = True,
+    ui_dir: str | Path | Literal[False] | None = None,
+) -> Collection:
+    """The bundle's files and static summary; :class:`BundleError` on anything unsafe.
+
+    *ui_dir* is the web UI folder carried under ``ui/`` (relative to *root*): ``None`` takes ``spec.ui.dir`` from
+    config.yaml, ``False`` carries none."""
     root = root.resolve()
     out = Collection(root=root)
     files: set[str] = set()
@@ -620,6 +632,8 @@ def collect(root: Path, *, require_uv_lock: bool = True) -> Collection:
 
     _summarise(out, documents)
     out.files = sorted(files)
+    if ui_dir is not False:
+        _add_ui(out, ui_dir)
     return out
 
 
@@ -857,3 +871,34 @@ def project_info(root: Path) -> dict[str, str]:
         "version": str(project.get("version") or "0.0.0"),
         "python_requires": str(project.get("requires-python") or ""),
     }
+
+
+def _add_ui(out: Collection, ui_dir: str | Path | None) -> None:
+    if ui_dir is None:
+        named = ui.configured(out.root)
+        if named is None:
+            return
+        selection = ui.select(out.root, named)
+    else:
+        selection = ui.select(out.root, ui_dir, what="the web UI folder")
+    inside = selection.source.relative_to(out.root).as_posix()
+    for rel in out.files:
+        folded = rel.casefold()
+        if folded.split("/", 1)[0] == ui.PREFIX or folded.startswith(inside.casefold() + "/"):
+            raise BundleError(
+                "ui_path_conflict",
+                f"{rel}: the web UI comes from {inside}/ and goes under {ui.PREFIX}/, where no other "
+                "file of the bundle may be",
+            )
+    problems: list[str] = []
+    for rel in selection.files:
+        where = f"{inside}/{rel}"
+        if _is_secret_name(PurePosixPath(rel).name):
+            raise BundleError("denied_file", f"{where}: secret material never enters a bundle")
+        data = (selection.source / rel).read_bytes()
+        if ui.is_text(data):
+            problems += _secret_scan(where, data)
+    if problems:
+        raise BundleError("secret_found", "hardcoded credentials:\n  " + "\n  ".join(problems))
+    out.ui = selection
+    out.files = sorted([*out.files, *(f"{ui.PREFIX}/{rel}" for rel in selection.files)])

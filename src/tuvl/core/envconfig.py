@@ -165,6 +165,11 @@ ENGINE_CATALOG: dict[str, EnvVar] = dict(
             example="https://app.example.com",
         ),
         _v(
+            "TUVL_SERVE_UI",
+            "Serve the web UI a bundle carries on the API's origin; `false` when the host serves the files itself.",
+            default="true",
+        ),
+        _v(
             "TUVL_API_EXPOSE",
             "Comma-separated system route groups to mount: auth, iam, roles, admin, artifacts, system. Overrides `spec.api.expose`.",
         ),
