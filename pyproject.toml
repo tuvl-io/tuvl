@@ -53,6 +53,7 @@ dependencies = [
     "opentelemetry-exporter-otlp-proto-http>=1.42.0",
     "opentelemetry-instrumentation-fastapi>=0.63b0",
     "cronsim>=2.7",
+    "tzdata>=2026.6", # schedule time zones: the same names on every system, also where the OS has none
 ]
 
 [project.optional-dependencies]

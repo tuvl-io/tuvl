@@ -118,6 +118,7 @@ def manifest(
             "has_code_agents": bool(collection.code_agents),
             "code_agents": collection.code_agents,
             "workflows": collection.workflows,
+            "schedules": collection.schedules,
             "models": collection.models,
             "declared_env_vars": collection.env_vars,
             "declared_egress_hosts": collection.egress_hosts,

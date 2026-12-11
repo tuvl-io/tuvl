@@ -812,6 +812,8 @@ class Schedule(_Strict):
     enabled: bool = True
     #: The trigger input every scheduled run starts with; checked against ``trigger.input``.
     input: dict[str, JsonValue] = {}
+    #: The IANA time zone the cron is read in; unset: ``TUVL_SCHEDULE_TIMEZONE`` (UTC unless set).
+    timezone: str | None = None
 
     @field_validator("cron")
     @classmethod
@@ -819,12 +821,34 @@ class Schedule(_Strict):
         from cronsim import CronSim, CronSimError
 
         if len(value.split()) != 5:
-            raise ValueError("schedule must be a 5-field cron expression (UTC)")
+            raise ValueError(
+                "schedule must be a 5-field cron expression: minute hour day-of-month month day-of-week"
+            )
         try:
             CronSim(value, _dt.datetime(2026, 1, 1))
         except CronSimError as exc:
             raise ValueError(f"invalid cron expression {value!r}: {exc}") from exc
         return value
+
+    @field_validator("timezone")
+    @classmethod
+    def _zone(cls, value: str | None) -> str | None:
+        from tuvl.schedules import is_zone
+
+        if value is not None and not is_zone(value):
+            raise ValueError(
+                f"unknown time zone {value!r}: use an IANA name such as Europe/Berlin or Asia/Riyadh"
+            )
+        return value
+
+    @model_serializer(mode="wrap")
+    def _leave_the_default_out(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # The dump is what workflow_hash hashes: a key in every schedule's dump would change the hash of
+        # every scheduled workflow and fail the runs waiting on one with workflow_changed.
+        data: dict[str, Any] = handler(self)
+        if data.get("timezone") is None:
+            data.pop("timezone", None)
+        return data
 
 
 def _schedule_or_cron(schema: dict[str, Any]) -> None:

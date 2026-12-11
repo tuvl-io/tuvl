@@ -23,7 +23,7 @@ spec:
 ```yaml
 trigger:
   http: { path: /api/invoices, method: POST, public: false, sync_timeout: 30s, enabled: true }
-  schedule: { cron: "0 6 * * *", enabled: true, input: { region: eu } }   # UTC, 5 fields; "0 6 * * *" alone is shorthand
+  schedule: { cron: "0 6 * * *", enabled: true, input: { region: eu }, timezone: Europe/Berlin }   # 5 fields; "0 6 * * *" alone is shorthand
   mcp: { enabled: true }               # also expose the workflow as an MCP tool
   input: { order_id: uuid, note: "str?" }
 ```
@@ -32,6 +32,8 @@ trigger:
   `required_scope` / `required_group`.
 - A scheduled run starts with `schedule.input` (checked against `trigger.input`, V019): a required field with no value there can never run.
   `enabled: false` keeps the settings without mounting the route or the schedule. In `multi_tenant` mode `tenants: [..]` makes one run per tenant.
+- `timezone` (an IANA name) is the zone the cron is read in; without it `TUVL_SCHEDULE_TIMEZONE` (UTC unless set). A time that
+  does not exist that day (clocks go forward) fires at the first minute after the gap; one that exists twice fires once.
 - Cron fires once per slot across all workers. A scheduled run cannot carry a file (V019): a workflow that is both uploaded to and scheduled
   needs its `file` inputs optional (`file?`), or a separate scheduled workflow.
 

@@ -142,6 +142,7 @@ class Flow:
     method: str | None = None
     path: str | None = None
     schedule: str | None = None
+    schedule_timezone: str | None = None  # `schedule 0 9 * * * Asia/Riyadh`
     tool_only: bool = False  # `Trigger: tool` — only called as a loop's workflow tool
     mcp: bool = False  # `Trigger: … · mcp` — also exported as an MCP tool
     access: str | None = None  # "signed-in" | "public" | "group <g>"
@@ -315,7 +316,10 @@ def _flow_line(out: Structure, flow: Flow, n: int, line: str) -> None:
             if m:
                 flow.method, flow.path = m.group(1), m.group(2)
             elif part.startswith("schedule "):
-                flow.schedule = part[9:].strip()
+                cron = part[9:].strip()
+                if len(cron.split()) == 6:
+                    cron, flow.schedule_timezone = cron.rsplit(maxsplit=1)
+                flow.schedule = cron
             elif part == "tool":
                 flow.tool_only = True
             elif part == "mcp":

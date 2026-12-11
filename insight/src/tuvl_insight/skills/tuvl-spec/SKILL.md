@@ -45,9 +45,9 @@ Ends: default 201 · unknown_order 404 · rejected 200 · failed 500
 ## Grammar
 - Field: `` `name` (type; flags) `` — `string text integer numeric boolean uuid date timestamptz jsonb`,
   `enum: a | b`, `uuid → Model`; flags `required`, `unique`, `secure`, `default <v>`.
-- Trigger access is required: `signed-in`, `public` or `group <g>`; also `schedule <cron>` or `tool`
-  (a flow only a loop calls), and `mcp` when the workflow is also an MCP tool. `Ends:` always lists
-  `default` and `failed`.
+- Trigger access is required: `signed-in`, `public` or `group <g>`; also `schedule <cron>` (or
+  `schedule <cron> <zone>`, an IANA name such as `Asia/Riyadh`) or `tool` (a flow only a loop
+  calls), and `mcp` when the workflow is also an MCP tool. `Ends:` always lists `default` and `failed`.
 - Step parts, separated by ` · `: the engine, `in`, `out`, `budget` (`800 tok, 20s, 6 iterations,
   4 tool calls, retry 2`), `effect`, `expires`, `guardrails`, `tools:`. A long step continues on an
   indented `· …` line. `` `x`? `` marks an optional input, in a step's `in` part and on the `Input:` line

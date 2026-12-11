@@ -6,6 +6,8 @@ Public surface
 * ``tuvl.__version__`` — installed package version (via ``importlib.metadata``).
 * ``tuvl.tenancy`` — tenant-context API for multi-tenant deployments.
   See ``tuvl.tenancy.tenant_scope`` and ``MissingTenantContextError``.
+* ``tuvl.schedules`` — the fire times of a ``trigger.schedule`` in its time
+  zone, as UTC datetimes, for a host that wakes an app for its schedules.
 * ``tuvl.core.app`` — FastAPI application instance, exposed lazily so that
   importing ``tuvl`` for version metadata never triggers a full engine boot.
 * ``tuvl.agent`` / ``tuvl.Ctx`` — the 2.0 ``code`` agent decorator and its

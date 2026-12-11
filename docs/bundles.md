@@ -224,6 +224,8 @@ says the payload was not checked.
                      "function": "score_ticket", "file": "agents/score_ticket.py",
                      "is_async": true, "imports": ["decimal", "httpx", "tuvl"]}],
     "workflows": ["refund_flow"],
+    "schedules": [{"workflow": "refund_flow", "cron": "0 6 * * *", "timezone": "Europe/Berlin",
+                   "tenants": []}],
     "models": ["Order", "Refund"],
     "declared_env_vars": [{"name": "OPENAI_API_KEY", "secret": true, "required": true}],
     "declared_egress_hosts": ["api.openai.com", "api.stripe.com", "mcp.internal.example.com"],
@@ -267,6 +269,11 @@ says the payload was not checked.
 - `egress_vars`: one `{"var", "default_host"}` entry per variable that supplies a URL field, sorted by
   `var`. `default_host` is the host of the variable's default, or `null` when it has none. A host that
   builds an allow-list resolves each variable's deploy-time value and allows that host too.
+- `schedules`: the schedules that fire, one per workflow whose document and `trigger.schedule` are both enabled,
+  sorted by workflow: the `cron`, its `timezone` (`null` when the schedule names none and follows the deployment's
+  `TUVL_SCHEDULE_TIMEZONE`, UTC unless set) and the workflow's `tenants` (`multi_tenant` mode). A host computes the
+  fire times with `tuvl.schedules.upcoming` ([runtime](runtime.md#scheduler)); `prepared.schedules` returns the
+  list. A bundle from an engine without this key lists none: read it with a default, as every key here.
 - `data_points`: every resource the contracts name, for a host that provides them. Each document's `spec` is
   copied as written, and nothing is read from the environment. A string that is exactly one `${NAME}` or
   `${NAME:default}` becomes `{"var": "NAME", "default": "…"}` (no `default` without one), a string with no `${`

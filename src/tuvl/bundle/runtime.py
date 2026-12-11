@@ -477,6 +477,11 @@ class PreparedBundle:
         return list(self.manifest.get("runtime_summary", {}).get("egress_vars", []))
 
     @property
+    def schedules(self) -> list[dict[str, Any]]:
+        """``{workflow, cron, timezone, tenants}`` per schedule that fires; empty for a bundle that lists none."""
+        return list(self.manifest.get("runtime_summary", {}).get("schedules", []))
+
+    @property
     def agents(self) -> Mapping[str, Any]:
         """The pre-imported ``@agent`` functions, by name."""
         return MappingProxyType(self._registry)

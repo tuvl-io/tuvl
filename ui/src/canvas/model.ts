@@ -31,8 +31,8 @@ export function fileInputs(input: Record<string, string>): [string, boolean][] {
     .map(([k, t]) => [k, t.includes('list')])
 }
 
-/** `trigger.schedule`: a cron string, or `{cron, enabled, input}`. */
-export interface ScheduleView { cron: string; enabled: boolean; input: Record<string, unknown> }
+/** `trigger.schedule`: a cron string, or `{cron, enabled, input, timezone}`. */
+export interface ScheduleView { cron: string; enabled: boolean; input: Record<string, unknown>; timezone?: string }
 
 export const apiOn = (t: WorkflowView['trigger']) => !!t.http && t.http.enabled !== false
 
@@ -257,7 +257,12 @@ function scheduleView(raw: unknown): ScheduleView | undefined {
   if (typeof raw === 'string') return { cron: raw, enabled: true, input: {} }
   if (!raw || typeof raw !== 'object') return undefined
   const s = asRecord(raw)
-  return { cron: typeof s.cron === 'string' ? s.cron : '', enabled: s.enabled !== false, input: asRecord(s.input) }
+  return {
+    cron: typeof s.cron === 'string' ? s.cron : '',
+    enabled: s.enabled !== false,
+    input: asRecord(s.input),
+    timezone: typeof s.timezone === 'string' && s.timezone ? s.timezone : undefined,
+  }
 }
 
 /** Switch the API trigger on or off without losing its path, method or access settings. */
@@ -289,6 +294,10 @@ export function setSchedule(text: string, patch: Partial<ScheduleView>): string 
     if (patch.input !== undefined) {
       if (Object.keys(patch.input).length) doc.setIn([...at, 'input'], patch.input)
       else doc.deleteIn([...at, 'input'])
+    }
+    if (patch.timezone !== undefined) {
+      if (patch.timezone) doc.setIn([...at, 'timezone'], patch.timezone)
+      else doc.deleteIn([...at, 'timezone'])
     }
   })
 }

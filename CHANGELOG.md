@@ -47,6 +47,12 @@ release below is the current one.
 - **A bundle carries the web UI `spec.ui.dir` names (`tuvl ship --ui DIR`/`--no-ui`), and a bundle app serves it on the API's origin** (`TUVL_SERVE_UI`); see [Bundles](docs/bundles.md#a-web-ui-in-the-bundle).
 - **`tuvl deploy` sends a bundle to a cloud that takes one**: signed with your key (`--sign-key` or `TUVL_BUNDLE_SIGN_KEY`), encrypted to the cloud's, with the web UI inside; an approval covers its exact bytes and `--bundle FILE` deploys a kept one. Other clouds get the archive as before; see [Bundles](docs/bundles.md#deploying-to-a-tuvl-cloud).
 - **`tuvl check storage` tests the two behaviours that differ between S3-compatible services.** A create-only probe writes a key twice with `if_exists: fail` and expects a conflict (a service that ignores `If-None-Match` would overwrite), and a paging probe lists two keys with `limit: 1` and expects a cursor and the second key on the next page (a service that answers in the V1 form would cut lists short). A failed probe says what the service did and which feature is unsafe on it; both clean up their keys. `docs/storage.md` has a section for Oracle Cloud Infrastructure Object Storage (`provider: s3`).
+- **Scheduled workflows follow a time zone and can catch up after a late start.** `trigger.schedule.timezone` (an IANA
+  name; else `TUVL_SCHEDULE_TIMEZONE`, UTC unless set) is the zone the cron is read in, with daylight saving as Debian
+  cron has it; fire times, run triggers and logs stay in UTC, and without a zone nothing changes.
+  `TUVL_SCHEDULE_CATCH_UP_SECONDS` (0, off) makes a starting process run each schedule's latest slot, once, when it
+  passed at most that long ago. The bundle manifest lists the schedules (`runtime_summary.schedules`), and
+  `tuvl.schedules.upcoming()` gives a host the engine's own fire times. See [Runtime](docs/runtime.md#scheduler).
 
 ### Fixed
 

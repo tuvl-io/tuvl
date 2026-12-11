@@ -11,22 +11,34 @@ from tuvl.core.config import settings
 router = APIRouter()
 
 
-@router.get("/schedule/preview", summary="Validate a cron expression and list its next fire times")
-async def schedule_preview(cron: str, count: int = Query(default=5, ge=1, le=20)) -> dict[str, Any]:
+@router.get(
+    "/schedule/preview",
+    summary="Validate a cron expression and time zone and list the next fire times (UTC)",
+)
+async def schedule_preview(
+    cron: str, count: int = Query(default=5, ge=1, le=20), timezone: str | None = None
+) -> dict[str, Any]:
     from cronsim import CronSimError
 
-    from tuvl.core.engine.scheduler import upcoming
+    from tuvl.core.engine.scheduler import effective_zone, upcoming
+    from tuvl.schedules import is_zone
 
     if len(cron.split()) != 5:
         return {
             "ok": False,
             "error": "Cron needs 5 fields: minute hour day-of-month month day-of-week",
         }
+    zone = effective_zone(timezone.strip() if timezone else None)
+    if not is_zone(zone):
+        return {
+            "ok": False,
+            "error": f"unknown time zone {zone!r}: use an IANA name such as Europe/Berlin",
+        }
     try:
-        fires = upcoming(cron, count)
+        fires = upcoming(cron, count, timezone=zone)
     except CronSimError as exc:
         return {"ok": False, "error": f"invalid cron expression: {exc}"}
-    return {"ok": True, "next": [t.isoformat() for t in fires]}
+    return {"ok": True, "timezone": zone, "next": [t.isoformat() for t in fires]}
 
 
 @router.get(
@@ -71,13 +83,15 @@ async def schedules() -> dict[str, Any]:
                     "status": row.status,
                     "at": row.created_at.isoformat(),
                 }
+        zone = scheduler.effective_zone(schedule.timezone)
         out.append(
             {
                 "workflow": name,
                 "cron": schedule.cron,
+                "timezone": zone,
                 "enabled": schedule.enabled,
                 "firing": name in firing,
-                "next": [t.isoformat() for t in scheduler.upcoming(schedule.cron, 3)]
+                "next": [t.isoformat() for t in scheduler.upcoming(schedule.cron, 3, timezone=zone)]
                 if name in firing
                 else [],
                 "tenants": list(doc.spec.trigger.tenants),
@@ -86,6 +100,10 @@ async def schedules() -> dict[str, Any]:
             }
         )
     return {
-        "scheduler": {"enabled": settings.tuvl_scheduler_enabled, "multi_tenant": multi_tenant},
+        "scheduler": {
+            "enabled": settings.tuvl_scheduler_enabled,
+            "multi_tenant": multi_tenant,
+            "timezone": scheduler.effective_zone(None),
+        },
         "workflows": out,
     }
