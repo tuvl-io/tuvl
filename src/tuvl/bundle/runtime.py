@@ -30,7 +30,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
-from tuvl.bundle import BundleError, crypto, verifier
+from tuvl.bundle import BundleError, crypto, ui, verifier
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -491,6 +491,11 @@ class PreparedBundle:
         """``[{"name", "sha256"}]`` of the bundle's ``migrations/*.sql``, in apply order; the files
         are in ``extract_dir / "migrations"``. Empty for a bundle without them."""
         return [dict(entry) for entry in self.manifest.get("migrations", [])]
+
+    @property
+    def ui_dir(self) -> Path | None:
+        """The extracted web UI (the manifest's ``ui`` entry), or ``None`` when the bundle carries none."""
+        return None if ui.from_manifest(self.manifest) is None else self.extract_dir / ui.PREFIX
 
     def cleanup(self) -> None:
         """Undo the imports and remove the extraction directory if this runtime created it."""

@@ -331,6 +331,8 @@ class Settings(BaseSettings):
     # (auth, runs, admin, artifacts, system); TUVL_API_DOCS is off | workflows | all.
     tuvl_api_expose: str | None = None
     tuvl_api_docs: str | None = None
+    #: Serve the web UI a bundle carries on the API's origin; off for a host that serves the files itself.
+    tuvl_serve_ui: bool = True
     # Browser origins allowed to call the API (comma-separated, e.g. "https://app.example.com").
     # Overrides spec.api.cors_origins; unset defers to the YAML, and none means no CORS headers.
     tuvl_cors_origins: str | None = None

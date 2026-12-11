@@ -2,7 +2,8 @@
 
 The cloud serves the files as they are, to anyone, so the archive is made carefully: only regular files, nothing hidden (so no ``.env`` or ``.git``), none of
 the development helpers a UI folder usually holds (``serve.py``, ``tests``, ``specs``, ``node_modules``), the same bytes for the same files, and ``index.html``
-at the top. The cloud checks the archive again; these checks only fail early, on your machine.
+at the top. The cloud checks the archive again; these checks only fail early, on your machine. Which files go is
+decided in ``tuvl.bundle.ui``, which a bundle's web UI uses too.
 """
 
 from __future__ import annotations
@@ -12,9 +13,10 @@ import io
 import tarfile
 from pathlib import Path
 
+from tuvl.bundle.ui import collect
+
 MAX_BYTES = 32 * 1024 * 1024
 MAX_FILES = 5000
-SKIP_NAMES = frozenset({"serve.py", "tests", "specs", "__pycache__", "node_modules", "Thumbs.db"})
 
 
 class UiError(Exception):
@@ -29,26 +31,6 @@ def find_ui_dir(project_dir: Path, explicit: Path | None) -> Path | None:
         return explicit
     guess = project_dir / "ui"
     return guess if (guess / "index.html").is_file() else None
-
-
-def collect(root: Path) -> tuple[list[Path], list[str]]:
-    """(files to send relative to *root*, names left out)."""
-    files: list[Path] = []
-    skipped: set[str] = set()
-    for path in sorted(root.rglob("*")):
-        rel = path.relative_to(root)
-        if any(part.startswith(".") for part in rel.parts):
-            skipped.add(rel.parts[0] if rel.parts[0].startswith(".") else "hidden files")
-            continue
-        if any(part in SKIP_NAMES for part in rel.parts):
-            skipped.add(next(part for part in rel.parts if part in SKIP_NAMES))
-            continue
-        if path.is_symlink():
-            skipped.add("links")
-            continue
-        if path.is_file():
-            files.append(rel)
-    return files, sorted(skipped)
 
 
 def package(root: Path) -> tuple[bytes, int, list[str]]:
