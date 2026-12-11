@@ -337,6 +337,11 @@ class PreparedBundle:
         return list(self.manifest.get("runtime_summary", {}).get("declared_egress_hosts", []))
 
     @property
+    def data_points(self) -> dict[str, Any]:
+        """``runtime_summary.data_points``; empty for a bundle built before they were listed."""
+        return dict(self.manifest.get("runtime_summary", {}).get("data_points", {}))
+
+    @property
     def agents(self) -> Mapping[str, Any]:
         """The pre-imported ``@agent`` functions, by name."""
         return MappingProxyType(self._registry)

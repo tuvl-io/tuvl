@@ -10,6 +10,16 @@ release below is the current one.
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- **A bundle names every resource the app needs.** `bundle-manifest.json` lists its datasources, stores, models,
+  vector use, federation providers, MCP servers and webhooks under `runtime_summary.data_points`, each value as
+  written (a literal, or the `${VAR}` that holds it; for a secret only the variable names, never a value), so a host
+  can provide them without reading the YAML. `manifest_version` stays `1`. See
+  [Bundles](docs/bundles.md#bundle-manifestjson).
+
 ## [2.2.0] — 2026-12-10
 
 **The 2.2 release: one tuvl application can be the sign-in for all the others, a project can ship as one signed and

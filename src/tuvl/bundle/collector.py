@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import fnmatch
+import functools
 import hashlib
 import os
 import re
@@ -118,6 +119,7 @@ class Collection:
     models: list[str] = field(default_factory=list)
     env_vars: list[dict[str, Any]] = field(default_factory=list)
     egress_hosts: list[str] = field(default_factory=list)
+    data_points: dict[str, Any] = field(default_factory=dict)
     skipped: list[str] = field(default_factory=list)
 
     def read(self, rel: str) -> bytes:
@@ -549,6 +551,168 @@ def _summarise(out: Collection, documents: dict[str, list[dict[str, Any]]]) -> N
     out.egress_hosts = sorted(hosts)
     out.workflows = sorted(workflows)
     out.models = sorted(models)
+    out.data_points = _data_points(documents)
+
+
+_VECTOR_KINDS = frozenset(
+    {"EmbeddingConfig", "EmbeddingRegistry", "CollectionConfig", "CollectionRegistry"}
+)
+
+
+@functools.cache
+def _point_secret_keys() -> frozenset[str]:
+    from tuvl.storage.spec import SECRET_FIELDS
+
+    return _SECRET_KEYS | frozenset(SECRET_FIELDS)
+
+
+def _as_written(node: Any, secret: bool = False) -> Any:
+    """*node* with every string as written: a literal, ``{"var", "default"}`` for one ``${VAR}``, or
+    ``{"template"}``. Under a secret key only variable names are written, never a value or a default:
+    ``{"var", "optional"}``, ``{"vars"}`` for text mixed with references, ``{"literal": true}`` otherwise."""
+    if isinstance(node, dict):
+        keys = _point_secret_keys()
+        return {str(k): _as_written(v, secret or str(k).lower() in keys) for k, v in node.items()}
+    if isinstance(node, list):
+        return [_as_written(item, secret) for item in node]
+    if node is None or isinstance(node, bool) or node == "":
+        return node
+    if isinstance(node, int | float):
+        return {"literal": True} if secret else node
+    text = str(node)
+    refs = list(_ENV_REF.finditer(text))
+    if len(refs) == 1 and refs[0].group(0) == text:
+        point: dict[str, Any] = {"var": refs[0].group(1)}
+        default = refs[0].group(2)
+        if default is not None:
+            point.update({"optional": True} if secret else {"default": default[1:]})
+        return point
+    if secret:
+        return {"vars": sorted({m.group(1) for m in refs})} if refs else {"literal": True}
+    return {"template": text} if "${" in text else text
+
+
+def _model_point(name: str, kind: str, spec: dict[str, Any]) -> dict[str, Any]:
+    from tuvl.llm.routes import KEYLESS, PROVIDERS, split_model
+
+    model = spec.get("model")
+    provider = None
+    if isinstance(model, str) and model:
+        if isinstance(spec.get("provider"), str) and spec["provider"] and "/" not in model:
+            model = f"{spec['provider']}/{model}"
+        provider = PROVIDERS.get(split_model(model)[0])
+    key_env = host = None
+    if provider is not None:
+        if provider.key_env and provider.name not in KEYLESS and not spec.get("api_key"):
+            key_env = provider.key_env
+        if not spec.get("api_base"):
+            host = _host(provider.base_url)
+    return {
+        "name": name,
+        "kind": kind,
+        "spec": _as_written(spec),
+        "key_env": key_env,
+        # an endpoint built from the environment (bedrock's region, vertex_ai's location) has no fixed host
+        "default_host": host if host and "{" not in host else None,
+    }
+
+
+def _mcp_refs(node: Any) -> set[str]:
+    """Artifact names a workflow reaches as an MCP server: ``tool.server`` and loop ``tools[].mcp``."""
+    names: set[str] = set()
+    stack = [node]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            ref = item.get("server") if item.get("use") == "mcp" else item.get("mcp")
+            if isinstance(ref, str) and ref.startswith("artifact://"):
+                names.add(ref.removeprefix("artifact://").partition("@")[0])
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+    return names
+
+
+def _mapping(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _mappings(value: Any) -> list[dict[str, Any]]:
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def _data_points(documents: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
+    """The resources the contracts name, for a host to provide; nothing is read from the environment."""
+    datasources: list[dict[str, Any]] = []
+    stores: list[dict[str, Any]] = []
+    models: list[dict[str, Any]] = []
+    federation: list[dict[str, Any]] = []
+    servers: list[dict[str, Any]] = []
+    webhooks: list[dict[str, Any]] = []
+    reached: set[str] = set()
+    vector: dict[str, Any] = {"needed": False, "datasource": ""}
+    for rel, docs in sorted(documents.items()):
+        for doc in docs:
+            if doc.get("enabled") is False:
+                continue
+            kind = doc.get("kind")
+            meta, spec = _mapping(doc.get("metadata")), _mapping(doc.get("spec"))
+            name = str(meta.get("name") or "")
+            if kind in ("DataSource", "RedisConfig"):
+                datasources.append(
+                    {
+                        "name": name,
+                        "kind": kind,
+                        "type": _as_written(spec.get("type", "")),
+                        "primary": bool(meta.get("primary")),
+                        "spec": _as_written(spec),
+                    }
+                )
+            elif kind == "Storage":
+                stores.append(
+                    {
+                        "name": name,
+                        "provider": _as_written(spec.get("provider", "")),
+                        "spec": _as_written(spec),
+                    }
+                )
+            elif kind in ("AgentModel", "EmbeddingConfig"):
+                models.append(_model_point(name, kind, spec))
+            elif kind == "EmbeddingRegistry":
+                models += [
+                    _model_point(str(entry.get("name") or ""), kind, entry)
+                    for entry in _mappings(spec.get("embeddings"))
+                ]
+            elif kind == "FederationProvider":
+                federation.append({"name": name, "spec": _as_written(spec)})
+            elif kind == "Artifact" and spec.get("type") == "mcp":
+                transport = "stdio" if spec.get("transport") == "stdio" else "sse"
+                servers.append({"name": name, "transport": transport, "spec": _as_written(spec)})
+            elif kind == "Workflow":
+                reached |= _mcp_refs(spec)
+                webhooks += [
+                    {
+                        "workflow": name,
+                        "name": str(hook.get("name") or ""),
+                        "url": _as_written(hook.get("url", "")),
+                    }
+                    for hook in _mappings(spec.get("webhooks"))
+                ]
+            elif kind == "ProjectConfig" and rel == "config.yaml":
+                vector["datasource"] = str(spec.get("vector_datasource") or "")
+            if kind in _VECTOR_KINDS:
+                vector["needed"] = True
+    return {
+        "datasources": sorted(datasources, key=lambda p: (p["name"], p["kind"])),
+        "stores": sorted(stores, key=lambda p: p["name"]),
+        "models": sorted(models, key=lambda p: (p["name"], p["kind"])),
+        "vector": vector,
+        "federation": sorted(federation, key=lambda p: p["name"]),
+        "mcp_servers": sorted(
+            (s for s in servers if s["name"] in reached), key=lambda p: p["name"]
+        ),
+        "webhooks": sorted(webhooks, key=lambda p: (p["workflow"], p["name"])),
+    }
 
 
 def project_info(root: Path) -> dict[str, str]:
