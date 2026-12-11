@@ -1,4 +1,5 @@
 import os
+import re
 from collections.abc import Mapping
 from functools import cached_property
 from pathlib import Path
@@ -6,7 +7,7 @@ from typing import Any, Literal
 from urllib.parse import quote_plus
 
 import yaml
-from pydantic import computed_field
+from pydantic import computed_field, field_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 from tuvl.core import env as runtime_env
@@ -26,6 +27,9 @@ if not _HOSTED:
 
 #: The values of ``TUVL_ENV`` the engine knows; any other is treated as not production.
 KNOWN_ENVS = ("production", "development", "test", "staging")
+
+
+_REDIS_KEY_PREFIX_RE = re.compile(r"[A-Za-z0-9_.:-]{0,63}:")
 
 
 class Settings(BaseSettings):
@@ -228,6 +232,20 @@ class Settings(BaseSettings):
     # every worker either way.  Set this to ``true`` in production to fail the boot
     # if a configured Redis datasource is unreachable, instead of using the database.
     tuvl_require_redis: bool = False
+    #: Start of every key tuvl writes to Redis (``<prefix>blacklist:``, ``<prefix>sessions-ended:``,
+    #: ``<prefix>oauth_state:``, ``<prefix>oauth_device:``). A Redis user limited to ``acme:*`` needs
+    #: ``acme:tuvl:``. The default keeps the keys a running deployment already holds.
+    tuvl_redis_key_prefix: str = "tuvl:"
+
+    @field_validator("tuvl_redis_key_prefix")
+    @classmethod
+    def _redis_key_prefix_ok(cls, value: str) -> str:
+        if not _REDIS_KEY_PREFIX_RE.fullmatch(value):
+            raise ValueError(
+                "TUVL_REDIS_KEY_PREFIX must be 1 to 64 characters of letters, digits, '_', '-', '.' "
+                "and ':', and end with ':'"
+            )
+        return value
 
     # In-process cron scheduler for workflows with ``trigger.schedule``.
     # Single-fire across workers is enforced via Postgres advisory locks.

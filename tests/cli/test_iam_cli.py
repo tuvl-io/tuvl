@@ -386,3 +386,29 @@ def test_a_redis_that_is_configured_but_unreachable_stops_the_command(db, monkey
     result = iam("roles", "list")
     assert result.exit_code == 1
     assert "Redis datasource is configured" in result.output
+
+
+def test_ending_sessions_writes_under_the_redis_key_prefix(db, monkeypatch):
+    import tuvl.core.infra.redis as redis_infra
+
+    class Redis:
+        def __init__(self) -> None:
+            self.keys: list[str] = []
+
+        async def set(self, key, value, ex=None) -> None:
+            self.keys.append(key)
+
+        async def aclose(self) -> None:
+            return None
+
+    fake = Redis()
+
+    async def connect() -> None:
+        monkeypatch.setattr(redis_infra, "_redis_client", fake)
+        monkeypatch.setattr(redis_infra, "_redis_available", True)
+
+    monkeypatch.setattr(redis_infra, "init_redis", connect)
+    monkeypatch.setattr(settings, "tuvl_redis_key_prefix", "acme:tuvl:")
+    assert iam("users", "create", "wes@example.com", "--no-password").exit_code == 0
+    assert iam("users", "disable", "wes@example.com").exit_code == 0
+    assert fake.keys and all(k.startswith("acme:tuvl:sessions-ended:") for k in fake.keys)

@@ -381,6 +381,29 @@ async def test_start_reads_only_the_given_environment(
     assert not prepared.extract_dir.exists()
 
 
+async def test_the_redis_key_prefix_is_the_one_given_at_start(prepared: Any) -> None:
+    from tuvl.core.config import settings
+    from tuvl.core.infra.redis import redis_key
+
+    assert redis_key("blacklist:", "j") == "tuvl:blacklist:j"
+    running = prepared.start(env=runtime_env(TUVL_REDIS_KEY_PREFIX="acme:tuvl:"))
+    try:
+        assert settings.tuvl_redis_key_prefix == "acme:tuvl:"
+        assert redis_key("blacklist:", "j") == "acme:tuvl:blacklist:j"
+    finally:
+        await running.close()
+    assert redis_key("blacklist:", "j") == "tuvl:blacklist:j"
+
+
+async def test_a_bad_redis_key_prefix_stops_the_start_naming_it_without_the_value(
+    prepared: Any,
+) -> None:
+    with pytest.raises(BundleError) as caught:
+        prepared.start(env=runtime_env(TUVL_REDIS_KEY_PREFIX="no-colon-secret"))
+    assert "TUVL_REDIS_KEY_PREFIX" in str(caught.value)
+    assert "no-colon-secret" not in str(caught.value)
+
+
 async def test_a_bundle_does_not_see_the_cached_oidc_rsa_key(
     bundle_file: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

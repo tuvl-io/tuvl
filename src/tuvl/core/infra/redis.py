@@ -79,6 +79,16 @@ def redis_url_target(url: str) -> tuple[str, int, int]:
     return parts.hostname or "localhost", parts.port or 6379, int(db_path or 0)
 
 
+def redis_key(kind: str, ident: str) -> str:
+    """The key for *ident* of *kind* under ``TUVL_REDIS_KEY_PREFIX``.
+
+    Read on every call: a bundle swaps the settings after import.
+    """
+    from tuvl.core.config import settings
+
+    return f"{settings.tuvl_redis_key_prefix}{kind}{ident}"
+
+
 def redis_configured() -> bool:
     """Whether the project declares a ``type: redis`` datasource (reachable or not)."""
     return bool(_redis_entries())

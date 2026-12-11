@@ -29,13 +29,14 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from tuvl.core.config import settings
+from tuvl.core.infra.redis import redis_key as _key
 from tuvl.core.logger import logger
 
 if TYPE_CHECKING:
     from sqlmodel.ext.asyncio.session import AsyncSession
 
-_REDIS_KEY_PREFIX = "tuvl:blacklist:"
-_SESSIONS_KEY_PREFIX = "tuvl:sessions-ended:"
+_REVOKED_KEY = "blacklist:"
+_SESSIONS_KEY = "sessions-ended:"
 _CACHE_LIMIT = 10_000
 #: what a read or write answers when a dev-mode process has no primary datasource to ask
 _SKIPPED: Any = object()
@@ -191,7 +192,7 @@ class TokenBlacklist:
         ident, exp = _identity(token, claims)
         if self._use_redis():
             ttl = max(1, int(exp - time.time())) if exp is not None else ttl_seconds
-            await self._redis().set(f"{_REDIS_KEY_PREFIX}{ident}", "1", ex=ttl)
+            await self._redis().set(_key(_REVOKED_KEY, ident), "1", ex=ttl)
             return
 
         async def write(s: AsyncSession) -> None:
@@ -228,7 +229,7 @@ class TokenBlacklist:
         mark lives as long as a token can (*ttl_seconds*; ``None``: tokens never expire, so neither does it)."""
         now_ms = int(time.time() * 1000)
         if self._use_redis():
-            await self._redis().set(f"{_SESSIONS_KEY_PREFIX}{user_id}", str(now_ms), ex=ttl_seconds)
+            await self._redis().set(_key(_SESSIONS_KEY, user_id), str(now_ms), ex=ttl_seconds)
             return
 
         async def write(s: AsyncSession) -> None:
@@ -266,8 +267,8 @@ class TokenBlacklist:
         sub = str(claims.get("sub", ""))
         issued_ms = int(float(claims.get("iat", 0)) * 1000)
         if self._use_redis():
-            keys = [f"{_REDIS_KEY_PREFIX}{i}" for i in _identities(token, claims)]
-            *revoked, ended = await self._redis().mget([*keys, f"{_SESSIONS_KEY_PREFIX}{sub}"])
+            keys = [_key(_REVOKED_KEY, i) for i in _identities(token, claims)]
+            *revoked, ended = await self._redis().mget([*keys, _key(_SESSIONS_KEY, sub)])
             return _refusal(
                 any(found is not None for found in revoked),
                 int(ended) if ended is not None else None,
@@ -314,7 +315,7 @@ class TokenBlacklist:
     async def is_revoked(self, token: str, claims: Mapping[str, Any] | None = None) -> bool:
         idents = _identities(token, claims)
         if self._use_redis():
-            stored = await self._redis().mget([f"{_REDIS_KEY_PREFIX}{i}" for i in idents])
+            stored = await self._redis().mget([_key(_REVOKED_KEY, i) for i in idents])
             return any(value is not None for value in stored)
 
         async def read(s: AsyncSession) -> bool:
@@ -332,7 +333,7 @@ class TokenBlacklist:
     async def sessions_ended_at(self, user_id: str) -> int | None:
         """When *user_id*'s sessions were last ended (epoch ms), or ``None``."""
         if self._use_redis():
-            value = await self._redis().get(f"{_SESSIONS_KEY_PREFIX}{user_id}")
+            value = await self._redis().get(_key(_SESSIONS_KEY, user_id))
             return int(value) if value is not None else None
 
         async def read(s: AsyncSession) -> int | None:
