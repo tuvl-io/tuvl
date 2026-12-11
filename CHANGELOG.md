@@ -10,7 +10,31 @@ release below is the current one.
 
 ---
 
-## [Unreleased]
+## [2.3.0-beta.1] — 2026-12-11
+
+**A beta of 2.3.0: what a host needs to run a signed bundle with its own resources.** `tuvl` and `tuvl-insight`
+release together as `2.3.0b1`. Install it by pinning both packages (a plain `pip install tuvl` keeps 2.2.0). A bundle
+now lists every resource the app needs (datasources, stores, models, outbound hosts, schedules) and carries the app's
+migrations, the files its code agents read and its web UI. A host can supply those resources at start, re-seal a
+verified bundle for its own workers, run IAM tasks and migrations on it without a project folder, route webhooks
+through an outbound proxy and ask the app when it may sleep. `tuvl deploy` sends a bundle to a cloud that takes one.
+A project that uses none of this sees no change: every new setting defaults to today's behaviour.
+
+```bash
+uv tool install "tuvl[standard]==2.3.0b1"         # the CLI and Insight
+pip install "tuvl[standard]==2.3.0b1"             # or into an environment
+pip install "tuvl==2.3.0b1"                       # the production engine only
+```
+
+**Read before upgrading from 2.2.0:**
+
+- Run `tuvl generate lock` once after the upgrade: the lock records the tuvl version, and V024 stops `tuvl ship` until
+  it matches.
+- `tuvl ship --format bundle` now also packs the non-Python files under `agents/` (see Fixed). A file there over 5 MiB
+  stops the ship with `resource_too_large`: keep large files out of `agents/`.
+- `tzdata` is a new dependency of `tuvl`, so schedule time zones resolve the same way on every system.
+- `tuvl deploy` to a cloud that accepts bundles sends a bundle and needs your signing key (`--sign-key` or
+  `TUVL_BUNDLE_SIGN_KEY`). A cloud that does not accept bundles gets the archive as before.
 
 ### Added
 
@@ -70,7 +94,7 @@ release below is the current one.
 - `tuvl dev` reloads after the first store saved from Insight, every time: it creates the project's `storage/` folder
   at start, so the file watcher already watches the folder the first save writes into (on Linux a file created
   together with its new folder could go unseen).
-- `tuvl ship` bundles the non-Python files under `agents/` (fonts, templates), which code agents read through
+- **`tuvl ship` bundles the non-Python files under `agents/`** (fonts, templates), which code agents read through
   `__file__`; they are hashed in `file_hashes`, text files are scanned for credentials, and one file may be at most
   5 MiB. See [Bundles](docs/bundles.md#what-enters-the-payload).
 - **`TUVL_REDIS_KEY_PREFIX` sets the start of every key tuvl writes to Redis** (default `tuvl:`, the keys of today), so a Redis user
@@ -1076,7 +1100,7 @@ Upgrading from 2.1.0b2: nothing in your YAML changes. In a project created by `t
 
 - The `tuvl` help screen no longer lists `deploy` as "coming soon", and the `tuvl-ship` agent skill, the CLI reference and `docs/cli.md` describe
   the working command.
-- Needs a tuvl cloud with the client gateway (cloud.tuvl.io, the `tuvl-app-host` platform). A cloud's operator makes client tokens in its console.
+- Needs a tuvl cloud with the client gateway (such as cloud.tuvl.io). A cloud's operator makes client tokens in its console.
   Custom domains of your own (`app.acme.com`) are not supported yet.
 
 ---

@@ -395,7 +395,9 @@ def test_a_failed_verification_exits_1(
     monkeypatch.setattr(upgrade_apply, "_which", lambda name: f"/fake/{name}")
     project = make(sample, tmp_path, HERE)
     lock = project / "tuvl.lock"
-    lock.write_text(lock.read_text().replace("tuvl: 2.2.0", "tuvl: 2.1.1"))
+    text = lock.read_text()
+    assert f"tuvl: {HERE}" in text
+    lock.write_text(text.replace(f"tuvl: {HERE}", "tuvl: 2.1.1"))
     git_repo(project)
     done = runner.invoke(
         app, ["upgrade", "project", "-d", str(project), "--to", HERE, "--yes", "--json"]
