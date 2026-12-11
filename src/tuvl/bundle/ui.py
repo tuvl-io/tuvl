@@ -39,7 +39,6 @@ RESERVED = frozenset(
         "registry",
     }
 )
-_SNIFF_BYTES = 8192
 
 
 def collect(root: Path) -> tuple[list[Path], list[str]]:
@@ -151,17 +150,6 @@ def select(project_dir: Path, value: str | Path, *, what: str = "spec.ui.dir") -
             f"{', '.join('/' + t for t in taken)} itself; move those files",
         )
     return Selection(source=source, files=files, skipped=tuple(skipped))
-
-
-def is_text(data: bytes) -> bool:
-    """UTF-8 without a NUL byte early on; only text is scanned for credentials."""
-    if b"\0" in data[:_SNIFF_BYTES]:
-        return False
-    try:
-        data.decode("utf-8")
-    except UnicodeDecodeError:
-        return False
-    return True
 
 
 def manifest_entry(hashes: Mapping[str, str]) -> dict[str, Any]:

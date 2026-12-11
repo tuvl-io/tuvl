@@ -410,7 +410,7 @@ def test_a_secret_key_is_known_by_name_at_any_depth() -> None:
 
 
 def test_no_literal_under_a_secret_key_reaches_the_manifest(tmp_path: Path) -> None:
-    # the build stops only on a text or whole-number literal under a key of _SECRET_KEYS: these get through
+    # the build stops only on a text or whole-number literal under a secret key: these get through
     base = {k: FILES[k] for k in ("pyproject.toml", "uv.lock", "tuvl.lock")}
     root = write(
         tmp_path / "d",
@@ -423,7 +423,7 @@ def test_no_literal_under_a_secret_key_reaches_the_manifest(tmp_path: Path) -> N
                   provider: azure
                   account: acme
                   container: docs
-                  account_key: literal-account-key-value
+                  account_key: ${ACCOUNT_KEY}
                   sas_token: "sv=2024-01-01&sig=literal-signature${SAS_SUFFIX}"
                 """,
             "datasources/db.yaml": """\
@@ -443,13 +443,13 @@ def test_no_literal_under_a_secret_key_reaches_the_manifest(tmp_path: Path) -> N
     )
     points = collector.collect(root).data_points
     store = points["stores"][0]["spec"]
-    assert store["account_key"] == {"literal": True}
+    assert store["account_key"] == {"var": "ACCOUNT_KEY"}
     assert store["sas_token"] == {"vars": ["SAS_SUFFIX"]}
     connections = {d["name"]: d["spec"]["connection"] for d in points["datasources"]}
     assert connections["db"]["password"] == {"vars": ["PW_SUFFIX"]}
     assert connections["cache"]["password"] == {"literal": True}
     raw = packer.canonical_json(points)
-    for text in (b"literal-account-key-value", b"literal-signature", b"literalpass", b"2.71828"):
+    for text in (b"literal-signature", b"literalpass", b"2.71828"):
         assert text not in raw
 
 

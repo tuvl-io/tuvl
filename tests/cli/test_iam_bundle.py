@@ -12,6 +12,7 @@ from typing import Any
 
 import asyncpg
 import pytest
+from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlmodel import SQLModel
@@ -362,3 +363,44 @@ async def test_a_failing_task_still_closes_everything(
     with pytest.raises(RuntimeError, match="task failed"):
         await tasks.run(prepared, env=runtime_env(database), task=boom)
     assert not folder.exists() and runtime._running is None
+
+
+async def test_a_task_runs_on_the_database_the_host_resources_name(
+    bundle: Path, database: str, restored_registries: None
+) -> None:
+    from tests.bundle.test_bundle_runtime import _admin_connection, runtime_env
+
+    other = f"{database}_host"
+    admin = await _admin_connection()
+    await admin.execute(f'CREATE DATABASE "{other}"')
+    try:
+        real = runtime_env(database)
+        resources = {
+            "datasources": {
+                "main": {
+                    "connection": {
+                        "host": real["POSTGRES_HOST"],
+                        "port": int(real["POSTGRES_PORT"]),
+                        "database": other,
+                        "username": real["POSTGRES_USER"],
+                        "password": "${HOST_DB_PASSWORD}",
+                    }
+                }
+            }
+        }
+        env = {k: v for k, v in real.items() if not k.startswith("POSTGRES_")}
+        env["HOST_DB_PASSWORD"] = real["POSTGRES_PASSWORD"]
+        seen: list[str] = []
+
+        async def current(session: Any) -> None:
+            seen.append((await session.exec(text("SELECT current_database()"))).scalar_one())
+
+        await tasks.run(_prepare(bundle), env=env, task=current, resources=resources)
+        assert seen == [other]
+
+        seen.clear()
+        await tasks.run(_prepare(bundle), env=runtime_env(database), task=current)
+        assert seen == [database]
+    finally:
+        await admin.execute(f'DROP DATABASE IF EXISTS "{other}" WITH (FORCE)')
+        await admin.close()

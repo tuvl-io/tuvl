@@ -30,6 +30,7 @@ from tuvl.bundle import (
     SIGNATURE_NAME,
     BundleError,
     crypto,
+    ui,
 )
 
 _BLOCK = 512
@@ -267,6 +268,7 @@ def read_payload(content: bytes) -> tuple[dict[str, Any], dict[str, bytes]]:
     for name, data in files.items():
         if hashes[name] != hashlib.sha256(data).hexdigest():
             raise BundleError("file_hash_mismatch", f"{name} does not match its file hash")
+    ui.from_manifest(manifest)
     return manifest, files
 
 

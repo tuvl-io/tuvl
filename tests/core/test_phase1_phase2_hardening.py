@@ -71,7 +71,7 @@ def test_verify_token_rejects_garbage_input() -> None:
     assert exc.value.status_code == 401
 
 
-def test_verify_token_rejects_expired_token() -> None:
+def test_verify_token_rejects_expired_token(monkeypatch: pytest.MonkeyPatch) -> None:
     """End-to-end: a token minted with negative TTL is rejected by verify_token.
 
     Exercises the fail-closed path: an expiry error becomes a 401, not a 500.
@@ -83,7 +83,7 @@ def test_verify_token_rejects_expired_token() -> None:
     async def _never_revoked(_token: str) -> bool:
         return False
 
-    blacklist.token_blacklist.is_revoked = _never_revoked  # type: ignore[method-assign]
+    monkeypatch.setattr(blacklist.token_blacklist, "is_revoked", _never_revoked)
 
     expired = mint_token("usr-x", [], [], ttl_seconds=-1)
     with pytest.raises(HTTPException) as exc:

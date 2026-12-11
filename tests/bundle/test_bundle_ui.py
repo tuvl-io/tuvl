@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import tarfile
 import textwrap
@@ -14,8 +15,10 @@ import httpx
 import pytest
 import structlog
 from fastapi import FastAPI
+from typer.testing import CliRunner
 
 from tests.bundle import runtime_project, vector
+from tests.bundle.test_bundle import signed
 from tests.bundle.test_bundle_runtime import (
     DECRYPT,
     VERIFY,
@@ -25,6 +28,7 @@ from tests.bundle.test_bundle_runtime import (
 from tuvl.api.webui import mount_ui
 from tuvl.bundle import BundleError, collector, crypto, packer, ui, verifier
 from tuvl.bundle.runtime import BundleRuntime
+from tuvl.cli import app
 
 PNG = b"\x89PNG\r\n\x1a\n\0\0" + b"AKIAABCDEFGHIJKLMNOP"
 UI_FILES: dict[str, bytes] = {
@@ -204,6 +208,47 @@ def test_ui_text_is_scanned_for_credentials_but_binary_files_are_not(project: Pa
     with pytest.raises(BundleError) as caught:
         collector.collect(project)
     assert caught.value.code == "denied_file"
+
+
+def _resigned(verified: verifier.Verified, change: dict[str, Any]) -> bytes:
+    """A correctly signed, unencrypted bundle whose manifest differs from the payload by *change*."""
+    assert verified.manifest is not None
+    manifest = {**verified.manifest, **change}
+    files = {**verified.files, "bundle-manifest.json": packer.canonical_json(manifest)}
+    return signed(packer.payload(files))
+
+
+def test_a_ui_entry_that_does_not_match_the_payload_is_refused(
+    project: Path, tmp_path: Path
+) -> None:
+    verified = pack(collector.collect(project))
+    assert verified.manifest is not None
+    key = crypto.sign_public(vector.SIGN_SEED)
+    entry = verified.manifest["ui"]
+
+    untouched = _resigned(verified, {})
+    assert verifier.verify(untouched, verify_key=key).manifest is not None
+    for wrong in ({"sha256": "0" * 64}, {"files": 99}, {"index": "ui/js/app.js"}):
+        with pytest.raises(BundleError) as caught:
+            verifier.verify(_resigned(verified, {"ui": {**entry, **wrong}}), verify_key=key)
+        assert caught.value.code == "bad_manifest"
+    with pytest.raises(BundleError) as caught:
+        verifier.verify(_resigned(verified, {"ui": "ui"}), verify_key=key)
+    assert caught.value.code == "bad_manifest"
+
+    path = tmp_path / "tampered.tuvlpkg"
+    path.write_bytes(_resigned(verified, {"ui": {**entry, "sha256": "0" * 64}}))
+    args = ["verify", "bundle", str(path), "--verify-key", crypto.b64e(key), "--json"]
+    done = CliRunner().invoke(app, args)
+    assert done.exit_code == 1 and json.loads(done.output)["error"]["code"] == "bad_manifest"
+    path.write_bytes(untouched)
+    assert CliRunner().invoke(app, args).exit_code == 0
+
+
+def test_a_bundle_without_a_ui_entry_still_verifies(tmp_path: Path) -> None:
+    project = vector.write_project(tmp_path / "refund_flow")
+    verified = pack(collector.collect(project))
+    assert verified.manifest is not None and "ui" not in verified.manifest
 
 
 def test_the_ui_entry_must_match_the_files_under_ui() -> None:

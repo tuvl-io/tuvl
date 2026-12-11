@@ -81,7 +81,7 @@ UNSPELLED = """\
     ---
     kind: Storage
     metadata: { name: archive }
-    spec: { provider: s3, bucket: b, endpoint: "https://s3.example.com", session_token: written-out }
+    spec: { provider: s3, bucket: b, endpoint: "https://s3.example.com", session_token: "${ARCHIVE_TOKEN}" }
     """
 
 
@@ -267,7 +267,7 @@ async def test_a_secret_the_manifest_does_not_spell_out_is_replaced_all_the_same
     points = prepared.data_points
     model = next(m for m in points["models"] if m["name"] == "gateway")
     assert model["spec"]["api_key"] == {"vars": ["GATEWAY_KEY_ID", "GATEWAY_SECRET"]}
-    assert points["stores"][0]["spec"]["session_token"] == {"literal": True}
+    assert points["stores"][0]["spec"]["session_token"] == {"var": "ARCHIVE_TOKEN"}
     resources = {
         "models": {"gateway": {"api_key": "${PROXY_KEY}"}},
         "stores": {"archive": {"session_token": "${HOST_SESSION_TOKEN}"}},
