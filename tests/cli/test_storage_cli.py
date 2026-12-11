@@ -38,7 +38,9 @@ def test_check_reports_each_store(project: Path, monkeypatch: pytest.MonkeyPatch
         "put",
         "head",
         "get",
+        "create-only",
         "delete",
+        "paging",
     ]
     assert report["stores"]["locked"]["missing"] == ["NEEDED_KEY", "NEEDED_SECRET"]
 
