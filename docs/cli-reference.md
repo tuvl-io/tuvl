@@ -91,6 +91,8 @@ Deploy this project to a tuvl cloud with a client token (cloud.tuvl.io by defaul
 |---|---|---|---|
 | `--project-dir`, `-d` | DIRECTORY | `.` | Path to the tuvl project. |
 | `--archive` | FILE |  | Deploy this archive (made by `tuvl ship --format archive`) instead of packaging the project. |
+| `--bundle` | FILE |  | Deploy this bundle (a .tuvlpkg encrypted to this cloud's key, such as the one a waiting deploy kept) instead of packaging the project. |
+| `--sign-key` | TEXT |  | For a cloud that takes bundles: sign the bundle with this Ed25519 private key (a file holding base64, or env:NAME). Default: TUVL_BUNDLE_SIGN_KEY. |
 | `--url` | TEXT |  | The cloud to deploy to (default: $TUVL_CLOUD_URL, then https://cloud.tuvl.io). |
 | `--plan` | TEXT | `hobby` | The hosting plan for a new project (hobby or standard); its price is taken from your wallet. |
 | `--hostname` | TEXT |  | The name to serve a new deployment on (default: <project>.<the cloud's base domain>). |
