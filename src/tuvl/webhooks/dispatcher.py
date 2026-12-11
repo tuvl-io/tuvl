@@ -333,19 +333,36 @@ async def deliver_one(engine: AsyncEngine, row: Any) -> Outcome:
     return outcome
 
 
+#: Notifications this process has claimed and not yet finished sending.
+_sending = 0
+
+
+def sending() -> int:
+    """How many notifications this process is sending now. A claimed row's ``next_attempt_at`` is its lease
+    end, so the table alone shows a send in progress as a retry about a minute away."""
+    return _sending
+
+
 async def dispatch_once(engine: AsyncEngine) -> int:
     """Claim and deliver one batch; the number of notifications attempted."""
-    async with AsyncSession(engine) as session:
-        rows = await claim(session)
-        await session.commit()
-    gate = asyncio.Semaphore(CONCURRENCY)
+    global _sending
+    rows: list[Any] = []
+    try:
+        async with AsyncSession(engine) as session:
+            rows = await claim(session)
+            # counted before the commit makes the lease visible to a reader of the table
+            _sending += len(rows)
+            await session.commit()
+        gate = asyncio.Semaphore(CONCURRENCY)
 
-    async def one(row: Any) -> None:
-        async with gate:
-            await deliver_one(engine, row)
+        async def one(row: Any) -> None:
+            async with gate:
+                await deliver_one(engine, row)
 
-    await asyncio.gather(*(one(r) for r in rows))
-    return len(rows)
+        await asyncio.gather(*(one(r) for r in rows))
+        return len(rows)
+    finally:
+        _sending -= len(rows)
 
 
 async def redeliver(engine: AsyncEngine, delivery_id: uuid.UUID) -> bool:
