@@ -356,11 +356,19 @@ def _verify_trigger(out: VerifyResult, flow: Flow, doc: Any) -> None:
             f"flow {flow.name}: the workflow has an http trigger the spec doesn't declare",
         )
     cron = trigger.schedule.cron if trigger.schedule else None
+    zone = trigger.schedule.timezone if trigger.schedule else None
     if flow.schedule and cron != flow.schedule:
         out.add(
             "R001",
             flow.line,
             f"flow {flow.name}: schedule {cron!r} ≠ spec {flow.schedule!r}",
+        )
+    elif flow.schedule and zone != flow.schedule_timezone:
+        out.add(
+            "R001",
+            flow.line,
+            f"flow {flow.name}: schedule time zone {zone or 'not set'} ≠ spec "
+            f"{flow.schedule_timezone or 'not set'}",
         )
     elif cron and not flow.schedule:
         out.add(

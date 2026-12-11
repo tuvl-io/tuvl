@@ -275,8 +275,21 @@ def _validate_project_config(project_dir: Path, result: ValidateResult) -> None:
     if data is None:
         result.warn("config.yaml", "File is empty")
         return
+    from tuvl.bundle.ui import config_problems
+
+    for problem in config_problems(project_dir, data):
+        result.error("config.yaml", problem)
     if data.get("kind") != "ProjectConfig":
         result.error("config.yaml", f"Expected kind='ProjectConfig', got '{data.get('kind')}'")
+        return
+    spec = data.get("spec")
+    if isinstance(spec, dict) and "egress" in spec:
+        from tuvl.bundle.collector import parse_egress
+
+        try:
+            parse_egress(spec["egress"])
+        except ValueError as exc:
+            result.error("config.yaml", str(exc))
 
 
 def _validate_system_config(project_dir: Path, result: ValidateResult) -> None:

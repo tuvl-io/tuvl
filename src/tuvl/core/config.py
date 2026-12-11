@@ -1,4 +1,5 @@
 import os
+import re
 from collections.abc import Mapping
 from functools import cached_property
 from pathlib import Path
@@ -6,7 +7,7 @@ from typing import Any, Literal
 from urllib.parse import quote_plus
 
 import yaml
-from pydantic import computed_field
+from pydantic import computed_field, field_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 from tuvl.core import env as runtime_env
@@ -26,6 +27,9 @@ if not _HOSTED:
 
 #: The values of ``TUVL_ENV`` the engine knows; any other is treated as not production.
 KNOWN_ENVS = ("production", "development", "test", "staging")
+
+
+_REDIS_KEY_PREFIX_RE = re.compile(r"[A-Za-z0-9_.:-]{0,63}:")
 
 
 class Settings(BaseSettings):
@@ -228,10 +232,29 @@ class Settings(BaseSettings):
     # every worker either way.  Set this to ``true`` in production to fail the boot
     # if a configured Redis datasource is unreachable, instead of using the database.
     tuvl_require_redis: bool = False
+    #: Start of every key tuvl writes to Redis (``<prefix>blacklist:``, ``<prefix>sessions-ended:``,
+    #: ``<prefix>oauth_state:``, ``<prefix>oauth_device:``). A Redis user limited to ``acme:*`` needs
+    #: ``acme:tuvl:``. The default keeps the keys a running deployment already holds.
+    tuvl_redis_key_prefix: str = "tuvl:"
+
+    @field_validator("tuvl_redis_key_prefix")
+    @classmethod
+    def _redis_key_prefix_ok(cls, value: str) -> str:
+        if not _REDIS_KEY_PREFIX_RE.fullmatch(value):
+            raise ValueError(
+                "TUVL_REDIS_KEY_PREFIX must be 1 to 64 characters of letters, digits, '_', '-', '.' "
+                "and ':', and end with ':'"
+            )
+        return value
 
     # In-process cron scheduler for workflows with ``trigger.schedule``.
     # Single-fire across workers is enforced via Postgres advisory locks.
     tuvl_scheduler_enabled: bool = True
+    #: The IANA time zone a schedule's cron is read in when the schedule names none.
+    tuvl_schedule_timezone: str = "UTC"
+    #: At start, the latest slot of each schedule still runs (once) when it passed at most this many
+    #: seconds ago; 0: a slot missed while no process ran is skipped.
+    tuvl_schedule_catch_up_seconds: float = 0.0
     #: Seconds the worker waits for running runs at shutdown before interrupting them.
     tuvl_shutdown_drain_seconds: float = 20.0
     #: Seconds an unused MCP session of a ``tool`` agent (``use: mcp``) stays open for reuse;
@@ -258,6 +281,10 @@ class Settings(BaseSettings):
     tuvl_expose_errors: bool | None = None
     #: Largest response body (bytes) a ``tool: http`` step reads; a larger one ends the step with ``too_large``.
     tuvl_http_tool_max_bytes: int = 10 * 1024 * 1024
+    #: An ``http://host:port`` forward proxy for webhook deliveries and for the ``tool: http`` host that arrives
+    #: through ``{{ }}``. Set, those two stop resolving names themselves and the proxy's allow-list decides which
+    #: hosts are reached. ``HTTPS_PROXY`` is never read for them. Empty (the default): resolve, check, pin.
+    tuvl_outbound_proxy: str = ""
 
     # OTLP collector endpoint (Jaeger, Grafana Tempo, etc.). The default protocol
     # is OTLP over HTTP (port 4318); "grpc" needs the ``tuvl[otel-grpc]`` extra.
@@ -267,6 +294,11 @@ class Settings(BaseSettings):
     otel_exporter_otlp_endpoint: str = ""  # standard OTel env var alias
     tuvl_otlp_protocol: str = "http/protobuf"
     otel_exporter_otlp_protocol: str = ""  # standard OTel env var alias
+    # "otlp" (default; unset means otlp) sends spans and metrics to the collector; "none" keeps the tracer
+    # and the trace ids in log lines but sends nothing. OTEL_TRACES_EXPORTER=none selects none when
+    # TUVL_TELEMETRY_EXPORTER is not set.
+    tuvl_telemetry_exporter: str = ""
+    otel_traces_exporter: str = ""  # standard OTel env var alias
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -279,6 +311,15 @@ class Settings(BaseSettings):
     def otlp_protocol(self) -> str:
         """Resolved OTLP protocol — standard OTel env var takes precedence."""
         return self.otel_exporter_otlp_protocol or self.tuvl_otlp_protocol
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def telemetry_exporter(self) -> str:
+        """``TUVL_TELEMETRY_EXPORTER``, else ``none`` for ``OTEL_TRACES_EXPORTER=none``; empty when neither is set."""
+        own = self.tuvl_telemetry_exporter.strip().lower()
+        if own:
+            return own
+        return "none" if self.otel_traces_exporter.strip().lower() == "none" else ""
 
     # Service name attached to every span.  Useful when multiple tuvl
     # instances report to the same collector.
@@ -299,6 +340,8 @@ class Settings(BaseSettings):
     # (auth, runs, admin, artifacts, system); TUVL_API_DOCS is off | workflows | all.
     tuvl_api_expose: str | None = None
     tuvl_api_docs: str | None = None
+    #: Serve the web UI a bundle carries on the API's origin; off for a host that serves the files itself.
+    tuvl_serve_ui: bool = True
     # Browser origins allowed to call the API (comma-separated, e.g. "https://app.example.com").
     # Overrides spec.api.cors_origins; unset defers to the YAML, and none means no CORS headers.
     tuvl_cors_origins: str | None = None
@@ -344,6 +387,16 @@ class Settings(BaseSettings):
     tuvl_oauth_microsoft_client_secret: str = ""
     # Tenant: "common" (any MS account), "organizations", or a specific tenant UUID.
     tuvl_oauth_microsoft_tenant_id: str = "common"
+
+    @field_validator("tuvl_schedule_timezone")
+    @classmethod
+    def _schedule_timezone(cls, value: str) -> str:
+        from tuvl.schedules import is_zone
+
+        value = value.strip() or "UTC"
+        if value != "UTC" and not is_zone(value):
+            raise ValueError("not an IANA time zone name, such as Europe/Berlin or UTC")
+        return value
 
     @property
     def is_production(self) -> bool:

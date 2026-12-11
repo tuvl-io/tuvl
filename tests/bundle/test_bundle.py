@@ -256,6 +256,24 @@ def test_development_files_and_secrets_never_enter_a_bundle(project: Path) -> No
     ]
 
 
+@pytest.mark.parametrize(
+    "field",
+    ["access_key", "secret_key", "session_token", "account_key", "sas_token", "credentials"],
+)
+def test_a_literal_storage_secret_fails_the_build(project: Path, field: str) -> None:
+    store = project / "storage" / "blobs.yaml"
+    store.parent.mkdir(exist_ok=True)
+    spec = f"kind: Storage\nmetadata: {{ name: blobs }}\nspec:\n  provider: s3\n  bucket: b\n  {field}: "
+    store.write_text(spec + "written-out-value\n")
+    with pytest.raises(BundleError) as caught:
+        collector.collect(project)
+    assert caught.value.code == "secret_found"
+    assert "storage/blobs.yaml" in caught.value.message and f"spec.{field}" in caught.value.message
+    assert "written-out-value" not in caught.value.message
+    store.write_text(spec + '"${BLOB_SECRET}"\n')
+    collector.collect(project)
+
+
 def test_a_hardcoded_key_in_yaml_fails_the_build(project: Path) -> None:
     (project / "llms" / "leaky.yaml").write_text(
         "kind: AgentModel\nmetadata: { name: leaky }\nspec:\n  model: openai/gpt-4o\n"
@@ -266,6 +284,79 @@ def test_a_hardcoded_key_in_yaml_fails_the_build(project: Path) -> None:
     assert caught.value.code == "secret_found"
     assert "llms/leaky.yaml:5" in caught.value.message
     assert "abcdefghij" not in caught.value.message
+
+
+def _write_resources(project: Path) -> None:
+    (project / "agents" / "_fonts").mkdir()
+    (project / "agents" / "_fonts" / "a.ttf").write_bytes(b"\x00\x01\x00\x00\xff\xfe font")
+    (project / "agents" / "_templates").mkdir()
+    (project / "agents" / "_templates" / "t.json").write_text('{"title": "PO"}\n')
+    (project / "agents" / "notes.txt").write_text("plain notes\n")
+
+
+def test_files_next_to_agent_code_are_bundled_and_hashed(project: Path) -> None:
+    _write_resources(project)
+    collection = collector.collect(project)
+    wanted = {"agents/_fonts/a.ttf", "agents/_templates/t.json", "agents/notes.txt"}
+    assert wanted <= set(collection.files)
+    packed = packer.pack(
+        collection,
+        project=collector.project_info(project),
+        tuvl_version="2.1.1",
+        extras=[],
+        sign_key=vector.SIGN_SEED,
+        encrypt_to=None,
+    )
+    verified = verifier.verify(packed.data, verify_key=VERIFY_KEY)
+    manifest = verified.manifest
+    assert wanted <= set(manifest["file_hashes"])
+    assert (
+        manifest["file_hashes"]["agents/_fonts/a.ttf"]
+        == hashlib.sha256((project / "agents" / "_fonts" / "a.ttf").read_bytes()).hexdigest()
+    )
+
+
+def test_development_files_hidden_files_and_caches_under_agents_stay_out(project: Path) -> None:
+    (project / "agents" / ".hidden").write_text("x")
+    (project / "agents" / "README.md").write_text("# notes\n")
+    (project / "agents" / "__pycache__").mkdir(exist_ok=True)
+    (project / "agents" / "__pycache__" / "x.pyc").write_bytes(b"\x00pyc")
+    found = collector.collect(project)
+    assert not [
+        f for f in found.files if f.startswith("agents/") and f.endswith((".hidden", ".md", ".pyc"))
+    ]
+    assert "agents/README.md" in found.skipped
+
+
+def test_a_secret_named_resource_fails(project: Path) -> None:
+    (project / "agents" / "key.pem").write_text("x")
+    with pytest.raises(BundleError) as caught:
+        collector.collect(project)
+    assert caught.value.code == "denied_file"
+
+
+def test_a_credential_in_a_text_resource_fails_but_not_in_a_binary_one(project: Path) -> None:
+    key = b"AKIAABCDEFGHIJKLMNOP"
+    (project / "agents" / "blob.bin").write_bytes(b"\x00\x01" + key)
+    (project / "agents" / "latin.dat").write_bytes(b"\xff\xfe" + key)
+    assert {"agents/blob.bin", "agents/latin.dat"} <= set(collector.collect(project).files)
+    (project / "agents" / "notes.txt").write_bytes(b"token " + key + b"\n")
+    with pytest.raises(BundleError) as caught:
+        collector.collect(project)
+    assert caught.value.code == "secret_found"
+    assert "agents/notes.txt:1" in caught.value.message
+    assert "agents/blob.bin" not in caught.value.message
+
+
+def test_a_resource_over_the_file_limit_fails_with_its_name(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(collector, "MAX_RESOURCE_BYTES", 100)
+    (project / "agents" / "dataset.csv").write_bytes(b"x" * 101)
+    with pytest.raises(BundleError) as caught:
+        collector.collect(project)
+    assert caught.value.code == "resource_too_large"
+    assert "agents/dataset.csv" in caught.value.message
 
 
 @pytest.mark.parametrize("rel", ["agents/signing_key.py", "agents/id_ed25519_helper.py"])
@@ -535,6 +626,86 @@ def test_a_disabled_document_declares_no_variables_or_hosts(project: Path) -> No
     assert "datasources/spare.yaml" in collection.files
     assert "SPARE_HOST" not in {v["name"] for v in collection.env_vars}
     assert "spare.example.com" not in collection.egress_hosts
+
+
+def _app_with(tmp_path: Path, workflow_with: str, config: str | None = None) -> Path:
+    root = tmp_path / "app"
+    (root / "workflows").mkdir(parents=True)
+    (root / "pyproject.toml").write_text('[project]\nname = "app"\nversion = "1"\n')
+    (root / "tuvl.lock").write_text("tuvl: 2.1.1\n")
+    (root / "uv.lock").write_text("version = 1\n")
+    (root / "workflows" / "w.yaml").write_text(
+        "kind: Workflow\nmetadata: { name: w }\nspec:\n  steps:\n    - id: s\n      use: http\n"
+        f"      with:\n{workflow_with}"
+    )
+    if config is not None:
+        (root / "config.yaml").write_text(config)
+    return root
+
+
+def test_the_default_of_a_url_variable_is_a_declared_host(tmp_path: Path) -> None:
+    root = _app_with(
+        tmp_path,
+        "        url: ${A_URL:https://a.example/x}\n"
+        "        api_base: ${A_BASE:https://b.example}\n"
+        "        token_url: ${A_TOKEN_URL:https://c.example/token}\n"
+        "        relay_url: ${NO_DEFAULT}\n"
+        "        mail_url: ${EMPTY_DEFAULT:}\n"
+        "        scope: ${A_SCOPE:https://scope.example/read}\n"
+        "        other_url: ${OTHER:ftp://ftp.example}\n"
+        "        late_url: https://{{ host }}/x\n",
+    )
+    collection = collector.collect(root)
+    assert collection.egress_hosts == ["a.example", "b.example", "c.example"]
+    assert collection.egress_vars == [
+        {"var": "A_BASE", "default_host": "b.example"},
+        {"var": "A_TOKEN_URL", "default_host": "c.example"},
+        {"var": "A_URL", "default_host": "a.example"},
+        {"var": "EMPTY_DEFAULT", "default_host": None},
+        {"var": "NO_DEFAULT", "default_host": None},
+        {"var": "OTHER", "default_host": None},
+    ]
+
+
+def test_the_manifest_lists_the_url_variables(tmp_path: Path) -> None:
+    packed = vector.build(_app_with(tmp_path, "        url: ${A_URL:https://a.example}\n"))
+    summary = packed.manifest["runtime_summary"]
+    assert packed.manifest["manifest_version"] == "1"
+    assert summary["egress_vars"] == [{"var": "A_URL", "default_host": "a.example"}]
+    assert summary["declared_egress_hosts"] == ["a.example"]
+
+
+def test_spec_egress_is_merged_into_the_declared_hosts(tmp_path: Path) -> None:
+    root = _app_with(
+        tmp_path,
+        "        url: https://a.example\n",
+        "kind: ProjectConfig\nspec:\n  egress: [api.b.example, '*.c.example', a.example]\n",
+    )
+    assert collector.collect(root).egress_hosts == ["*.c.example", "a.example", "api.b.example"]
+
+
+@pytest.mark.parametrize(
+    "entry", ["https://x.example", "x.example:443", "X.example", "x", "a/b.example", "*.com"]
+)
+def test_a_bad_spec_egress_entry_is_refused_by_name(tmp_path: Path, entry: str) -> None:
+    root = _app_with(
+        tmp_path,
+        "        url: https://a.example\n",
+        f"kind: ProjectConfig\nspec:\n  egress: ['{entry}']\n",
+    )
+    with pytest.raises(BundleError, match="spec.egress entry") as caught:
+        collector.collect(root)
+    assert repr(entry) in str(caught.value)
+
+
+def test_spec_egress_must_be_a_list(tmp_path: Path) -> None:
+    root = _app_with(
+        tmp_path,
+        "        url: https://a.example\n",
+        "kind: ProjectConfig\nspec:\n  egress: x.example\n",
+    )
+    with pytest.raises(BundleError, match="must be a list"):
+        collector.collect(root)
 
 
 def test_key_files_default_outside_the_project_and_replace_links(

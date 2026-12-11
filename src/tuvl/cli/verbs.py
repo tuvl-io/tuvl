@@ -59,6 +59,7 @@ VERBS: tuple[tuple[str, str, str], ...] = (
         "Inspect",
         "Show one idea, task, run, event or the project, the audit log or the drift.",
     ),
+    ("reseal", "Release", "Sign a verified bundle again, for another host or recipient."),
     ("export", "Admin", "Write something out as JSON or CSV."),
     ("prune", "Admin", "Delete old files, old runs and old agent memories."),
 )
@@ -275,6 +276,7 @@ def register(app: typer.Typer) -> None:
     g["verify"].add("rls", db.check_rls, toolchain=False)
     g["verify"].add("audit", fn("audit", "verify_cmd"))
     g["verify"].add("bundle", bundle.verify_cmd, toolchain=False)
+    g["reseal"].add("bundle", bundle.reseal_cmd, toolchain=False)
     g["check"].add("system", doctor.doctor_cmd, toolchain=False)
     g["check"].add("agent", fn("agent", "test_cmd"))
     g["check"].add("dev-telemetry", fn("devtelemetry", "check_cmd"))
@@ -313,6 +315,8 @@ def register(app: typer.Typer) -> None:
 
     for verb, panel, _ in VERBS:
         app.add_typer(groups[verb].app, name=verb, rich_help_panel=panel)
+
+    app.add_typer(db.db_group, name="db", rich_help_panel="Admin")
 
     from tuvl.cli.commands.iam import iam_app
 

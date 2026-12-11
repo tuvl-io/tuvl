@@ -37,7 +37,12 @@ _PASSWORD_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789-
 
 
 class CloudError(RuntimeError):
-    """The cloud refused, or could not be reached. The message is fit to show."""
+    """The cloud refused, or could not be reached. The message is fit to show; a refusal with a ``code`` keeps its body."""
+
+    def __init__(self, message: str, *, code: str = "", body: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.body = body or {}
 
 
 def cloud_url(explicit: str | None = None) -> str:
@@ -199,10 +204,14 @@ class Cloud:
         if r.status_code in _STATUS_TEXT:
             raise CloudError(_STATUS_TEXT[r.status_code])
         try:
-            detail = r.json().get("detail")
+            refusal = r.json()
+            detail = refusal.get("detail")
         except (ValueError, AttributeError):
-            detail = None
+            refusal, detail = {}, None
         if isinstance(detail, str) and r.status_code < 500:
+            code = refusal.get("code")
+            if isinstance(code, str) and code:
+                raise CloudError(detail, code=code, body=refusal)
             raise CloudError(detail)
         raise CloudError(f"the cloud had a problem (HTTP {r.status_code}); try again in a moment")
 
@@ -211,6 +220,22 @@ class Cloud:
 
     def seal_key(self) -> dict:
         return self._call("GET", "/seal-key")
+
+    def bundle_key(self) -> dict:
+        """The X25519 public key (base64) and key id a bundle for this cloud is encrypted to."""
+        return self._call("GET", "/bundle-key")
+
+    @staticmethod
+    def _form(plan: str, hostname: str, admin_email: str, admin_envelope: str) -> dict[str, str]:
+        return {
+            "plan": plan,
+            **({"hostname": hostname} if hostname else {}),
+            **(
+                {"admin_email": admin_email, "admin_envelope": admin_envelope}
+                if admin_email
+                else {}
+            ),
+        }
 
     def start(
         self,
@@ -225,20 +250,30 @@ class Cloud:
         """Upload an archive; given as bytes, exactly those bytes are sent (the ones that were approved)."""
         if isinstance(archive, Path):
             filename, archive = filename or archive.name, archive.read_bytes()
-        data = {
-            "plan": plan,
-            **({"hostname": hostname} if hostname else {}),
-            **(
-                {"admin_email": admin_email, "admin_envelope": admin_envelope}
-                if admin_email
-                else {}
-            ),
-        }
         return self._call(
             "POST",
             "/deployments",
-            data=data,
+            data=self._form(plan, hostname, admin_email, admin_envelope),
             files={"archive": (filename or "archive.tar.gz", archive, "application/gzip")},
+            timeout=600.0,
+        )
+
+    def start_bundle(
+        self,
+        bundle: bytes,
+        *,
+        filename: str,
+        plan: str,
+        hostname: str = "",
+        admin_email: str = "",
+        admin_envelope: str = "",
+    ) -> dict:
+        """Upload a bundle (.tuvlpkg) in place of an archive: exactly these bytes, the ones that were approved."""
+        return self._call(
+            "POST",
+            "/deployments",
+            data=self._form(plan, hostname, admin_email, admin_envelope),
+            files={"bundle": (filename, bundle, "application/octet-stream")},
             timeout=600.0,
         )
 

@@ -105,6 +105,11 @@ def url_problem(url: str, *, allow_private: bool = False) -> str | None:
         return "port out of range"
     if allow_private:
         return None
+    return host_problem(host)
+
+
+def host_problem(host: str) -> str | None:
+    """Why *host* is an internal destination, judged from its text alone, or ``None``."""
     literal = _literal_ip(host)
     if literal is not None:
         return "points at an internal address" if is_blocked(literal) else None

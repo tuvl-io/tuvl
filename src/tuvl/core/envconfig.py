@@ -118,6 +118,12 @@ ENGINE_CATALOG: dict[str, EnvVar] = dict(
             default="false",
         ),
         _v(
+            "TUVL_REDIS_KEY_PREFIX",
+            "Start of every key tuvl writes to Redis, for a Redis user limited to one prefix (`acme:tuvl:` for "
+            "`acme:*`). Letters, digits, `_ - . :`, up to 64 characters, ending in `:`.",
+            default="tuvl:",
+        ),
+        _v(
             "TUVL_REQUIRE_TENANT_CONTEXT",
             "In multi-tenant mode, fail a request that reaches the database without a tenant.",
             default="true",
@@ -134,9 +140,25 @@ ENGINE_CATALOG: dict[str, EnvVar] = dict(
             default="true",
         ),
         _v(
+            "TUVL_SCHEDULE_TIMEZONE",
+            "IANA time zone a schedule's cron is read in when `trigger.schedule.timezone` names none.",
+            default="UTC",
+            example="Asia/Riyadh",
+        ),
+        _v(
+            "TUVL_SCHEDULE_CATCH_UP_SECONDS",
+            "At start, run each schedule's latest slot once when it passed at most this many seconds ago; 0: skip it.",
+            default="0.0",
+        ),
+        _v(
             "TUVL_WEBHOOKS_ENABLED",
             "Deliver the notifications workflows declare in `spec.webhooks`.",
             default="false",
+        ),
+        _v(
+            "TUVL_OUTBOUND_PROXY",
+            "`http://host:port` proxy for webhook deliveries and for a `tool: http` host that comes from a `{{ }}` value. "
+            "Set, the proxy's allow-list decides which hosts are reached; empty, tuvl resolves, checks and pins the address.",
         ),
         _v(
             "TUVL_SHUTDOWN_DRAIN_SECONDS",
@@ -157,6 +179,11 @@ ENGINE_CATALOG: dict[str, EnvVar] = dict(
             "TUVL_CORS_ORIGINS",
             "Comma-separated browser origins allowed to call the API, as `scheme://host[:port]`; none sends no CORS headers.",
             example="https://app.example.com",
+        ),
+        _v(
+            "TUVL_SERVE_UI",
+            "Serve the web UI a bundle carries on the API's origin; `false` when the host serves the files itself.",
+            default="true",
         ),
         _v(
             "TUVL_API_EXPOSE",
@@ -184,6 +211,16 @@ ENGINE_CATALOG: dict[str, EnvVar] = dict(
         _v(
             "OTEL_EXPORTER_OTLP_PROTOCOL",
             "Standard OpenTelemetry protocol; wins over TUVL_OTLP_PROTOCOL.",
+        ),
+        _v(
+            "TUVL_TELEMETRY_EXPORTER",
+            "`otlp` sends spans and metrics to the collector; `none` keeps tracing and the trace ids in "
+            "log lines but sends nothing.",
+            default="otlp",
+        ),
+        _v(
+            "OTEL_TRACES_EXPORTER",
+            "Standard OpenTelemetry exporter; `none` selects none when TUVL_TELEMETRY_EXPORTER is not set.",
         ),
         _v("TUVL_SERVICE_NAME", "Service name attached to every span.", default="tuvl"),
         _v(

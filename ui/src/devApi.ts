@@ -101,11 +101,13 @@ export interface CodegenResult {
 const enc = (path: string) => path.split('/').map(encodeURIComponent).join('/')
 const body = (value: unknown): RequestInit => ({ body: JSON.stringify(value) })
 
-export interface SchedulePreview { ok: boolean; error?: string; next?: string[] }
+export interface SchedulePreview { ok: boolean; error?: string; timezone?: string; next?: string[] }
 
 export interface ScheduleRow {
   workflow: string
   cron: string
+  /** the zone the cron is read in: its own, or the server's default */
+  timezone: string
   enabled: boolean
   /** this process will fire it (scheduler on, mode and tenants allow it) */
   firing: boolean
@@ -116,12 +118,14 @@ export interface ScheduleRow {
 }
 
 export interface SchedulesReport {
-  scheduler: { enabled: boolean; multi_tenant: boolean }
+  scheduler: { enabled: boolean; multi_tenant: boolean; timezone: string }
   workflows: ScheduleRow[]
 }
 
-export const schedulePreview = (cron: string) =>
-  request<SchedulePreview>(`/dev/schedule/preview?cron=${encodeURIComponent(cron)}&count=3`)
+export const schedulePreview = (cron: string, timezone?: string) =>
+  request<SchedulePreview>(
+    `/dev/schedule/preview?cron=${encodeURIComponent(cron)}&count=3${timezone ? `&timezone=${encodeURIComponent(timezone)}` : ''}`,
+  )
 export const fetchSchedules = () => request<SchedulesReport>('/dev/schedules')
 
 export const fetchProject = () => request<ProjectSummary>('/dev/project/summary')

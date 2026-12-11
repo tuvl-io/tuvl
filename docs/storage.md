@@ -71,8 +71,42 @@ not sign this way (SharedKey, SAS or a bearer token) but names its metadata and 
 |---|---|
 | MinIO, Cloudflare R2, Wasabi, DigitalOcean Spaces, Backblaze B2 | `provider: s3` with the service's `endpoint` |
 | Google Cloud Storage with HMAC keys | `provider: gcs` with `access_key` and `secret_key` (this also enables `presign`) |
-| Oracle Cloud Infrastructure Object Storage | `provider: s3` with `endpoint: https://<namespace>.compat.objectstorage.<region>.oraclecloud.com`, `region: <region>` and `path_style: true`; the Customer Secret Key is the `access_key`/`secret_key` pair. It uses Amazon's dialect through OCI's S3 compatibility API (not exercised in this repo's tests) |
+| Oracle Cloud Infrastructure Object Storage | `provider: s3` with the endpoint, region and `path_style: true`; see [Oracle Cloud Infrastructure](#oracle-cloud-infrastructure) |
 | Azurite | `provider: azure`, `endpoint: http://127.0.0.1:10000/devstoreaccount1` |
+
+### Oracle Cloud Infrastructure
+
+Object Storage speaks Amazon's S3 protocol through its compatibility API, so it is a `provider: s3` store (there is no `provider: oci`):
+
+```yaml
+kind: Storage
+name: invoices
+provider: s3
+bucket: invoices
+endpoint: https://<namespace>.compat.objectstorage.<region>.oraclecloud.com
+region: <region>              # e.g. eu-frankfurt-1
+path_style: true
+access_key: ${OCI_ACCESS_KEY}
+secret_key: ${OCI_SECRET_KEY}
+```
+
+- `<namespace>` is the tenancy's Object Storage namespace (Console → Tenancy details, or `oci os ns get`).
+- `region` is required. Without it requests are signed for `us-east-1`, which only a tenancy whose home region that is accepts.
+- `path_style: true` puts the bucket in the path (`/<bucket>/<key>`), as the compatibility API expects.
+- The credentials are a **Customer Secret Key** (User settings → Customer secret keys). Its access key and secret go in
+  `OCI_ACCESS_KEY` and `OCI_SECRET_KEY` in your own `.env` or secret store; the YAML only holds the `${ENV_VAR}` references.
+  Oracle shows the secret once.
+
+Run `tuvl check storage invoices`. Besides `list`, `put`, `head`, `get` and `delete` it runs two probes that matter on any
+S3-compatible service, because services differ here and a difference changes what tuvl does without an error:
+
+- **create-only.** Writes a key, then writes it again with `if_exists: fail` (the default) and expects a conflict. A service that ignores
+  `If-None-Match: *` overwrites the object instead, so `put` with `if_exists: fail` would overwrite silently on it.
+- **paging.** Writes two keys and lists with `limit: 1`, expecting a continuation cursor and the second key on the next page. A
+  service that answers in the version 1 listing form sends no cursor, so a list longer than one page is cut short without a sign.
+
+Both clean up their keys. A failed probe says what the service did and which feature is unsafe on it; the command exits 1.
+Presigned URLs are not probed. This repository's tests run the probes against stand-ins only, never against Oracle.
 
 ## Use a store in a workflow
 
@@ -218,7 +252,7 @@ routing `not_found` and `conflict` where they can occur, and V007 checks the out
 ## Command line and Insight
 
 ```bash
-tuvl check storage            # list, put, head, get, delete a probe object in every store
+tuvl check storage            # list, put, head, get, create-only, delete, paging probes in every store
 tuvl check storage invoices
 tuvl list objects invoices 2026/
 tuvl check system                   # also lists stores and the environment variables they still need

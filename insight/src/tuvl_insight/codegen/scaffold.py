@@ -137,7 +137,11 @@ def workflow_skeleton(spec: Spec, flow: Flow, structure: Structure) -> dict[str,
         if flow.access == "public":
             trigger["http"]["public"] = True
     if flow.schedule:
-        trigger["schedule"] = flow.schedule
+        trigger["schedule"] = (
+            {"cron": flow.schedule, "timezone": flow.schedule_timezone}
+            if flow.schedule_timezone
+            else flow.schedule
+        )
     if flow.mcp:
         trigger["mcp"] = {"enabled": True}
     if flow.inputs:

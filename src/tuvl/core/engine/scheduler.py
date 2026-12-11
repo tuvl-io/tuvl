@@ -1,6 +1,6 @@
 """In-process cron scheduler for workflows declaring ``trigger.schedule``.
 
-A workflow may carry a 5-field cron expression (UTC) alongside — or instead
+A workflow may carry a 5-field cron expression alongside — or instead
 of — its HTTP trigger::
 
     trigger:
@@ -13,14 +13,19 @@ or, with the input every run starts with and an off switch::
         cron: "*/5 * * * *"
         enabled: true
         input: {report: daily}
+        timezone: Asia/Riyadh
+
+The cron is read in the schedule's ``timezone``, else ``TUVL_SCHEDULE_TIMEZONE``
+(UTC unless set); every fire time is UTC from then on (``tuvl.schedules``).
 
 One asyncio task per process sleeps until the nearest fire time. A fire
 enqueues a run (no principal, the schedule's ``input``) whose trigger is
-``schedule:<fire time>``; the workers execute it. Every process wakes, and
+``schedule:<fire time in UTC>``; the workers execute it. Every process wakes, and
 the check-and-enqueue runs under a Postgres advisory lock keyed on
 (workflow, fire time), so a fire is enqueued once even when another process
-takes the lock after the first released it. Fires missed while the process
-is down are skipped — there is no catch-up.
+takes the lock after the first released it. A fire missed while no process
+ran is skipped, except that at start the latest slot of each schedule runs
+when it passed at most ``TUVL_SCHEDULE_CATCH_UP_SECONDS`` ago (0, off, by default).
 
 Multi-tenant mode: a scheduled run has no request to take a tenant from, so the
 workflow lists its tenants::
@@ -39,12 +44,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+from collections.abc import Iterator
 from datetime import UTC, datetime
 
 import structlog
 from cronsim import CronSim, CronSimError
 from sqlalchemy import text
 
+import tuvl.schedules
 from tuvl.tenancy import tenant_scope
 
 logger = structlog.get_logger(__name__)
@@ -89,10 +96,33 @@ def tenants_for(name: str) -> list[str | None]:
     return list(listed)
 
 
-def upcoming(expr: str, count: int, after: datetime | None = None) -> list[datetime]:
-    """The next *count* fire times of cron *expr* (UTC). Raises ``CronSimError`` if invalid."""
-    iterator = CronSim(expr, after or datetime.now(UTC))
-    return [next(iterator) for _ in range(count)]
+def zone_for(name: str) -> str:
+    """The time zone *name*'s cron is read in: its schedule's ``timezone``, else ``TUVL_SCHEDULE_TIMEZONE``."""
+    from tuvl.contract.registry import WORKFLOWS
+
+    doc = WORKFLOWS.get(name)
+    schedule = doc.spec.trigger.schedule if doc else None
+    return effective_zone(schedule.timezone if schedule else None)
+
+
+def effective_zone(own: str | None) -> str:
+    from tuvl.core.config import settings
+
+    return own or settings.tuvl_schedule_timezone or "UTC"
+
+
+def upcoming(
+    expr: str, count: int, after: datetime | None = None, timezone: str | None = None
+) -> list[datetime]:
+    """The next *count* fire times of cron *expr* read in *timezone* (``None``: UTC), in UTC.
+    Raises ``CronSimError`` if invalid."""
+    return tuvl.schedules.upcoming(expr, timezone, after or datetime.now(UTC), count)
+
+
+def _fires(expr: str, zone: str, now: datetime) -> Iterator[datetime]:
+    if zone == "UTC":  # as before zones existed: the same fire times and trigger strings
+        return CronSim(expr, now)
+    return tuvl.schedules.fire_times(expr, zone, now)
 
 
 def _lock_key(workflow: str, fire_at: datetime, tenant: str | None = None) -> int:
@@ -103,7 +133,7 @@ def _lock_key(workflow: str, fire_at: datetime, tenant: str | None = None) -> in
     return int.from_bytes(digest[:8], "big", signed=True)
 
 
-def _next_after(iterator: CronSim, now: datetime) -> datetime:
+def _next_after(iterator: Iterator[datetime], now: datetime) -> datetime:
     """Advance the cron iterator past every slot <= *now* — skip, no catch-up."""
     upcoming = next(iterator)
     while upcoming <= now:
@@ -184,6 +214,39 @@ async def _fire(name: str, fire_at: datetime) -> None:
             logger.exception("workflow.scheduled_fire_failed", workflow=name, tenant=tenant)
 
 
+def _start_fire(name: str, fire_at: datetime) -> None:
+    task = asyncio.create_task(_fire(name, fire_at))
+    _FIRE_TASKS.add(task)
+    task.add_done_callback(_FIRE_TASKS.discard)
+
+
+def _catch_up(schedules: dict[str, str], zones: dict[str, str], now: datetime) -> None:
+    """Fire each schedule's latest slot when it passed at most ``TUVL_SCHEDULE_CATCH_UP_SECONDS`` ago.
+
+    One slot per schedule, never a backlog. The run is the slot's own (``enqueue_scheduled`` is once
+    only), so a slot this or another process already fired is not fired again."""
+    from tuvl.core.config import settings
+
+    window = settings.tuvl_schedule_catch_up_seconds
+    if window <= 0:
+        return
+    for name, expr in schedules.items():
+        try:
+            slot = tuvl.schedules.latest(expr, zones[name], now)
+        except Exception:
+            logger.exception("scheduler.catch_up_failed", workflow=name, cron=expr)
+            continue
+        if slot is None or (now - slot).total_seconds() > window:
+            continue
+        logger.info(
+            "scheduler.catch_up",
+            workflow=name,
+            slot=slot.isoformat(),
+            late_seconds=round((now - slot).total_seconds(), 3),
+        )
+        _start_fire(name, slot)
+
+
 def schedulable() -> dict[str, str]:
     """The schedules this process will fire: ``collect_schedules`` minus what the mode rules out.
 
@@ -224,23 +287,36 @@ def loop_state(stall_seconds: float) -> str | None:
     return "stalled" if late > stall_seconds else "running"
 
 
+def next_fire() -> datetime | None:
+    """When the loop fires next, in UTC; ``None`` where it does not run. It stays at a due slot until the loop
+    has started that fire (see :func:`firing`), so it can be in the past."""
+    return None if _next_wake is None else _next_wake.astimezone(UTC)
+
+
+def firing() -> bool:
+    """Whether a fire is still enqueueing its runs."""
+    return bool(_FIRE_TASKS)
+
+
 async def scheduler_loop() -> None:
     """Lifespan background task — see module docstring."""
     schedules = schedulable()
     if not schedules:
         logger.info("scheduler.no_scheduled_workflows")
         return
-    logger.info("scheduler.started", schedules=schedules)
+    zones = {name: zone_for(name) for name in schedules}
+    logger.info("scheduler.started", schedules=schedules, timezones=zones)
 
     now = datetime.now(UTC)
-    iterators: dict[str, CronSim] = {}
+    iterators: dict[str, Iterator[datetime]] = {}
     next_fire: dict[str, datetime] = {}
     for name, expr in schedules.items():
         try:
-            iterators[name] = CronSim(expr, now)
+            iterators[name] = _fires(expr, zones[name], now)
             next_fire[name] = next(iterators[name])
         except Exception:  # an expression that never matches must not stop the other schedules
             logger.exception("scheduler.schedule_dropped", workflow=name, cron=expr)
+    _catch_up({name: schedules[name] for name in next_fire}, zones, now)
 
     global _next_wake
     try:
@@ -256,7 +332,9 @@ async def scheduler_loop() -> None:
     logger.error("scheduler.no_schedules_left")
 
 
-async def _wait_and_fire(iterators: dict[str, CronSim], next_fire: dict[str, datetime]) -> None:
+async def _wait_and_fire(
+    iterators: dict[str, Iterator[datetime]], next_fire: dict[str, datetime]
+) -> None:
     soonest = min(next_fire.values())
     delay = (soonest - datetime.now(UTC)).total_seconds()
     if delay > 0:
@@ -266,9 +344,7 @@ async def _wait_and_fire(iterators: dict[str, CronSim], next_fire: dict[str, dat
     for name, fire_at in list(next_fire.items()):
         if fire_at > now:
             continue
-        task = asyncio.create_task(_fire(name, fire_at))
-        _FIRE_TASKS.add(task)
-        task.add_done_callback(_FIRE_TASKS.discard)
+        _start_fire(name, fire_at)
         try:
             next_fire[name] = _next_after(iterators[name], now)
         except Exception:

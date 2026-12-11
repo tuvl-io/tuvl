@@ -192,7 +192,7 @@ async def _db(agent: Any, view: dict[str, Any], ctx: EngineContext) -> AgentResu
 
 async def _http(agent: Any, view: dict[str, Any], ctx: EngineContext) -> AgentResult:
     from tuvl.core.config import settings
-    from tuvl.core.infra.http_client import get_http_client
+    from tuvl.core.infra.http_client import get_http_client, get_proxied_http_client
 
     tool = agent.tool
     where = f"agent '{agent.id}'"
@@ -228,8 +228,12 @@ async def _http(agent: Any, view: dict[str, Any], ctx: EngineContext) -> AgentRe
 
     await ctx.emit("tool_call", payload={"use": "http", "method": tool.method, "url": shown})
     limit = settings.tuvl_http_tool_max_bytes
+    proxy = settings.tuvl_outbound_proxy
+    client = (
+        get_proxied_http_client(proxy) if proxy and not rendered.host_fixed else get_http_client()
+    )
     try:
-        async with get_http_client().stream(
+        async with client.stream(
             tool.method,
             target,
             headers=headers,
@@ -425,7 +429,9 @@ async def _destination(
     A host the workflow's author wrote is trusted (an in-cluster service is a fine target), except that no
     one may name a cloud-metadata address. A host that arrives through ``{{ }}`` is not: it must resolve to
     a public address (``allow_private`` admits inside ones), and the request goes to the address that was
-    checked, so the name cannot answer differently the second time."""
+    checked, so the name cannot answer differently the second time. With ``TUVL_OUTBOUND_PROXY`` the proxy does
+    that check and only the text of the host is judged here."""
+    from tuvl.core.config import settings
     from tuvl.webhooks import guard
 
     host = target.host
@@ -436,6 +442,11 @@ async def _destination(
             f"{tool.method} {shown}: a cloud-metadata address is never a destination",
         )
     if host_fixed:
+        return target, headers, {}
+    if settings.tuvl_outbound_proxy:
+        problem = None if tool.allow_private else guard.host_problem(host)
+        if problem:
+            raise EngineError("destination_refused", f"{tool.method} {shown}: the host {problem}")
         return target, headers, {}
     port = target.port or (443 if target.scheme == "https" else 80)
     try:

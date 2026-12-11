@@ -10,6 +10,104 @@ release below is the current one.
 
 ---
 
+## [2.3.0-beta.1] — 2026-12-11
+
+**A beta of 2.3.0: what a host needs to run a signed bundle with its own resources.** `tuvl` and `tuvl-insight`
+release together as `2.3.0b1`. Install it by pinning both packages (a plain `pip install tuvl` keeps 2.2.0). A bundle
+now lists every resource the app needs (datasources, stores, models, outbound hosts, schedules) and carries the app's
+migrations, the files its code agents read and its web UI. A host can supply those resources at start, re-seal a
+verified bundle for its own workers, run IAM tasks and migrations on it without a project folder, route webhooks
+through an outbound proxy and ask the app when it may sleep. `tuvl deploy` sends a bundle to a cloud that takes one.
+A project that uses none of this sees no change: every new setting defaults to today's behaviour.
+
+```bash
+uv tool install "tuvl[standard]==2.3.0b1"         # the CLI and Insight
+pip install "tuvl[standard]==2.3.0b1"             # or into an environment
+pip install "tuvl==2.3.0b1"                       # the production engine only
+```
+
+**Read before upgrading from 2.2.0:**
+
+- Run `tuvl generate lock` once after the upgrade: the lock records the tuvl version, and V024 stops `tuvl ship` until
+  it matches.
+- `tuvl ship --format bundle` now also packs the non-Python files under `agents/` (see Fixed). A file there over 5 MiB
+  stops the ship with `resource_too_large`: keep large files out of `agents/`.
+- `tzdata` is a new dependency of `tuvl`, so schedule time zones resolve the same way on every system.
+- `tuvl deploy` to a cloud that accepts bundles sends a bundle and needs your signing key (`--sign-key` or
+  `TUVL_BUNDLE_SIGN_KEY`). A cloud that does not accept bundles gets the archive as before.
+
+### Added
+
+- **A bundle names every resource the app needs.** `bundle-manifest.json` lists its datasources, stores, models,
+  vector use, federation providers, MCP servers and webhooks under `runtime_summary.data_points`, each value as
+  written (a literal, or the `${VAR}` that holds it; for a secret only the variable names, never a value), so a host
+  can provide them without reading the YAML. `manifest_version` stays `1`. See
+  [Bundles](docs/bundles.md#bundle-manifestjson).
+- **A host can supply a bundle's datasources, stores and models at start.** `PreparedBundle.start(env=…,
+  resources=…)` takes, per data point, spec keys that replace the YAML's: a `local` store becomes `s3`, a datasource
+  reaches another server, a model another endpoint. Secrets go in only as `${NAME}` references to variables in `env`
+  and are masked like them; an unknown name or a written-out secret is refused before anything starts. `env` needs
+  only the variables still in effect after the overrides, so a replaced connection needs no placeholders. See
+  [Bundles](docs/bundles.md#resources-from-the-host).
+- **A bundle lists every host the app may call.** `declared_egress_hosts` now includes the default of a
+  `${VAR:https://host}` URL, fields ending in `_url`, `_uri`, `_base` or `_endpoint`, and the new
+  `spec.egress` list in `config.yaml` for hosts only a code agent knows. The new `runtime_summary.egress_vars`
+  names each variable that supplies a URL with its default host. See [Bundles](docs/bundles.md#declare-your-outbound-hosts).
+- **A host can re-seal a verified bundle for its own workers**: `tuvl.bundle.packer.reseal()` and `tuvl reseal bundle`
+  put the payload of a bundle that was verified and decrypted, byte for byte, under a new envelope signed with another
+  key and encrypted to another recipient or not at all; `content_sha256`, the files, the manifest, the project and
+  `tuvl_version` stay the original's. See [Plugin bundles](docs/bundles.md#re-sealing-for-another-signer-or-recipient).
+- **`TUVL_TELEMETRY_EXPORTER=none` keeps tracing on without exporting.** Spans stay real, so log lines keep `trace_id` and
+  `span_id` and an incoming `traceparent` is honoured, but no OTLP exporter is built and nothing is sent (no connection
+  errors when there is no collector). `OTEL_TRACES_EXPORTER=none` selects it when `TUVL_TELEMETRY_EXPORTER` is not set;
+  `.tuvl/telemetry.yaml` takes `exporter: none`. The default (`otlp`) is unchanged, and `TUVL_TELEMETRY_ENABLED=false`
+  still turns tracing off, ids included. See [Observability](docs/observability.md#7-configuration-reference).
+- **Schema migrations for your app's tables.** `migrations/*.sql` travel in a bundle (manifest key `migrations`), and
+  `tuvl db migrate` applies the pending ones, each once, before a release starts. See [Migrations](docs/migrations.md).
+- **`tuvl iam` works on a bundle**: `tuvl iam --bundle app.tuvlpkg --verify-key … --env-file prod.env reset-admin <email>`
+  creates the administrator of an app that has no project folder, and a host can call
+  `tuvl.bundle.iam.reset_admin(prepared, env=…, email=…, password=…)` (or `tuvl.bundle.tasks.run`) without a CLI.
+  See [Bundles](docs/bundles.md#embedding-maintenance-tasks).
+- **A bundle carries the web UI `spec.ui.dir` names (`tuvl ship --ui DIR`/`--no-ui`), and a bundle app serves it on the API's origin** (`TUVL_SERVE_UI`); see [Bundles](docs/bundles.md#a-web-ui-in-the-bundle).
+- **`tuvl deploy` sends a bundle to a cloud that takes one**: signed with your key (`--sign-key` or `TUVL_BUNDLE_SIGN_KEY`), encrypted to the cloud's, with the web UI inside; an approval covers its exact bytes and `--bundle FILE` deploys a kept one. Other clouds get the archive as before; see [Bundles](docs/bundles.md#deploying-to-a-tuvl-cloud).
+- **`tuvl check storage` tests the two behaviours that differ between S3-compatible services.** A create-only probe writes a key twice with `if_exists: fail` and expects a conflict (a service that ignores `If-None-Match` would overwrite), and a paging probe lists two keys with `limit: 1` and expects a cursor and the second key on the next page (a service that answers in the V1 form would cut lists short). A failed probe says what the service did and which feature is unsafe on it; both clean up their keys. `docs/storage.md` has a section for Oracle Cloud Infrastructure Object Storage (`provider: s3`).
+- **Scheduled workflows follow a time zone and can catch up after a late start.** `trigger.schedule.timezone` (an IANA
+  name; else `TUVL_SCHEDULE_TIMEZONE`, UTC unless set) is the zone the cron is read in, with daylight saving as Debian
+  cron has it; fire times, run triggers and logs stay in UTC, and without a zone nothing changes.
+  `TUVL_SCHEDULE_CATCH_UP_SECONDS` (0, off) makes a starting process run each schedule's latest slot, once, when it
+  passed at most that long ago. The bundle manifest lists the schedules (`runtime_summary.schedules`), and
+  `tuvl.schedules.upcoming()` gives a host the engine's own fire times. See [Runtime](docs/runtime.md#scheduler).
+- **A host that sleeps idle processes can ask the app when it may.** `await running.activity()` (or
+  `tuvl.runtime.activity.current()`) returns `busy` and `next_wake`, the next cron fire, approval deadline or webhook
+  retry in UTC. See [Plugin bundles](docs/bundles.md#sleeping-an-idle-app).
+- **`tuvl.bundle.tasks.run` and `tuvl.bundle.iam.reset_admin` take `resources=`**, passed to `PreparedBundle.start`, so a
+  host that replaces the primary datasource runs IAM and other maintenance tasks on that database, not the bundle's
+  own. See [Bundles](docs/bundles.md#resources-from-the-host).
+
+### Fixed
+
+- `tuvl verify bundle` and `tuvl.bundle.verifier` refuse a bundle whose manifest `ui` entry does not match the files
+  under `ui/` (error code `bad_manifest`), as they refuse any other manifest that disagrees with its payload.
+- `tuvl ship` refuses a `Storage` file with a written-out `access_key`, `secret_key`, `session_token`, `account_key`,
+  `sas_token`, `credentials` or `access_token` (a `${VAR}` reference is fine); the build used to pass and the app
+  failed when it loaded the store.
+- `tuvl dev` reloads after the first store saved from Insight, every time: it creates the project's `storage/` folder
+  at start, so the file watcher already watches the folder the first save writes into (on Linux a file created
+  together with its new folder could go unseen).
+- **`tuvl ship` bundles the non-Python files under `agents/`** (fonts, templates), which code agents read through
+  `__file__`; they are hashed in `file_hashes`, text files are scanned for credentials, and one file may be at most
+  5 MiB. See [Bundles](docs/bundles.md#what-enters-the-payload).
+- **`TUVL_REDIS_KEY_PREFIX` sets the start of every key tuvl writes to Redis** (default `tuvl:`, the keys of today), so a Redis user
+  limited to `acme:*` can hold revoked tokens, ended sessions and sign-in state with `TUVL_REDIS_KEY_PREFIX=acme:tuvl:`. It
+  covers the four key families (`blacklist:`, `sessions-ended:`, `oauth_state:`, `oauth_device:`), also for `tuvl iam` and
+  a bundle started with `env`. A value that is not 1 to 64 characters of letters, digits, `_ - . :` ending in `:` stops the
+  start. See [Authentication](docs/auth.md).
+- **Webhooks and the `http` tool's `{{ }}` host can go through an outbound proxy.** Set `TUVL_OUTBOUND_PROXY=http://host:port`
+  where a process reaches the internet only through a proxy (a sandbox with only an egress proxy): deliveries and a host that arrives through
+  `{{ }}` then tunnel through it, with no local name lookup, and the proxy's allow-list decides which hosts are reached.
+  Literal internal and metadata addresses are still refused. `HTTPS_PROXY` is not read for these two senders; with the
+  setting empty nothing changes. See [Webhooks](docs/webhooks.md#security).
+
 ## [2.2.0] — 2026-12-10
 
 **The 2.2 release: one tuvl application can be the sign-in for all the others, a project can ship as one signed and
@@ -1002,7 +1100,7 @@ Upgrading from 2.1.0b2: nothing in your YAML changes. In a project created by `t
 
 - The `tuvl` help screen no longer lists `deploy` as "coming soon", and the `tuvl-ship` agent skill, the CLI reference and `docs/cli.md` describe
   the working command.
-- Needs a tuvl cloud with the client gateway (cloud.tuvl.io, the `tuvl-app-host` platform). A cloud's operator makes client tokens in its console.
+- Needs a tuvl cloud with the client gateway (such as cloud.tuvl.io). A cloud's operator makes client tokens in its console.
   Custom domains of your own (`app.acme.com`) are not supported yet.
 
 ---

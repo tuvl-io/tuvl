@@ -262,6 +262,24 @@ describe('triggers', () => {
     expect(view(paused).trigger.schedule?.input).toEqual({ note: 'x' })
     expect(view(setSchedule(paused, { input: {} })).trigger.schedule?.input).toEqual({})
   })
+
+  it('keeps the time zone through every other edit and clears it when emptied', () => {
+    const text = WF.replace('input: { order_id', 'schedule: { cron: "0 9 * * *", timezone: Asia/Riyadh }\n    input: { order_id')
+    expect(view(text).trigger.schedule?.timezone).toBe('Asia/Riyadh')
+    let out = setSchedule(text, { cron: '30 2 * * *' })
+    out = setSchedule(out, { input: { note: 'daily' } })
+    out = setSchedule(out, { enabled: false })
+    expect(view(out).trigger.schedule).toEqual({ cron: '30 2 * * *', enabled: false, input: { note: 'daily' }, timezone: 'Asia/Riyadh' })
+    expect(view(setSchedule(out, { timezone: 'Europe/Berlin' })).trigger.schedule?.timezone).toBe('Europe/Berlin')
+    const cleared = setSchedule(out, { timezone: '' })
+    expect(cleared).not.toContain('timezone')
+    expect(view(cleared).trigger.schedule?.timezone).toBeUndefined()
+  })
+
+  it('adds a time zone to the cron shorthand', () => {
+    const text = WF.replace('input: { order_id', 'schedule: "0 9 * * *"\n    input: { order_id')
+    expect(view(setSchedule(text, { timezone: 'Asia/Riyadh' })).trigger.schedule).toEqual({ cron: '0 9 * * *', enabled: true, input: {}, timezone: 'Asia/Riyadh' })
+  })
 })
 
 describe('file inputs', () => {

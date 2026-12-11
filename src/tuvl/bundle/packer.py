@@ -18,14 +18,18 @@ from tuvl.bundle import (
     MANIFEST_NAME,
     MANIFEST_VERSION,
     MAX_ENVELOPE_BYTES,
+    MAX_FILES,
+    MAX_UNCOMPRESSED_BYTES,
     PAYLOAD_ENC,
     PAYLOAD_PLAIN,
     SIGN_ALG,
     SIGNATURE_NAME,
     BundleError,
     crypto,
+    ui,
 )
 from tuvl.bundle.collector import Collection, sha256_hex
+from tuvl.bundle.verifier import Verified, read_payload
 
 
 def canonical_json(value: Any) -> bytes:
@@ -55,6 +59,21 @@ def ustar(entries: list[tuple[str, bytes]]) -> bytes:
     return buf.getvalue()
 
 
+def check_limits(files: dict[str, bytes]) -> None:
+    """Refuse at ship what a reader refuses: more files, or a larger unpacked payload, than a bundle may hold."""
+    if len(files) > MAX_FILES:
+        raise BundleError(
+            "too_many_files", f"{len(files)} files: a bundle holds at most {MAX_FILES}"
+        )
+    blocks = sum(1 + -(-len(data) // tarfile.BLOCKSIZE) for data in files.values()) + 2
+    size = -(-blocks * tarfile.BLOCKSIZE // tarfile.RECORDSIZE) * tarfile.RECORDSIZE
+    if size > MAX_UNCOMPRESSED_BYTES:
+        raise BundleError(
+            "payload_too_large",
+            f"the payload unpacks to {size} bytes: a bundle holds at most {MAX_UNCOMPRESSED_BYTES}",
+        )
+
+
 def payload(files: dict[str, bytes]) -> bytes:
     """The deterministic ``payload.tar.gz``: sorted members, zeroed metadata, gzip mtime 0."""
     raw = ustar(sorted(files.items()))
@@ -75,7 +94,11 @@ def manifest(
     def lock_hash(rel: str) -> str:
         return sha256_hex(contents[rel]) if rel in contents else ""
 
-    return {
+    migrations = [
+        {"name": rel.rsplit("/", 1)[-1], "sha256": sha256_hex(contents[rel])}
+        for rel in collection.migrations
+    ]
+    body: dict[str, Any] = {
         "manifest_version": MANIFEST_VERSION,
         "project": {
             "name": project["name"],
@@ -89,16 +112,24 @@ def manifest(
             "uv_lock_sha256": lock_hash("uv.lock"),
             "pyproject_sha256": lock_hash("pyproject.toml"),
         },
+        # only when there are some: a bundle without them stays what older engines wrote, byte for byte
+        **({"migrations": migrations} if migrations else {}),
         "runtime_summary": {
             "has_code_agents": bool(collection.code_agents),
             "code_agents": collection.code_agents,
             "workflows": collection.workflows,
+            "schedules": collection.schedules,
             "models": collection.models,
             "declared_env_vars": collection.env_vars,
             "declared_egress_hosts": collection.egress_hosts,
+            "data_points": collection.data_points,
+            "egress_vars": collection.egress_vars,
         },
         "file_hashes": {rel: sha256_hex(data) for rel, data in sorted(contents.items())},
     }
+    if collection.ui is not None:
+        body["ui"] = ui.manifest_entry(body["file_hashes"])
+    return body
 
 
 @dataclass(frozen=True)
@@ -139,8 +170,110 @@ def pack(
     if MANIFEST_NAME in contents:
         raise BundleError("bad_path", f"{MANIFEST_NAME} is reserved for the bundle manifest")
     body = manifest(collection, contents, project=project, tuvl_version=tuvl_version, extras=extras)
+    check_limits({**contents, MANIFEST_NAME: canonical_json(body)})
     inner = payload({**contents, MANIFEST_NAME: canonical_json(body)})
+    data, envelope = _seal(
+        inner,
+        project_name=project["name"],
+        project_version=project["version"],
+        tuvl_version=tuvl_version,
+        extras=extras,
+        sign_key=sign_key,
+        encrypt_to=encrypt_to,
+        recipient_key_id=recipient_key_id,
+        timestamp=timestamp,
+        _ephemeral=_ephemeral,
+        _nonce=_nonce,
+    )
+    return Packed(
+        data=data,
+        envelope=envelope,
+        manifest=body,
+        content_sha256=sha256_hex(inner),
+        file_count=len(contents) + 1,
+    )
 
+
+def reseal(
+    verified: Verified,
+    *,
+    sign_key: bytes,
+    encrypt_to: bytes | None = None,
+    recipient_key_id: str | None = None,
+    timestamp: str | None = None,
+) -> Packed:
+    """The verified payload, byte for byte, under a new envelope signed by *sign_key*.
+
+    *verified* is what :func:`tuvl.bundle.verifier.verify` returned with the payload checked
+    (decrypted when it was encrypted). ``encrypt_to`` is the new recipient's raw X25519 public key,
+    or ``None`` for no encryption. Project name, version, ``tuvl_version`` and extras stay the
+    original's; the old signature is not kept.
+    """
+    inner = verified.content
+    if verified.manifest is None or inner is None:
+        raise BundleError(
+            "not_decrypted",
+            "the payload was not decrypted and checked: verify the bundle with its decrypt key first",
+        )
+    # Kept, not rebuilt: another zlib (zlib-ng) compresses the same files to other bytes.
+    content_sha256 = sha256_hex(inner)
+    if (
+        content_sha256 != verified.content_sha256
+        or read_payload(inner) != (verified.manifest, verified.files)
+        or json.loads(verified.envelope_bytes) != verified.envelope
+    ):
+        raise BundleError(
+            "reseal_mismatch",
+            "the bundle changed after it was verified (a changed bundle is a new ship)",
+        )
+    old = verified.envelope
+    project_name, project_version = old.get("project_name"), old.get("project_version")
+    tuvl_version, extras = old.get("tuvl_version"), old.get("extras")
+    if not (
+        isinstance(project_name, str)
+        and isinstance(project_version, str)
+        and isinstance(tuvl_version, str)
+        and isinstance(extras, list)
+        and all(isinstance(extra, str) for extra in extras)
+    ):
+        raise BundleError(
+            "bad_envelope", "project_name, project_version, tuvl_version or extras is malformed"
+        )
+    data, envelope = _seal(
+        inner,
+        project_name=project_name,
+        project_version=project_version,
+        tuvl_version=tuvl_version,
+        extras=extras,
+        sign_key=sign_key,
+        encrypt_to=encrypt_to,
+        recipient_key_id=recipient_key_id,
+        timestamp=timestamp,
+    )
+    return Packed(
+        data=data,
+        envelope=envelope,
+        manifest=verified.manifest,
+        content_sha256=content_sha256,
+        file_count=len(verified.files) + 1,
+    )
+
+
+def _seal(
+    inner: bytes,
+    *,
+    project_name: str,
+    project_version: str,
+    tuvl_version: str,
+    extras: list[str],
+    sign_key: bytes,
+    encrypt_to: bytes | None,
+    recipient_key_id: str | None,
+    timestamp: str | None,
+    _ephemeral: bytes | None = None,
+    _nonce: bytes | None = None,
+) -> tuple[bytes, dict[str, Any]]:
+    """The outer tar around the payload *inner*: ``(bundle bytes, envelope)``."""
     signer_pub = crypto.sign_public(sign_key)
     signer_id = crypto.key_id(signer_pub)
     encryption: dict[str, str] | None = None
@@ -173,8 +306,8 @@ def pack(
         "payload_name": payload_name,
         "payload_sha256": sha256_hex(entry),
         "payload_size_bytes": len(entry),
-        "project_name": project["name"],
-        "project_version": project["version"],
+        "project_name": project_name,
+        "project_version": project_version,
         "signer": {"alg": SIGN_ALG, "key_id": signer_id, "public_key": crypto.b64e(signer_pub)},
         "tuvl_version": tuvl_version,
     }
@@ -185,10 +318,4 @@ def pack(
     data = ustar(
         [(ENVELOPE_NAME, envelope_bytes), (SIGNATURE_NAME, signature), (payload_name, entry)]
     )
-    return Packed(
-        data=data,
-        envelope=envelope,
-        manifest=body,
-        content_sha256=sha256_hex(inner),
-        file_count=len(contents) + 1,
-    )
+    return data, envelope

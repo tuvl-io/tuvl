@@ -52,10 +52,12 @@ class ForkResponse(BaseModel):
 @admin_router.get("/admin/workflows", summary="List the loaded workflows")
 async def admin_list_workflows() -> list[dict[str, Any]]:
     from tuvl.contract.registry import WORKFLOWS
+    from tuvl.core.engine.scheduler import effective_zone
 
     out = []
     for name, doc in sorted(WORKFLOWS.items()):
         http = doc.spec.trigger.http
+        schedule = doc.spec.trigger.schedule
         out.append(
             {
                 "name": name,
@@ -64,7 +66,8 @@ async def admin_list_workflows() -> list[dict[str, Any]]:
                 "trigger_path": http.path if http else None,
                 "trigger_method": http.method if http else None,
                 "api_enabled": bool(http and http.enabled),
-                "schedule": doc.spec.trigger.schedule.cron if doc.spec.trigger.schedule else None,
+                "schedule": schedule.cron if schedule else None,
+                "schedule_timezone": effective_zone(schedule.timezone) if schedule else None,
                 "schedule_enabled": doc.spec.trigger.active_schedule is not None,
                 "models": list(doc.spec.models),
                 "required_scope": doc.metadata.required_scope,

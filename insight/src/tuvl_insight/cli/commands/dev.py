@@ -121,6 +121,7 @@ def dev_cmd(
         )
     )
 
+    _ensure_save_folders(resolved)
     bind_host = "0.0.0.0" if allow_hosts else "127.0.0.1"
     env = _build_env(key, port, resolved, allow_hosts, auto_login)
     argv = [
@@ -236,6 +237,25 @@ def _open_ui_when_ready(port: int) -> None:
         except Exception:
             pass
         time.sleep(0.5)
+
+
+def _ensure_save_folders(project: Path) -> None:
+    """Create the folder a first save from Insight writes into, so the watcher already watches it.
+
+    On Linux a file created together with its new folder can go unseen, and the server would not reload.
+    """
+    import yaml
+
+    rel = "storage"
+    try:
+        data = yaml.safe_load((project / "config.yaml").read_text())
+        configured = data["dirs"]["storage"]
+        rel = configured if isinstance(configured, str) and configured else rel
+    except (OSError, yaml.YAMLError, KeyError, TypeError):
+        pass
+    folder = (project / rel).resolve()
+    if folder.is_relative_to(project.resolve()):
+        folder.mkdir(parents=True, exist_ok=True)
 
 
 def _reload_excludes(project: Path) -> list[str]:

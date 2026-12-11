@@ -28,6 +28,10 @@
   "hidden": true
  },
  {
+  "command": "db migrate",
+  "hidden": false
+ },
+ {
   "command": "deploy",
   "hidden": true
  },
@@ -274,6 +278,10 @@
  {
   "command": "replay runs",
   "hidden": true
+ },
+ {
+  "command": "reseal bundle",
+  "hidden": false
  },
  {
   "command": "review code",

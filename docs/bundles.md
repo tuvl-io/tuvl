@@ -58,8 +58,13 @@ Only these, and only as regular files (a symlink anywhere stops the ship):
   `CollectionConfig`, `FederationProvider`, `OIDCClient`, `RoleSeed`, `EnvConfig`, `Artifact`, `Storage`,
   `SystemConfig`, `TelemetryConfig`, `ProjectConfig` (a file that mixes these with other kinds stops
   the ship)
+- the app's schema migrations, `migrations/*.sql` (see [migrations](migrations.md))
 - prose artifacts `artifacts/**/*.md`
 - `agents/**/*.py` and the project modules agent code imports (followed transitively)
+- every other regular file under `agents/` (fonts, templates and the like), so code that reads
+  `Path(__file__).parent / "_fonts" / …` finds them in the bundle; hidden files, caches and the development
+  files below are left out, one file may be at most 5 MiB (the error names it), and a file that should not
+  ship belongs outside `agents/`
 
 Never: `.env*`, keys and certificates (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `*signing_key*`,
 `id_ed25519*` — one among the collected files stops the ship), `idea/`, `specs/`, `tests/`, `fixtures/`,
@@ -69,13 +74,60 @@ Never: `.env*`, keys and certificates (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `*sig
 depth; `tuvl ship` lists each skipped directory below the top level that holds runtime files, such as
 `workflows/build/`.
 
-Before packing, every collected file is scanned for hardcoded credentials (`sk-…`, `sk_live_…`, `AKIA…`,
+Before packing, every collected text file is scanned for hardcoded credentials (`sk-…`, `sk_live_…`, `AKIA…`,
 `AIza…`, `ghp_…`, `xox…-`, private key blocks), and a key such as `password`, `api_key`, `secret` or `token` that
 holds a value instead of a `${VAR}` reference also counts (in a workflow, only where values are sent: `with`,
 `headers`, `auth`, `env`). A match stops the ship and names the file and the line or key, not the value; use an
-`${ENV_VAR}` reference instead. The scan knows these forms only: it is a safety net, not a guarantee.
+`${ENV_VAR}` reference instead. A file under `agents/` that is not UTF-8 text (a font, an image) is not scanned. The scan knows
+these forms only: it is a safety net, not a guarantee.
 
 Agent code is read with `ast.parse` only. Nothing in the project is imported or run while bundling.
+
+## A web UI in the bundle
+
+A project's browser UI, a folder of static files with `index.html` at its top, travels in the bundle when
+`config.yaml` names it; without the setting nothing changes:
+
+```yaml
+kind: ProjectConfig
+spec:
+  ui:
+    dir: ui        # a folder inside the project: no `..`, not reached through a link
+```
+
+`tuvl ship --format bundle --ui DIR` takes another folder (relative to the project) and `--no-ui` leaves the UI
+out. The folder ships as it is, with no build step, and the same files `tuvl deploy` would send: every regular file
+except hidden files, links, `serve.py` (the dev proxy), `tests/`, `specs/`, `node_modules/`, `__pycache__/` and
+`Thumbs.db`. In the payload the files sit under `ui/`, whatever the folder is called; they are hashed in
+`file_hashes`, count toward the 2000-file and 50 MiB limits like any file (ship checks both before it writes), text
+files are scanned for credentials and a key file stops the ship, as above. The ship also stops when the folder has
+no `index.html` at its top, when a UI path starts with a segment the engine answers itself (`admin`, `api`, `auth`,
+`dev`, `health`, `insight`, `mcp`, `models`, `oidc`, `ready`, `registry`), or when another file of the bundle is under
+`ui/` or inside the folder. `tuvl validate` checks the setting.
+
+The manifest gets a `ui` key (`manifest_version` stays `1`; a bundle without a UI has none):
+
+```json
+"ui": {"dir": "ui", "index": "ui/index.html", "files": 57, "sha256": "…"}
+```
+
+`sha256` is the sha256 of the lines `<path> <sha256>\n` (one space) of every payload file under `ui/`, sorted by
+path, with the hashes `file_hashes` holds; a host that is sent the UI separately can check it against the bundle.
+`PreparedBundle.ui_dir` is the extracted folder, or `None`.
+
+A bundle app serves the UI on the API's own origin, so the page calls the API without CORS (`apiBase: ""`):
+
+- every engine and workflow route wins: the UI answers only a GET or HEAD no route matched, with exactly the files
+  the manifest lists; a route that takes another method still answers 405;
+- `GET /` is `index.html` instead of the JSON status (`/health` and `/ready` keep theirs);
+- a path that is no file is `index.html` when the request asks for `text/html` (a page the browser opens), and the
+  engine's 404 otherwise, always under the segments listed above;
+- each file goes out with the content type of its extension (an unknown one is `application/octet-stream`),
+  `X-Content-Type-Options: nosniff`, `Cache-Control: no-cache` and its sha256 as `ETag`, so a browser revalidates
+  and gets a 304 for a file it holds;
+- at start the engine logs `ui.file.shadowed` for each UI file a route answers instead.
+
+`TUVL_SERVE_UI=false` turns this off, for a host that serves the files itself (from `ui_dir`).
 
 ## Wire format `tuvl.bundle/v1`
 
@@ -165,29 +217,105 @@ says the payload was not checked.
   "project": {"name": "refund_flow", "version": "0.1.0", "python_requires": ">=3.13",
               "tuvl_version": "2.2.0", "extras": ["mcp"]},
   "locks": {"tuvl_lock_sha256": "…", "uv_lock_sha256": "…", "pyproject_sha256": "…"},
+  "migrations": [{"name": "0001_refund_reason.sql", "sha256": "…"}],
   "runtime_summary": {
     "has_code_agents": true,
     "code_agents": [{"agent_id": "score_ticket", "module": "agents.score_ticket",
                      "function": "score_ticket", "file": "agents/score_ticket.py",
                      "is_async": true, "imports": ["decimal", "httpx", "tuvl"]}],
     "workflows": ["refund_flow"],
+    "schedules": [{"workflow": "refund_flow", "cron": "0 6 * * *", "timezone": "Europe/Berlin",
+                   "tenants": []}],
     "models": ["Order", "Refund"],
     "declared_env_vars": [{"name": "OPENAI_API_KEY", "secret": true, "required": true}],
-    "declared_egress_hosts": ["api.openai.com", "api.stripe.com", "mcp.internal.example.com"]
+    "declared_egress_hosts": ["api.openai.com", "api.stripe.com", "mcp.internal.example.com"],
+    "data_points": {
+      "datasources": [{"name": "main_postgres", "kind": "DataSource", "type": "postgresql", "primary": true,
+                       "spec": {"type": "postgresql",
+                                "connection": {"host": {"var": "POSTGRES_HOST", "default": "localhost"},
+                                               "port": 5432, "password": {"var": "POSTGRES_PASSWORD"}},
+                                "pooling": {"max_size": 20}}}],
+      "stores": [{"name": "receipts", "provider": "local",
+                  "spec": {"provider": "local", "prefix": "receipts/",
+                           "root": {"var": "RECEIPTS_ROOT", "default": "./data/storage"}}}],
+      "models": [{"name": "default", "kind": "AgentModel", "spec": {"model": "openai/gpt-4o"},
+                  "key_env": "OPENAI_API_KEY", "default_host": "api.openai.com"}],
+      "vector": {"needed": false, "datasource": ""},
+      "federation": [],
+      "mcp_servers": [],
+      "webhooks": [{"workflow": "refund_flow", "name": "ops", "url": {"var": "OPS_WEBHOOK_URL"}}]
+    },
+    "egress_vars": [{"var": "OPS_WEBHOOK_URL", "default_host": null}]
   },
   "file_hashes": {"agents/score_ticket.py": "…", "pyproject.toml": "…"}
 }
 ```
 
+- `migrations`: the `migrations/*.sql` files in apply order (the byte order of the name), each with its sha256;
+  absent when there are none (`PreparedBundle.migrations` is then empty). A host applies them before the bundle
+  serves: `tuvl db migrate --bundle`, or `tuvl.core.migrations.apply` (see [migrations](migrations.md)).
 - `code_agents`: `@agent("…")` functions in the top-level `agents/*.py` files the runtime loads. The
   name must be a string literal.
 - `declared_env_vars`: `EnvConfig` variables, then every other `${VAR}` reference in the contracts and
   each model provider's key variable. Names and flags only, never values. A reference with a default
   (`${VAR:…}`) is not required; for undeclared variables `secret` is guessed from the name.
-- `declared_egress_hosts`: hosts of literal `http(s)`/`ws(s)` URLs under `url`, `base_url`, `api_base`,
-  `endpoint` and `server_url` keys (`http` tools, MCP artifacts, webhooks), plus each model provider's
-  default endpoint. A host written as `${VAR}` cannot be known statically and is left out.
+- `declared_egress_hosts`: a sorted list of plain host names (or `*.example.com` patterns) the app may
+  call: hosts of literal `http(s)`/`ws(s)` URLs in fields named `url`, `base_url`, `api_base`,
+  `endpoint`, `server_url` or ending in `_url`, `_uri`, `_base` or `_endpoint` (`http` tools, MCP
+  artifacts, webhooks); the host of the default in `${VAR:https://host/path}`; each model provider's
+  default endpoint; and `spec.egress` in `config.yaml`. A host written inside a URL as `${VAR}` or
+  `{{ … }}` cannot be known statically and is left out. The list is an allow-list for a host to show
+  for review, not a record of calls: it can hold a host the server never contacts.
+- `egress_vars`: one `{"var", "default_host"}` entry per variable that supplies a URL field, sorted by
+  `var`. `default_host` is the host of the variable's default, or `null` when it has none. A host that
+  builds an allow-list resolves each variable's deploy-time value and allows that host too.
+- `schedules`: the schedules that fire, one per workflow whose document and `trigger.schedule` are both enabled,
+  sorted by workflow: the `cron`, its `timezone` (`null` when the schedule names none and follows the deployment's
+  `TUVL_SCHEDULE_TIMEZONE`, UTC unless set) and the workflow's `tenants` (`multi_tenant` mode). A host computes the
+  fire times with `tuvl.schedules.upcoming` ([runtime](runtime.md#scheduler)); `prepared.schedules` returns the
+  list. A bundle from an engine without this key lists none: read it with a default, as every key here.
+- `data_points`: every resource the contracts name, for a host that provides them. Each document's `spec` is
+  copied as written, and nothing is read from the environment. A string that is exactly one `${NAME}` or
+  `${NAME:default}` becomes `{"var": "NAME", "default": "…"}` (no `default` without one), a string with no `${`
+  stays as it is, and text mixed with `${…}` becomes `{"template": "<the string>"}`; numbers and booleans stay.
+  Under a secret key (`password`, `api_key`, `client_secret`, `token`, `secret_key`, `access_key`, the
+  `Storage` credential fields, …) only variable names are written, never a value or a default: exactly one
+  reference is `{"var": "NAME"}`, with `"optional": true` when it has a default; text mixed with references is
+  `{"vars": ["NAME", …]}` (the names, sorted); text or a number with no reference is `{"literal": true}`. An empty
+  string, `true`/`false` and `null` stay as they are. Lists are sorted by name; a document with `enabled: false` is
+  left out.
+  - `datasources`: `DataSource` and `RedisConfig`; `primary` is `metadata.primary`.
+  - `stores`: `Storage`.
+  - `models`: `AgentModel`, `EmbeddingConfig` and each entry of an `EmbeddingRegistry`. `key_env` is the
+    provider's key variable when the spec sets no `api_key`; `default_host` is the host of the provider's endpoint
+    when it sets no `api_base` (`null` when the endpoint is built from the environment, as for `bedrock`).
+  - `vector`: `needed` when an `EmbeddingConfig`, `EmbeddingRegistry`, `CollectionConfig` or
+    `CollectionRegistry` is enabled (the vector store needs pgvector); `datasource` is `spec.vector_datasource` of
+    `config.yaml`, `""` for the primary.
+  - `federation`: `FederationProvider`.
+  - `mcp_servers`: the `type: mcp` artifacts a workflow reaches (`tool.server`, loop `tools[].mcp`);
+    `transport` is `sse` unless the artifact says `stdio`.
+  - `webhooks`: `spec.webhooks` of each workflow, with its `url`.
+
+  `PreparedBundle.data_points` returns this mapping. A bundle built by an older tuvl has none: a reader takes a
+  missing key as "not listed" (`manifest_version` stays `"1"`).
 - `file_hashes`: every payload file except the manifest.
+
+### Declare your outbound hosts
+
+Hosts named in contracts are found for you. A Python code agent that calls out through `ctx.http`
+names no host in any file, so list its hosts in `config.yaml`:
+
+```yaml
+kind: ProjectConfig
+spec:
+  egress:
+    - api.partner.example
+    - "*.cdn.partner.example"   # any subdomain
+```
+
+Each entry is a lower-case host name of at least two labels (letters, digits and `-`), with no scheme,
+port or path. `tuvl lint project` and `tuvl ship` refuse any other entry and name it.
 
 ## Serving a bundle
 
@@ -225,7 +353,7 @@ prepared = BundleRuntime.prepare(
     preimport_agents=True,
     strict_version_check=True,
 )
-running = prepared.start(env=secrets, role="all", code_executor=None, production=True)
+running = prepared.start(env=secrets, resources=None, role="all", code_executor=None, production=True)
 # serve running.asgi_app with any ASGI server; pools open in its lifespan
 await running.close()
 ```
@@ -244,8 +372,9 @@ started.
 `start(env=…)` checks every required variable of the manifest (and `TUVL_SIGNING_KEY` when `production`)
 and raises `MissingRuntimeEnvError` naming the missing ones, never a value. The engine then reads its
 configuration from `env` alone (not from `/run/secrets` either: put what you keep there into `env`); nothing is
-written to `os.environ`. A value that does not fit a setting (a port that is not a number) raises a `BundleError`
-naming the variable, not the value. Secret values (declared secrets, engine secrets, any variable named like a
+written to `os.environ`. A value that does not fit a setting (a port that is not a number, a `TUVL_REDIS_KEY_PREFIX` that is not a valid
+prefix) raises a `BundleError` naming the variable, not the value. `TUVL_REDIS_KEY_PREFIX` in `env` is the start of every
+Redis key the bundle's engine writes (default `tuvl:`), for a Redis user limited to one prefix. Secret values (declared secrets, engine secrets, any variable named like a
 key, token or password, and the password inside any connection URL) are replaced by `*****` in logs, in the error
 messages a run records and returns, and in trace spans. Values shorter than six characters, and anything derived
 from a secret (encoded, truncated), are not recognised. A secret an agent puts in its own outputs is data: it is
@@ -257,6 +386,185 @@ The engine keeps registries, settings and SQL metadata per process, so one bundl
 second `start()` before `close()` raises `BundleRuntimeError`. Bundles started and closed one after
 another share nothing. Code imported by `prepare()` runs with the host's privileges; isolate it with a
 custom `CodeExecutor` (see [engines](engines.md#where-the-function-runs)) or at the process level.
+
+#### Resources from the host
+
+`start(resources=…)` supplies data points in place of what the YAML says, by group and by the names `data_points`
+lists:
+
+```python
+running = prepared.start(env=secrets, resources={
+    "datasources": {"main_postgres": {
+        "connection": {"host": "127.0.0.1", "port": 5432, "database": "d", "username": "u",
+                       "password": "${POSTGRES_PASSWORD}"},
+        "pooling": {"min_size": 1, "max_size": 5}}},
+    "stores": {"po_documents": {
+        "provider": "s3", "endpoint": "http://127.0.0.1:9000", "bucket": "b", "prefix": "app/purchase-orders/",
+        "path_style": True, "access_key": "${X_ACCESS_KEY}", "secret_key": "${X_SECRET_KEY}"}},
+    "models": {"default": {"api_base": "http://127.0.0.1:9101/v1beta/openai", "api_key": "${LLM_KEY}"}},
+})
+```
+
+- `datasources` are `DataSource` and `RedisConfig` documents, `stores` are `Storage`, and `models` are `AgentModel`,
+  `EmbeddingConfig` and the entries of an `EmbeddingRegistry` (by their `name`). A name that two documents of a group
+  share is replaced in both.
+- Each key given replaces that key of the document's `spec` (of the entry, in an `EmbeddingRegistry`); a block such as
+  `connection` or `pooling` is replaced whole, not merged. Keys not given stay as written. The engine applies them
+  each time it loads the extracted contracts, before it registers any of them: a `local` store becomes `s3`, a
+  datasource reaches another server and a model another endpoint, and the bundle stays as it was signed.
+- Values go through the same `${NAME}` expansion as the YAML. A secret key (`password`, `api_key`, `token`,
+  `client_secret`, `access_key`, `secret_key` and the other `Storage` credential fields) takes only a `${NAME}`
+  reference to a variable in `env` (or `""` or `null` for none), neither the value nor a default; so does a password
+  inside a URL. Every variable an override refers to is masked like a declared secret.
+- `start()` checks them before it installs anything, and its messages name the data point and the key, never a
+  value: a group or a name the bundle does not have is `unknown_data_point`, a value that is not a mapping where one
+  belongs is `bad_resources`, a secret written out is `literal_secret`, and a `${NAME}` without a default that `env`
+  does not set (or sets empty) raises `MissingRuntimeEnvError` (`missing_env`).
+- With `resources`, `env` needs only the variables still in effect: one that only a replaced key refers to is no
+  longer required, one in a key you left as written still is, and so is every `${NAME}` without a default in your
+  keys. Replace `connection` and keep `pooling`, and the `POSTGRES_*` names of the connection are not needed while
+  the pooling variables are; no placeholders. `missing_env(env, production=..., resources=...)` gives the same list
+  without starting; without `resources` it counts every required variable the manifest lists.
+- `close()` removes them, so a bundle started after it without `resources` reads its YAML as written. A project
+  served from its directory (`tuvl dev`, `tuvl serve app`) has none.
+
+An outbound proxy is not a resource. `httpx` reads `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` from `os.environ` when a
+client is created, and `env` is never written there: export them into the process environment before `start()`.
+Webhook deliveries and `http` tools to a host that arrives through `{{ }}` never read those variables; they use
+`TUVL_OUTBOUND_PROXY`, set in `env` like any variable (see [Webhooks](webhooks.md#security) and
+[the `http` tool](engines.md#use-http)).
+
+#### Re-sealing for another signer or recipient
+
+A host that hands a developer's bundle to workers it does not give its own decryption key re-seals it: it verifies
+and decrypts the bundle, then puts the same payload under a new envelope, signed with a key the workers trust and
+encrypted to the workers' key or not at all.
+
+```python
+from tuvl.bundle import packer, verifier
+
+verified = verifier.verify(data, verify_key=developer_pub, decrypt_key=host_priv)
+packed = packer.reseal(
+    verified,
+    sign_key=release_priv,             # raw Ed25519 private key of the new signer
+    encrypt_to=None,                   # or the workers' raw X25519 public key
+    recipient_key_id=None,             # with encrypt_to: its name in the envelope (default: its fingerprint)
+    timestamp=None,                    # default: now, or SOURCE_DATE_EPOCH
+)
+# packed.data is the new .tuvlpkg; a worker loads it with release_pub alone
+```
+
+What stays equal: the payload byte for byte, so `content_sha256`, every file and `bundle-manifest.json` with its
+`file_hashes`; and from the envelope `project_name`, `project_version`, `extras` and `tuvl_version`, the engine the
+code was shipped for, which `prepare()` checks. What is new: the signer, the encryption (and with it the payload
+entry's name, `payload_sha256` and size), `created_at` and the signature. The old signature and signer are not
+kept: record `verified.signer_key_id` beside the release to keep the origin.
+
+`reseal()` takes only a payload that `verify()` decrypted and checked (`not_decrypted` otherwise) and refuses one
+whose payload, files, manifest or envelope changed after verification (`reseal_mismatch`): a changed bundle is a
+new ship. The payload's gzip bytes are kept, not rebuilt, so a host whose zlib compresses differently gets the same
+`content_sha256`. On the command line:
+
+```bash
+tuvl reseal bundle dist/refund_flow-0.1.0.tuvlpkg -o release/refund_flow-0.1.0.tuvlpkg \
+  --verify-key developer.pub --decrypt-key ~/.tuvl/keys/host.key \
+  --sign-key ~/.tuvl/keys/release.key --no-encrypt --json
+```
+
+It takes the key options of `tuvl ship --format bundle` for the new seal (`--sign-key`, `--encrypt-to` or
+`--no-encrypt`, `--recipient-key-id`, with the same `TUVL_BUNDLE_*` defaults) and those of `tuvl verify bundle`
+for the bundle it opens, writes nothing unless every check passes, and reads nothing from a `.env` file. `--json`
+names the original signer as `previous_signer_key_id`.
+
+#### Sleeping an idle app
+
+A host that stops or freezes idle processes asks `await running.activity()` (the same as
+`tuvl.runtime.activity.current()`) whether the process may sleep and when it must run again. Ask on the event loop
+that serves `asgi_app`, once its lifespan has started. Each answer is one database query plus the process's own
+state, so asking every few seconds is fine. It returns `Activity(busy, next_wake, reasons)`:
+
+- `busy`: there is work now; keep the process running. A run is queued, running or compensating (in any process,
+  for any tenant); this process executes a run; a cron slot is due or its fire is still enqueueing runs; an
+  approval is past its deadline and waits for the sweep that expires it; a webhook notification is due or this
+  process is sending one.
+- `next_wake`: the earliest time known work comes due, a timezone-aware UTC `datetime`: the next cron fire, the
+  nearest deadline of a pending approval, the next retry of a pending webhook notification. Have the process
+  running by then. `None` when no work is scheduled: only a request brings new work. It is in the past only
+  while `busy`.
+- `reasons`: what makes it busy, for logs: `runs`, `worker`, `schedule`, `approvals`, `webhooks`.
+
+When `activity()` raises (the database does not answer, the runtime has not started or has stopped) or does not
+return within the time the host allows, treat the process as busy. Open HTTP requests are not counted: the host
+sees those itself. Each process reports the database and its own work, so a host that sleeps an app of several
+processes asks each of them.
+
+### Embedding: maintenance tasks
+
+A host that holds a bundle and no project folder can run one task against the app's database, with no HTTP
+server: `tuvl.bundle.tasks.run` starts the bundle with `env` (as above), loads its configuration from the
+extracted folder, opens the primary datasource and Redis, hands `task` a session, then closes everything and
+removes the extracted folder, also when the task fails. No table is created.
+
+```python
+from tuvl.bundle import iam, tasks
+
+roles = await iam.reset_admin(prepared, env=env, email="admin@example.com", password=password)
+
+async def task(session):                      # any other work on the session
+    ...
+await tasks.run(prepared, env=env, task=task)
+```
+
+Both take `resources=` (the shape [`start()`](#resources-from-the-host) takes, `None` by default): a host that replaces
+the primary datasource runs the task on that database. `prepared` is used up by the call. It is safe to call again in
+the same process with a new `prepare()`. When a Redis datasource is configured but cannot be reached the call raises
+`BundleError` (`redis_unreachable`) before the task runs, so a change never leaves the server's Redis copy stale. Errors
+name variables, never values. Pass the password in memory, not on a command line.
+
+The same from a shell, for people: `tuvl iam --bundle app.tuvlpkg --verify-key … --env-file prod.env reset-admin
+admin@example.com` (also `--decrypt-key`; the key rules are those of `serve app --bundle`, and `--bundle` and
+`--project-dir` exclude each other). The new password is read from stdin (twice) or `TUVL_IAM_NEW_PASSWORD`.
+`iam scopes list` reads the project folder and does not take `--bundle`.
+
+## Deploying to a tuvl cloud
+
+`tuvl deploy` sends a bundle to a cloud whose `GET /client/v1/me` lists `bundle` in `accepts`; a cloud that answers
+without `accepts` gets the archive, as before. The bundle is built the way `tuvl ship --format bundle` builds it (the same
+gate, in the same process), signed with your key and encrypted to the key the cloud publishes:
+
+```bash
+tuvl generate key --type bundle-sign --write                        # once: ~/.tuvl/keys/bundle-sign.key and .pub
+export TUVL_BUNDLE_SIGN_KEY="$(cat ~/.tuvl/keys/bundle-sign.key)"   # or pass --sign-key FILE
+# register ~/.tuvl/keys/bundle-sign.pub in the cloud's console: Settings, Bundle signing keys
+tuvl deploy
+```
+
+Without a signing key the deploy stops and prints these steps; it never makes a key. The web UI travels inside the bundle
+(`spec.ui.dir`, `--ui DIR`, `--no-ui`) and is not uploaded on its own; `--ui-only`, and `--archive` with a web UI,
+are refused unless the cloud also lists `ui-upload`. Each build encrypts with a fresh key, so the bundle is built
+once: the approval a coding agent waits for covers exactly its bytes, kept as `.tuvl/deploy/<digest>.tuvlpkg`, and
+`tuvl deploy --bundle FILE` uploads such a file unchanged (`--bundle` and `--archive` exclude each other). Only the
+bundle leaves your machine: no private key and no secret value.
+
+| Request | |
+|---|---|
+| `GET /client/v1/me` | adds `"accepts": ["archive", "bundle"]`, with `"ui-upload"` when the cloud takes a UI on its own |
+| `GET /client/v1/bundle-key` | `{"public_key": "<base64 X25519>", "key_id": "…"}`; the envelope names `key_id` as the recipient |
+| `POST /client/v1/deployments` | the file field `bundle` (the `.tuvlpkg`) in place of `archive`; `plan`, `hostname`, `admin_email` and `admin_envelope` as for an archive; `202` with the job |
+| the job's `result` | `release` and `unset` (names still without a value) are printed when present |
+
+A refusal is `422` with `{"detail": "<message>", "code": "<code>"}`; `tuvl deploy` prints the message, what to do, and
+exits 1:
+
+| `code` | Also printed |
+|---|---|
+| `signer-unknown` (with `key_id`) | the key id and the `.pub` file to register: beside the `--sign-key` file, or `~/.tuvl/keys/bundle-sign.pub` |
+| `missing-secrets` (with `names`) | the names, never a value, to enter on the app's page in the console |
+| `engine-too-old`, `bundle-too-old` | the tuvl version the bundle was made for; the message names the cloud's engine |
+| `cannot-decrypt`, `bad-bundle` | the recipient key id, and how to build the bundle again |
+
+A new project cannot hold secrets before it exists, so for one the cloud registers the project and ends the job as
+failed, naming what is missing; `tuvl deploy` prints that message and exits 1.
 
 ## Test vector
 

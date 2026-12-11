@@ -78,6 +78,8 @@ Package the project for production — validate, containerize, and emit a Helm c
 | `--recipient-key-id` | TEXT |  | bundle: the recipient key's name in the envelope (default: its fingerprint). |
 | `--no-encrypt` |  |  | bundle: write the payload unencrypted, on purpose. |
 | `--allow-unlocked-deps` |  |  | bundle: ship although uv.lock is missing or stale. |
+| `--ui` | PATH |  | bundle: carry this web UI folder (in the project, relative to it) under ui/. Default: spec.ui.dir in config.yaml. |
+| `--no-ui` |  |  | bundle: leave the web UI out, whatever config.yaml says. |
 | `--json` |  |  | bundle: print the result as JSON on stdout (logs go to stderr). |
 
 
@@ -89,6 +91,8 @@ Deploy this project to a tuvl cloud with a client token (cloud.tuvl.io by defaul
 |---|---|---|---|
 | `--project-dir`, `-d` | DIRECTORY | `.` | Path to the tuvl project. |
 | `--archive` | FILE |  | Deploy this archive (made by `tuvl ship --format archive`) instead of packaging the project. |
+| `--bundle` | FILE |  | Deploy this bundle (a .tuvlpkg encrypted to this cloud's key, such as the one a waiting deploy kept) instead of packaging the project. |
+| `--sign-key` | TEXT |  | For a cloud that takes bundles: sign the bundle with this Ed25519 private key (a file holding base64, or env:NAME). Default: TUVL_BUNDLE_SIGN_KEY. |
 | `--url` | TEXT |  | The cloud to deploy to (default: $TUVL_CLOUD_URL, then https://cloud.tuvl.io). |
 | `--plan` | TEXT | `hobby` | The hosting plan for a new project (hobby or standard); its price is taken from your wallet. |
 | `--hostname` | TEXT |  | The name to serve a new deployment on (default: <project>.<the cloud's base domain>). |
@@ -1011,15 +1015,37 @@ Delete trace files (prompts, agent output) older than N days. The ledger is kept
 | `--older-than` | FLOAT | `30` | Days; the trace only, never the ledger |
 
 
+## `tuvl db`
+
+
+### `tuvl db migrate`
+
+Apply the pending migrations/*.sql to the primary database, in order and once each.
+
+| Option | Value | Default | What it does |
+|---|---|---|---|
+| `--project-dir`, `-d` | DIRECTORY |  | The project whose migrations/ to apply. Defaults to the current directory. |
+| `--bundle` | FILE |  | Apply the migrations of a signed .tuvlpkg bundle instead of a project directory. |
+| `--verify-key` | TEXT |  | With --bundle: the trusted Ed25519 public key (file, base64 or env:NAME). Default: TUVL_BUNDLE_VERIFY_KEY. Required. |
+| `--decrypt-key` | TEXT |  | With --bundle: the X25519 private key (file, base64 or env:NAME). Default: TUVL_BUNDLE_DECRYPT_KEY. |
+| `--env-file` | FILE |  | Variables added to the environment the datasource is read with; with --bundle, the environment the bundle is served with. |
+| `--dry-run` |  |  | Say what would run or be recorded; change nothing. |
+| `--mark-applied` | TEXT |  | Record the migrations up to and including NAME as applied without running them: once, for a database whose files were applied by other means. |
+
+
 ## `tuvl iam`
 
 Options for every `tuvl iam` command:
 
 | Option | Value | Default | What it does |
 |---|---|---|---|
-| `--project-dir`, `-d` | PATH | `.` | tuvl project directory |
+| `--project-dir`, `-d` | PATH |  | tuvl project directory |
 | `--email`, `-u` | TEXT |  | Administrator email to sign in as. (`TUVL_IAM_EMAIL`) |
 | `--password-stdin` |  |  | Read the administrator password from stdin (else TUVL_IAM_PASSWORD, else a prompt). |
+| `--bundle` | FILE |  | Work on a signed .tuvlpkg bundle instead of a project directory. |
+| `--verify-key` | TEXT |  | With --bundle: the trusted Ed25519 public key (file, base64 or env:NAME). Default: TUVL_BUNDLE_VERIFY_KEY. Required. |
+| `--decrypt-key` | TEXT |  | With --bundle: the X25519 private key (file, base64 or env:NAME). Default: TUVL_BUNDLE_DECRYPT_KEY. |
+| `--env-file` | FILE |  | With --bundle: the environment the bundle is served with, over the process's. |
 
 
 ### `tuvl iam app-roles assign`
@@ -1228,3 +1254,24 @@ List users with their roles.
 Let a user who is made to wait after failed sign-ins try again now.
 
 Arguments: `<email>`
+
+
+## `tuvl reseal`
+
+
+### `tuvl reseal bundle`
+
+Sign a verified bundle again for another host or recipient; the payload stays byte for byte.
+
+Arguments: `<path>`
+
+| Option | Value | Default | What it does |
+|---|---|---|---|
+| `--output`, `-o` | FILE |  | Where the re-sealed .tuvlpkg is written. |
+| `--verify-key` | TEXT |  | The original signer's trusted Ed25519 public key: a file holding base64, a base64 literal, or env:NAME. |
+| `--decrypt-key` | TEXT |  | X25519 private key (file or env:NAME) that opens an encrypted bundle. Default: TUVL_BUNDLE_DECRYPT_KEY when set. |
+| `--sign-key` | TEXT |  | The new signer's Ed25519 private key (a file holding base64, or env:NAME). Default: TUVL_BUNDLE_SIGN_KEY. Required. |
+| `--encrypt-to` | TEXT |  | The new recipient's X25519 public key (a file holding base64, or base64). Default: TUVL_BUNDLE_ENCRYPT_TO. |
+| `--recipient-key-id` | TEXT |  | The recipient key's name in the envelope (default: its fingerprint). |
+| `--no-encrypt` |  |  | Write the payload unencrypted, on purpose. |
+| `--json` |  |  | Machine-readable result |

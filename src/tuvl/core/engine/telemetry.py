@@ -14,7 +14,9 @@ Prod mode (``TUVL_DEV_MODE=false``)
     When ``TUVL_TELEMETRY_ENABLED=true`` (the default) a ``TracerProvider``
     backed by a ``BatchSpanProcessor`` + an OTLP span exporter is installed as
     the global SDK provider.  Set ``TUVL_TELEMETRY_ENABLED=false`` to disable
-    export while remaining in production mode.
+    export while remaining in production mode. Set ``TUVL_TELEMETRY_EXPORTER=none`` to keep tracing on
+    without exporting: spans are real, ``trace_id`` / ``span_id`` stay in log lines, an incoming
+    ``traceparent`` is honoured, and nothing leaves the process.
 
 Configuration (all read from ``.env`` or environment)
     ============================================  ============================
@@ -23,6 +25,7 @@ Configuration (all read from ``.env`` or environment)
     ``TUVL_TELEMETRY_ENABLED``                    ``true``
     ``TUVL_OTLP_ENDPOINT``                        ``http://localhost:4318``
     ``TUVL_OTLP_PROTOCOL``                        ``http/protobuf``
+    ``TUVL_TELEMETRY_EXPORTER``                   ``otlp`` (or ``none``)
     ``TUVL_SERVICE_NAME``                         ``tuvl``
     ============================================  ============================
 
@@ -48,6 +51,7 @@ logger = structlog.get_logger(__name__)
 _initialized = False
 
 PROTOCOLS = ("http/protobuf", "grpc")
+EXPORTERS = ("otlp", "none")
 _SIGNAL_PATHS = ("traces", "metrics", "logs")
 _GRPC_PORT = ":4317"
 
@@ -112,6 +116,22 @@ def _load_yaml_config() -> dict:
         return {}
 
 
+def _resolve_exporter(file_cfg: dict) -> str:
+    """``otlp`` or ``none``: environment, then ``exporter`` in ``telemetry.yaml``, then ``otlp``."""
+    from tuvl.core.config import settings
+
+    exporter = settings.telemetry_exporter
+    if not exporter and file_cfg.get("exporter") is not None:
+        exporter = str(file_cfg["exporter"]).strip().lower()
+    exporter = exporter or "otlp"
+    if exporter not in EXPORTERS:
+        raise RuntimeError(
+            f"unsupported telemetry exporter '{exporter}' (TUVL_TELEMETRY_EXPORTER, or exporter in "
+            f".tuvl/telemetry.yaml); one of: {', '.join(EXPORTERS)}"
+        )
+    return exporter
+
+
 def _without_secrets(inner: Any) -> Any:
     """A span processor that replaces installed secret values before *inner* sees a span."""
     from opentelemetry.sdk.trace import Event, ReadableSpan, SpanProcessor
@@ -162,8 +182,8 @@ def init_telemetry() -> None:
     """Configure the global OTel ``TracerProvider`` from tuvl settings.
 
     Config resolution order (first wins):
-      1. Environment variable (``TUVL_TELEMETRY_ENABLED``, ``TUVL_OTLP_ENDPOINT``,
-         ``TUVL_SERVICE_NAME``) — set in shell or ``.env``.
+      1. Environment variable (``TUVL_TELEMETRY_ENABLED``, ``TUVL_TELEMETRY_EXPORTER``,
+         ``TUVL_OTLP_ENDPOINT``, ``TUVL_SERVICE_NAME``) — set in shell or ``.env``.
       2. ``{project_dir}/.tuvl/telemetry.yaml`` — written by ``tuvl dev`` UI.
       3. Hardcoded defaults (enabled=true, endpoint=localhost:4318, protocol=http/protobuf, service=tuvl).
     """
@@ -190,6 +210,8 @@ def init_telemetry() -> None:
         logger.debug("OTel: already initialised — skipping")
         return
 
+    exporter = _resolve_exporter(file_cfg)
+
     endpoint = settings.otlp_endpoint
     if (
         "TUVL_OTLP_ENDPOINT" not in runtime_env.environ()
@@ -205,13 +227,15 @@ def init_telemetry() -> None:
         and "otlp_protocol" in file_cfg
     ):
         protocol = str(file_cfg["otlp_protocol"])
-    if protocol == "http/protobuf" and endpoint.rstrip("/").endswith(_GRPC_PORT):
-        logger.warning(
-            "OTel: endpoint uses the gRPC port 4317 but the protocol is http/protobuf; use "
-            "port 4318, or set TUVL_OTLP_PROTOCOL=grpc (pip install 'tuvl[otel-grpc]')",
-            endpoint=endpoint,
-        )
-    span_exporter, metric_exporter = build_exporters(protocol, endpoint)
+    span_exporter = metric_exporter = None
+    if exporter == "otlp":
+        if protocol == "http/protobuf" and endpoint.rstrip("/").endswith(_GRPC_PORT):
+            logger.warning(
+                "OTel: endpoint uses the gRPC port 4317 but the protocol is http/protobuf; use "
+                "port 4318, or set TUVL_OTLP_PROTOCOL=grpc (pip install 'tuvl[otel-grpc]')",
+                endpoint=endpoint,
+            )
+        span_exporter, metric_exporter = build_exporters(protocol, endpoint)
 
     service_name = settings.tuvl_service_name
     if "TUVL_SERVICE_NAME" not in runtime_env.environ() and "service_name" in file_cfg:
@@ -232,7 +256,8 @@ def init_telemetry() -> None:
     )
 
     provider = TracerProvider(resource=resource)
-    provider.add_span_processor(_without_secrets(BatchSpanProcessor(span_exporter)))
+    if span_exporter is not None:
+        provider.add_span_processor(_without_secrets(BatchSpanProcessor(span_exporter)))
     trace.set_tracer_provider(provider)
 
     # Metrics — loop agents and hooks emit counters (iterations, tool calls,
@@ -242,8 +267,10 @@ def init_telemetry() -> None:
     from opentelemetry.sdk.metrics import MeterProvider
     from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 
-    metric_reader = PeriodicExportingMetricReader(metric_exporter)
-    metrics.set_meter_provider(MeterProvider(resource=resource, metric_readers=[metric_reader]))
+    metric_readers = (
+        [PeriodicExportingMetricReader(metric_exporter)] if metric_exporter is not None else []
+    )
+    metrics.set_meter_provider(MeterProvider(resource=resource, metric_readers=metric_readers))
     logger.info("OTel MeterProvider initialised")
 
     # Install the W3C TraceContext propagator so inbound ``traceparent`` /
@@ -254,8 +281,9 @@ def init_telemetry() -> None:
 
     set_global_textmap(CompositePropagator([TraceContextTextMapPropagator()]))
 
-    logger.info(
-        "OTel TracerProvider initialised",
-        service=service_name,
-        endpoint=endpoint,
-    )
+    if exporter == "none":
+        logger.info(
+            "OTel TracerProvider initialised: tracer on, exporter none", service=service_name
+        )
+    else:
+        logger.info("OTel TracerProvider initialised", service=service_name, endpoint=endpoint)

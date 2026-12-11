@@ -16,20 +16,28 @@ export function TriggerPanel({ view, apply }: { view: WorkflowView; apply: (e: (
   const { http, schedule } = view.trigger
   const api = apiOn(view.trigger)
   const [cronError, setCronError] = useState<string | null>(null)
+  const [zoneError, setZoneError] = useState<string | null>(null)
 
   const preview = useQuery({
-    queryKey: ['schedule-preview', schedule?.cron],
-    queryFn: () => schedulePreview(schedule!.cron),
+    queryKey: ['schedule-preview', schedule?.cron, schedule?.timezone],
+    queryFn: () => schedulePreview(schedule!.cron, schedule!.timezone),
     enabled: !!schedule?.enabled && !!schedule.cron,
   })
   const status = useQuery({ queryKey: ['schedules'], queryFn: fetchSchedules, enabled: !!schedule, retry: false, refetchInterval: 15_000 })
   const row = status.data?.workflows.find((w) => w.workflow === view.name)
+  const serverZone = status.data?.scheduler.timezone ?? 'UTC'
 
   const commitCron = async (value: string) => {
     const cron = value.trim()
     const check = cron ? await schedulePreview(cron) : { ok: false, error: 'Enter a 5-field cron expression, e.g. 0 9 * * 1-5' }
     setCronError(check.ok ? null : (check.error ?? 'Invalid cron expression'))
     if (check.ok) apply((t) => setSchedule(t, { cron }))
+  }
+  const commitZone = async (value: string) => {
+    const timezone = value.trim()
+    const check = timezone ? await schedulePreview(schedule?.cron || DEFAULT_CRON, timezone) : { ok: true }
+    setZoneError(check.ok ? null : (check.error ?? 'Unknown time zone'))
+    if (check.ok) apply((t) => setSchedule(t, { timezone }))
   }
   const setInput = (name: string, type: string, text: string) => {
     const next = { ...schedule!.input }
@@ -94,10 +102,15 @@ export function TriggerPanel({ view, apply }: { view: WorkflowView; apply: (e: (
         </label>
         {schedule && (
           <div className={`space-y-2 ${schedule.enabled ? '' : 'opacity-50'}`}>
-            <Row label="Cron (UTC)" hint="minute hour day-of-month month day-of-week — e.g. 0 9 * * 1-5">
+            <Row label={`Cron (${schedule.timezone ?? serverZone})`} hint="minute hour day-of-month month day-of-week — e.g. 0 9 * * 1-5">
               <TextField mono value={schedule.cron} ariaLabel="Schedule" onCommit={(v) => void commitCron(v)} />
             </Row>
             {cronError && <p role="alert" className="text-[11px] text-rose-400">{cronError}</p>}
+            <Row label="Time zone" hint={`an IANA name, e.g. Asia/Riyadh; empty: the server's zone (${serverZone})`}>
+              <TextField mono value={schedule.timezone ?? ''} ariaLabel="Schedule time zone" placeholder={serverZone}
+                onCommit={(v) => void commitZone(v)} />
+            </Row>
+            {zoneError && <p role="alert" className="text-[11px] text-rose-400">{zoneError}</p>}
             {schedule.enabled && !cronError && preview.data?.ok && (
               <p className="text-[11px] text-slate-400">Next: {preview.data.next?.map(utc).join(' · ')}</p>
             )}
