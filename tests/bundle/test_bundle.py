@@ -610,6 +610,86 @@ def test_a_disabled_document_declares_no_variables_or_hosts(project: Path) -> No
     assert "spare.example.com" not in collection.egress_hosts
 
 
+def _app_with(tmp_path: Path, workflow_with: str, config: str | None = None) -> Path:
+    root = tmp_path / "app"
+    (root / "workflows").mkdir(parents=True)
+    (root / "pyproject.toml").write_text('[project]\nname = "app"\nversion = "1"\n')
+    (root / "tuvl.lock").write_text("tuvl: 2.1.1\n")
+    (root / "uv.lock").write_text("version = 1\n")
+    (root / "workflows" / "w.yaml").write_text(
+        "kind: Workflow\nmetadata: { name: w }\nspec:\n  steps:\n    - id: s\n      use: http\n"
+        f"      with:\n{workflow_with}"
+    )
+    if config is not None:
+        (root / "config.yaml").write_text(config)
+    return root
+
+
+def test_the_default_of_a_url_variable_is_a_declared_host(tmp_path: Path) -> None:
+    root = _app_with(
+        tmp_path,
+        "        url: ${A_URL:https://a.example/x}\n"
+        "        api_base: ${A_BASE:https://b.example}\n"
+        "        token_url: ${A_TOKEN_URL:https://c.example/token}\n"
+        "        relay_url: ${NO_DEFAULT}\n"
+        "        mail_url: ${EMPTY_DEFAULT:}\n"
+        "        scope: ${A_SCOPE:https://scope.example/read}\n"
+        "        other_url: ${OTHER:ftp://ftp.example}\n"
+        "        late_url: https://{{ host }}/x\n",
+    )
+    collection = collector.collect(root)
+    assert collection.egress_hosts == ["a.example", "b.example", "c.example"]
+    assert collection.egress_vars == [
+        {"var": "A_BASE", "default_host": "b.example"},
+        {"var": "A_TOKEN_URL", "default_host": "c.example"},
+        {"var": "A_URL", "default_host": "a.example"},
+        {"var": "EMPTY_DEFAULT", "default_host": None},
+        {"var": "NO_DEFAULT", "default_host": None},
+        {"var": "OTHER", "default_host": None},
+    ]
+
+
+def test_the_manifest_lists_the_url_variables(tmp_path: Path) -> None:
+    packed = vector.build(_app_with(tmp_path, "        url: ${A_URL:https://a.example}\n"))
+    summary = packed.manifest["runtime_summary"]
+    assert packed.manifest["manifest_version"] == "1"
+    assert summary["egress_vars"] == [{"var": "A_URL", "default_host": "a.example"}]
+    assert summary["declared_egress_hosts"] == ["a.example"]
+
+
+def test_spec_egress_is_merged_into_the_declared_hosts(tmp_path: Path) -> None:
+    root = _app_with(
+        tmp_path,
+        "        url: https://a.example\n",
+        "kind: ProjectConfig\nspec:\n  egress: [api.b.example, '*.c.example', a.example]\n",
+    )
+    assert collector.collect(root).egress_hosts == ["*.c.example", "a.example", "api.b.example"]
+
+
+@pytest.mark.parametrize(
+    "entry", ["https://x.example", "x.example:443", "X.example", "x", "a/b.example", "*.com"]
+)
+def test_a_bad_spec_egress_entry_is_refused_by_name(tmp_path: Path, entry: str) -> None:
+    root = _app_with(
+        tmp_path,
+        "        url: https://a.example\n",
+        f"kind: ProjectConfig\nspec:\n  egress: ['{entry}']\n",
+    )
+    with pytest.raises(BundleError, match="spec.egress entry") as caught:
+        collector.collect(root)
+    assert repr(entry) in str(caught.value)
+
+
+def test_spec_egress_must_be_a_list(tmp_path: Path) -> None:
+    root = _app_with(
+        tmp_path,
+        "        url: https://a.example\n",
+        "kind: ProjectConfig\nspec:\n  egress: x.example\n",
+    )
+    with pytest.raises(BundleError, match="must be a list"):
+        collector.collect(root)
+
+
 def test_key_files_default_outside_the_project_and_replace_links(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
