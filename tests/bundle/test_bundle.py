@@ -256,6 +256,24 @@ def test_development_files_and_secrets_never_enter_a_bundle(project: Path) -> No
     ]
 
 
+@pytest.mark.parametrize(
+    "field",
+    ["access_key", "secret_key", "session_token", "account_key", "sas_token", "credentials"],
+)
+def test_a_literal_storage_secret_fails_the_build(project: Path, field: str) -> None:
+    store = project / "storage" / "blobs.yaml"
+    store.parent.mkdir(exist_ok=True)
+    spec = f"kind: Storage\nmetadata: {{ name: blobs }}\nspec:\n  provider: s3\n  bucket: b\n  {field}: "
+    store.write_text(spec + "written-out-value\n")
+    with pytest.raises(BundleError) as caught:
+        collector.collect(project)
+    assert caught.value.code == "secret_found"
+    assert "storage/blobs.yaml" in caught.value.message and f"spec.{field}" in caught.value.message
+    assert "written-out-value" not in caught.value.message
+    store.write_text(spec + '"${BLOB_SECRET}"\n')
+    collector.collect(project)
+
+
 def test_a_hardcoded_key_in_yaml_fails_the_build(project: Path) -> None:
     (project / "llms" / "leaky.yaml").write_text(
         "kind: AgentModel\nmetadata: { name: leaky }\nspec:\n  model: openai/gpt-4o\n"

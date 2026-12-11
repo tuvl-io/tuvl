@@ -56,9 +56,20 @@ release below is the current one.
 - **A host that sleeps idle processes can ask the app when it may.** `await running.activity()` (or
   `tuvl.runtime.activity.current()`) returns `busy` and `next_wake`, the next cron fire, approval deadline or webhook
   retry in UTC. See [Plugin bundles](docs/bundles.md#sleeping-an-idle-app).
+- **`tuvl.bundle.tasks.run` and `tuvl.bundle.iam.reset_admin` take `resources=`**, passed to `PreparedBundle.start`, so a
+  host that replaces the primary datasource runs IAM and other maintenance tasks on that database, not the bundle's
+  own. See [Bundles](docs/bundles.md#resources-from-the-host).
 
 ### Fixed
 
+- `tuvl verify bundle` and `tuvl.bundle.verifier` refuse a bundle whose manifest `ui` entry does not match the files
+  under `ui/` (error code `bad_manifest`), as they refuse any other manifest that disagrees with its payload.
+- `tuvl ship` refuses a `Storage` file with a written-out `access_key`, `secret_key`, `session_token`, `account_key`,
+  `sas_token`, `credentials` or `access_token` (a `${VAR}` reference is fine); the build used to pass and the app
+  failed when it loaded the store.
+- `tuvl dev` reloads after the first store saved from Insight, every time: it creates the project's `storage/` folder
+  at start, so the file watcher already watches the folder the first save writes into (on Linux a file created
+  together with its new folder could go unseen).
 - `tuvl ship` bundles the non-Python files under `agents/` (fonts, templates), which code agents read through
   `__file__`; they are hashed in `file_hashes`, text files are scanned for credentials, and one file may be at most
   5 MiB. See [Bundles](docs/bundles.md#what-enters-the-payload).

@@ -430,6 +430,9 @@ running = prepared.start(env=secrets, resources={
 
 An outbound proxy is not a resource. `httpx` reads `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` from `os.environ` when a
 client is created, and `env` is never written there: export them into the process environment before `start()`.
+Webhook deliveries and `http` tools to a host that arrives through `{{ }}` never read those variables; they use
+`TUVL_OUTBOUND_PROXY`, set in `env` like any variable (see [Webhooks](webhooks.md#security) and
+[the `http` tool](engines.md#use-http)).
 
 #### Re-sealing for another signer or recipient
 
@@ -512,10 +515,11 @@ async def task(session):                      # any other work on the session
 await tasks.run(prepared, env=env, task=task)
 ```
 
-`prepared` is used up by the call. It is safe to call again in the same process with a new `prepare()`. When a
-Redis datasource is configured but cannot be reached the call raises `BundleError` (`redis_unreachable`) before
-the task runs, so a change never leaves the server's Redis copy stale. Errors name variables, never values.
-Pass the password in memory, not on a command line.
+Both take `resources=` (the shape [`start()`](#resources-from-the-host) takes, `None` by default): a host that replaces
+the primary datasource runs the task on that database. `prepared` is used up by the call. It is safe to call again in
+the same process with a new `prepare()`. When a Redis datasource is configured but cannot be reached the call raises
+`BundleError` (`redis_unreachable`) before the task runs, so a change never leaves the server's Redis copy stale. Errors
+name variables, never values. Pass the password in memory, not on a command line.
 
 The same from a shell, for people: `tuvl iam --bundle app.tuvlpkg --verify-key … --env-file prod.env reset-admin
 admin@example.com` (also `--decrypt-key`; the key rules are those of `serve app --bundle`, and `--bundle` and

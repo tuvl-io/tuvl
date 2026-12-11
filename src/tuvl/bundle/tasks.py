@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from tuvl.bundle import BundleError
 
@@ -93,15 +93,20 @@ async def run[T](
     env: Mapping[str, str],
     task: Callable[[AsyncSession], Awaitable[T]],
     role: Role = "all",
+    resources: Mapping[str, Any] | None = None,
 ) -> T:
     """Start *prepared* with *env*, run ``await task(session)`` on its primary database, close everything.
 
     Raises ``MissingRuntimeEnvError`` (names only) or ``BundleError`` when the bundle cannot start,
     and ``BundleError`` when the datasource is missing or Redis is configured but unreachable. A
     prepared bundle is used up by this call, successful or not.
+
+    *resources* is the host's replacement for spec keys of data points, in the shape
+    :meth:`PreparedBundle.start` takes (``{"datasources": {...}, "stores": {...}, "models": {...}}``);
+    a replaced primary datasource is the database the task's session talks to.
     """
     try:
-        running = prepared.start(env=env, role=role)
+        running = prepared.start(env=env, role=role, resources=resources)
     except BaseException:
         prepared.cleanup()
         raise

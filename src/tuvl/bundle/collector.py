@@ -366,6 +366,8 @@ def _secret_scan(rel: str, data: bytes) -> list[str]:
 def _secret_spots(doc: dict[str, Any]) -> list[str]:
     """Literal secrets in a document: anywhere in configuration, and in a workflow only where values
     are sent (``with``, ``headers``, ``auth``, ``env``), not where names are given types."""
+    if doc.get("kind") == "Storage":
+        return _literal_secrets(doc, keys=_point_secret_keys())
     if doc.get("kind") not in ("Workflow", "ModelDefinition"):
         return _literal_secrets(doc)
     found: list[str] = []
@@ -388,14 +390,14 @@ def _secret_spots(doc: dict[str, Any]) -> list[str]:
     return sorted(found)
 
 
-def _literal_secrets(node: Any, path: str = "") -> list[str]:
+def _literal_secrets(node: Any, path: str = "", keys: frozenset[str] = _SECRET_KEYS) -> list[str]:
     """Keys like ``password`` or ``api_key`` holding a value instead of a ``${VAR}`` reference."""
     found: list[str] = []
     if isinstance(node, dict):
         for key, value in node.items():
             where = f"{path}.{key}" if path else str(key)
             if (
-                str(key).lower() in _SECRET_KEYS
+                str(key).lower() in keys
                 and isinstance(value, str | int)
                 and not isinstance(value, bool)
                 and str(value).strip()
@@ -404,10 +406,10 @@ def _literal_secrets(node: Any, path: str = "") -> list[str]:
             ):
                 found.append(where)
             else:
-                found += _literal_secrets(value, where)
+                found += _literal_secrets(value, where, keys)
     elif isinstance(node, list):
         for index, item in enumerate(node):
-            found += _literal_secrets(item, f"{path}[{index}]")
+            found += _literal_secrets(item, f"{path}[{index}]", keys)
     return found
 
 
@@ -932,7 +934,7 @@ def _add_ui(out: Collection, ui_dir: str | Path | None) -> None:
         if _is_secret_name(PurePosixPath(rel).name):
             raise BundleError("denied_file", f"{where}: secret material never enters a bundle")
         data = (selection.source / rel).read_bytes()
-        if ui.is_text(data):
+        if is_text(data):
             problems += _secret_scan(where, data)
     if problems:
         raise BundleError("secret_found", "hardcoded credentials:\n  " + "\n  ".join(problems))

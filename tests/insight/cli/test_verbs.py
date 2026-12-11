@@ -220,3 +220,28 @@ def test_the_dev_reload_does_not_watch_the_runtime_folders(tmp_path) -> None:
     watched = [shown[i + 1] for i, flag in enumerate(shown) if flag == "--reload-exclude"]
     assert str(tmp_path / ".tuvl" / "worktrees") in watched and str(tmp_path / ".git") in watched
     assert str(tmp_path / "node_modules") not in watched  # absent folders are not excluded
+
+
+def test_tuvl_dev_creates_the_storage_folder_before_the_watcher_starts(tmp_path) -> None:
+    from tuvl_insight.cli.commands.dev import _ensure_save_folders
+
+    _ensure_save_folders(tmp_path)
+    assert (tmp_path / "storage").is_dir()
+    (tmp_path / "storage" / "keep.yaml").write_text("kind: Storage\n")
+    _ensure_save_folders(tmp_path)
+    assert (tmp_path / "storage" / "keep.yaml").is_file()
+
+
+def test_the_storage_folder_follows_dirs_in_config_and_stays_inside_the_project(tmp_path) -> None:
+    from tuvl_insight.cli.commands.dev import _ensure_save_folders
+
+    (tmp_path / "config.yaml").write_text("kind: ProjectConfig\ndirs: { storage: stores }\n")
+    _ensure_save_folders(tmp_path)
+    assert (tmp_path / "stores").is_dir() and not (tmp_path / "storage").exists()
+
+    outside = tmp_path / "outer"
+    project = outside / "app"
+    project.mkdir(parents=True)
+    (project / "config.yaml").write_text("kind: ProjectConfig\ndirs: { storage: ../escaped }\n")
+    _ensure_save_folders(project)
+    assert not (outside / "escaped").exists()
