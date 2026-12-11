@@ -117,7 +117,7 @@ Pass data as keyword arguments, never f-strings, so values are structured fields
 
 ## 3. Distributed Tracing
 
-tuvl uses the OpenTelemetry SDK with an OTLP exporter; `init_telemetry()` installs the
+tuvl uses the OpenTelemetry SDK with an OTLP exporter (or none: `TUVL_TELEMETRY_EXPORTER=none`, see section 7); `init_telemetry()` installs the
 `TracerProvider` at startup. Inbound W3C `traceparent` headers make run spans children of the caller's
 trace.
 
@@ -175,13 +175,30 @@ All settings are read from `.env` or environment variables. Settings also suppor
 
 | Variable | Default | Description |
 |---|---|---|
-| `TUVL_TELEMETRY_ENABLED` | `true` | Set `false` to disable all OTel export |
+| `TUVL_TELEMETRY_ENABLED` | `true` | Set `false` to turn tracing off: no spans, no export, no `trace_id` in logs |
+| `TUVL_TELEMETRY_EXPORTER` | `otlp` | `otlp` sends spans and metrics to the collector; `none` keeps tracing on and sends nothing (see below). Any other value stops the app at start |
+| `OTEL_TRACES_EXPORTER` | — | Standard OTel env var — `none` selects `none` when `TUVL_TELEMETRY_EXPORTER` is not set; `TUVL_TELEMETRY_EXPORTER` wins when both are set |
 | `TUVL_OTLP_ENDPOINT` | `http://localhost:4318` | OTLP collector endpoint (base URL; tuvl adds `/v1/traces` and `/v1/metrics`) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | — | Standard OTel env var — takes precedence over `TUVL_OTLP_ENDPOINT` when set |
 | `TUVL_OTLP_PROTOCOL` | `http/protobuf` | `http/protobuf` or `grpc` (needs `pip install 'tuvl[otel-grpc]'`) |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | — | Standard OTel env var — takes precedence over `TUVL_OTLP_PROTOCOL` when set |
 | `TUVL_SERVICE_NAME` | `tuvl` | `service.name` resource attribute in every span |
 | `TUVL_ENV` | `production` | `production` → JSON logs; `development` → coloured console logs. Case and padding do not matter; a value other than `production`, `development`, `test` or `staging` is logged at boot and treated as not production |
+
+### Tracing without exporting
+
+With no collector (a sandbox, a laptop in production mode) the default exporter fills the log with connection errors, and
+`TUVL_TELEMETRY_ENABLED=false` removes them by also removing `trace_id` and `span_id` from every log line. Set
+`TUVL_TELEMETRY_EXPORTER=none` instead:
+
+- spans are real, so log lines keep `trace_id` and `span_id`, run and agent spans are created, and Insight traces and the
+  run journal work as before;
+- an incoming W3C `traceparent` is honoured, and outbound requests carry it;
+- no exporter is built or imported, no connection is opened, and the OTel counters have no reader, so nothing leaves the
+  process;
+- one line at start says `tracer on, exporter none`.
+
+The same choice in the project file is `exporter: none`.
 
 ### `.tuvl/telemetry.yaml` override
 
@@ -192,6 +209,7 @@ kind: TelemetryConfig
 version: v1
 spec:
   enabled: true
+  exporter: otlp            # or none
   otlp_endpoint: http://otel-collector:4318
   otlp_protocol: http/protobuf
   service_name: my-tuvl-app
@@ -201,9 +219,9 @@ spec:
 
 For each setting, the first non-empty source wins:
 
-1. Environment variable (`TUVL_TELEMETRY_ENABLED`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `TUVL_OTLP_ENDPOINT`, `TUVL_SERVICE_NAME`)
+1. Environment variable (`TUVL_TELEMETRY_ENABLED`, `TUVL_TELEMETRY_EXPORTER`, `OTEL_TRACES_EXPORTER`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `TUVL_OTLP_ENDPOINT`, `TUVL_SERVICE_NAME`)
 2. `.tuvl/telemetry.yaml` spec fields
-3. Hardcoded defaults (enabled=`true`, endpoint=`http://localhost:4318`, protocol=`http/protobuf`, service=`tuvl`)
+3. Hardcoded defaults (enabled=`true`, exporter=`otlp`, endpoint=`http://localhost:4318`, protocol=`http/protobuf`, service=`tuvl`)
 
 ---
 

@@ -33,6 +33,11 @@ release below is the current one.
   put the payload of a bundle that was verified and decrypted, byte for byte, under a new envelope signed with another
   key and encrypted to another recipient or not at all; `content_sha256`, the files, the manifest, the project and
   `tuvl_version` stay the original's. See [Plugin bundles](docs/bundles.md#re-sealing-for-another-signer-or-recipient).
+- **`TUVL_TELEMETRY_EXPORTER=none` keeps tracing on without exporting.** Spans stay real, so log lines keep `trace_id` and
+  `span_id` and an incoming `traceparent` is honoured, but no OTLP exporter is built and nothing is sent (no connection
+  errors when there is no collector). `OTEL_TRACES_EXPORTER=none` selects it when `TUVL_TELEMETRY_EXPORTER` is not set;
+  `.tuvl/telemetry.yaml` takes `exporter: none`. The default (`otlp`) is unchanged, and `TUVL_TELEMETRY_ENABLED=false`
+  still turns tracing off, ids included. See [Observability](docs/observability.md#7-configuration-reference).
 
 ### Fixed
 

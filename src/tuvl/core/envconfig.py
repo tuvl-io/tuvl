@@ -185,6 +185,16 @@ ENGINE_CATALOG: dict[str, EnvVar] = dict(
             "OTEL_EXPORTER_OTLP_PROTOCOL",
             "Standard OpenTelemetry protocol; wins over TUVL_OTLP_PROTOCOL.",
         ),
+        _v(
+            "TUVL_TELEMETRY_EXPORTER",
+            "`otlp` sends spans and metrics to the collector; `none` keeps tracing and the trace ids in "
+            "log lines but sends nothing.",
+            default="otlp",
+        ),
+        _v(
+            "OTEL_TRACES_EXPORTER",
+            "Standard OpenTelemetry exporter; `none` selects none when TUVL_TELEMETRY_EXPORTER is not set.",
+        ),
         _v("TUVL_SERVICE_NAME", "Service name attached to every span.", default="tuvl"),
         _v(
             "TUVL_DEFAULT_EMBEDDING",
