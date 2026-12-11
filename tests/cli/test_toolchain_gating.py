@@ -14,7 +14,7 @@ from tuvl.extras import toolchain_installed
 # the one-word toolchain commands are not.
 VERB_NAMES = {verb for verb, _, _ in VERBS}
 ONE_WORD_TOOLCHAIN = {"init", "dev", "ship", "deploy"}
-CORE = VERB_NAMES | {"help", "iam"}
+CORE = VERB_NAMES | {"help", "iam", "db"}
 
 
 def _tuvl(*args: str, toolchain: str) -> subprocess.CompletedProcess[str]:
@@ -75,7 +75,7 @@ def test_a_toolchain_thing_under_a_verb_gets_the_install_hint(words: list[str], 
         ["run", "workflow", "--help"], ["pin", "run", "--help"],
         ["list", "objects", "--help"],
         ["iam", "roles", "list", "--help"], ["iam", "users", "create", "--help"],
-        ["iam", "check", "--help"], ["iam", "reset-admin", "--help"],
+        ["iam", "check", "--help"], ["iam", "reset-admin", "--help"], ["db", "migrate", "--help"],
     ],
 )  # fmt: skip
 def test_the_production_commands_work_without_the_toolchain(words: list[str]) -> None:

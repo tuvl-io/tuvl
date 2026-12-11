@@ -28,6 +28,10 @@
   "hidden": true
  },
  {
+  "command": "db migrate",
+  "hidden": false
+ },
+ {
   "command": "deploy",
   "hidden": true
  },
