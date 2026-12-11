@@ -58,6 +58,7 @@ Only these, and only as regular files (a symlink anywhere stops the ship):
   `CollectionConfig`, `FederationProvider`, `OIDCClient`, `RoleSeed`, `EnvConfig`, `Artifact`, `Storage`,
   `SystemConfig`, `TelemetryConfig`, `ProjectConfig` (a file that mixes these with other kinds stops
   the ship)
+- the app's schema migrations, `migrations/*.sql` (see [migrations](migrations.md))
 - prose artifacts `artifacts/**/*.md`
 - `agents/**/*.py` and the project modules agent code imports (followed transitively)
 - every other regular file under `agents/` (fonts, templates and the like), so code that reads
@@ -170,6 +171,7 @@ says the payload was not checked.
   "project": {"name": "refund_flow", "version": "0.1.0", "python_requires": ">=3.13",
               "tuvl_version": "2.2.0", "extras": ["mcp"]},
   "locks": {"tuvl_lock_sha256": "…", "uv_lock_sha256": "…", "pyproject_sha256": "…"},
+  "migrations": [{"name": "0001_refund_reason.sql", "sha256": "…"}],
   "runtime_summary": {
     "has_code_agents": true,
     "code_agents": [{"agent_id": "score_ticket", "module": "agents.score_ticket",
@@ -201,6 +203,9 @@ says the payload was not checked.
 }
 ```
 
+- `migrations`: the `migrations/*.sql` files in apply order (the byte order of the name), each with its sha256;
+  absent when there are none (`PreparedBundle.migrations` is then empty). A host applies them before the bundle
+  serves: `tuvl db migrate --bundle`, or `tuvl.core.migrations.apply` (see [migrations](migrations.md)).
 - `code_agents`: `@agent("…")` functions in the top-level `agents/*.py` files the runtime loads. The
   name must be a string literal.
 - `declared_env_vars`: `EnvConfig` variables, then every other `${VAR}` reference in the contracts and

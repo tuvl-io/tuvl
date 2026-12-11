@@ -38,6 +38,8 @@ release below is the current one.
   errors when there is no collector). `OTEL_TRACES_EXPORTER=none` selects it when `TUVL_TELEMETRY_EXPORTER` is not set;
   `.tuvl/telemetry.yaml` takes `exporter: none`. The default (`otlp`) is unchanged, and `TUVL_TELEMETRY_ENABLED=false`
   still turns tracing off, ids included. See [Observability](docs/observability.md#7-configuration-reference).
+- **Schema migrations for your app's tables.** `migrations/*.sql` travel in a bundle (manifest key `migrations`), and
+  `tuvl db migrate` applies the pending ones, each once, before a release starts. See [Migrations](docs/migrations.md).
 
 ### Fixed
 

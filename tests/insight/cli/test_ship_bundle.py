@@ -155,3 +155,18 @@ def test_a_project_env_file_chooses_no_bundle_key(demo: Path, keys: dict[str, Pa
     done = ship(demo, "--json")
     assert done.exit_code == 1
     assert json.loads(done.stdout)["error"]["code"] == "sign_key_missing"
+
+
+def test_the_apps_migrations_ship_in_apply_order(demo: Path, keys: dict[str, Path]) -> None:
+    (demo / "migrations").mkdir()
+    (demo / "migrations" / "0002_b.sql").write_text("SELECT 2;\n")
+    (demo / "migrations" / "0001_a.sql").write_text("SELECT 1;\n")
+    done = ship(demo, "--sign-key", str(keys["sign"]), "--no-encrypt", "--json")
+    assert done.exit_code == 0, done.output
+    result = verifier.verify(
+        Path(json.loads(done.stdout)["output_path"]).read_bytes(),
+        verify_key=crypto.resolve_key(str(keys["sign_pub"]), what="v"),
+    )
+    assert result.manifest is not None
+    assert [m["name"] for m in result.manifest["migrations"]] == ["0001_a.sql", "0002_b.sql"]
+    assert result.files["migrations/0001_a.sql"] == b"SELECT 1;\n"
