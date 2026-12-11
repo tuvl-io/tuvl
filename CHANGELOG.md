@@ -45,6 +45,7 @@ release below is the current one.
   `tuvl.bundle.iam.reset_admin(prepared, env=…, email=…, password=…)` (or `tuvl.bundle.tasks.run`) without a CLI.
   See [Bundles](docs/bundles.md#embedding-maintenance-tasks).
 - **A bundle carries the web UI `spec.ui.dir` names (`tuvl ship --ui DIR`/`--no-ui`), and a bundle app serves it on the API's origin** (`TUVL_SERVE_UI`); see [Bundles](docs/bundles.md#a-web-ui-in-the-bundle).
+- **`tuvl deploy` sends a bundle to a cloud that takes one**: signed with your key (`--sign-key` or `TUVL_BUNDLE_SIGN_KEY`), encrypted to the cloud's, with the web UI inside; an approval covers its exact bytes and `--bundle FILE` deploys a kept one. Other clouds get the archive as before; see [Bundles](docs/bundles.md#deploying-to-a-tuvl-cloud).
 
 ### Fixed
 

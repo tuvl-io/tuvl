@@ -1,7 +1,9 @@
 """``tuvl deploy``: ship this project to a tuvl cloud (cloud.tuvl.io) and deploy it, with a client token.
 
-It runs ``tuvl ship --format archive`` (or takes an archive you made), uploads it, follows the cloud's upload, build and deploy, and prints the address. The
-token comes from ``TUVL_CLIENT_TOKEN``, standard input or a saved login, never from an argument. See :mod:`tuvl_insight.cli.cloud`.
+It packages the project (or takes a file you made), uploads it, follows the cloud's upload, build and deploy, and prints the address. A cloud whose
+``GET /me`` lists ``bundle`` in ``accepts`` gets what ``tuvl ship --format bundle`` makes, signed with your key and encrypted to the key the cloud
+publishes; any other cloud gets ``tuvl ship --format archive``. The token comes from ``TUVL_CLIENT_TOKEN``, standard input or a saved login, never from
+an argument. See :mod:`tuvl_insight.cli.cloud`.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.panel import Panel
 
+from tuvl.bundle import BundleError
 from tuvl.contract import presence
 from tuvl_insight import approvals, audit
 from tuvl_insight.cli import cloud, webui
@@ -54,6 +57,7 @@ def _gate(
     target: str,
     what: str,
     keep: bytes | None = None,
+    kind: str = "archive",
     ui_dir: Path | None = None,
     options: str = "",
 ) -> None:
@@ -99,14 +103,14 @@ def _gate(
         f"  [bold]tuvl approve deploy {code} -d {escape(str(project))}[/bold]",
     ]
     if keep is not None:
-        kept = project / KEEP_DIR / f"{code}.tar.gz"
+        kept = project / KEEP_DIR / f"{code}{'.tuvlpkg' if kind == 'bundle' else '.tar.gz'}"
         kept.write_bytes(keep)
         again = (
-            f"tuvl deploy -d {project} --archive {kept}"
+            f"tuvl deploy -d {project} --{kind} {kept}"
             + (f" --ui {ui_dir}" if ui_dir else "")
             + options
         )
-        lines.append(f"Then deploy exactly this archive: [bold]{escape(again)}[/bold]")
+        lines.append(f"Then deploy exactly this {kind}: [bold]{escape(again)}[/bold]")
     else:
         lines.append("Then run the same `tuvl deploy` command again.")
     console.print(Panel("\n".join(lines), title="tuvl deploy", border_style="yellow"))
@@ -153,6 +157,214 @@ def _ship(
     return found[-1]
 
 
+def _ship_bundle(
+    api: cloud.Cloud,
+    project_dir: Path,
+    out: Path,
+    *,
+    sign_key: str | None,
+    ui: Path | None,
+    no_ui: bool,
+    allow_dirty: bool,
+    allow_incomplete: bool,
+    strict: bool,
+) -> Path:
+    """Package the project as `tuvl ship --format bundle` does, signed with your key and encrypted to the cloud's."""
+    from tuvl.bundle import crypto
+    from tuvl_insight.cli.commands import ship_bundle
+    from tuvl_insight.cli.commands.ship import _bundle_steps, _project_meta
+
+    published = api.bundle_key()
+    key_id = published.get("key_id")
+    try:
+        public = crypto.b64d(
+            str(published.get("public_key") or ""), size=crypto.KEY_BYTES, what="its public key"
+        )
+        if not isinstance(key_id, str) or not key_id.strip():
+            raise BundleError("bad_recipient_key_id", "it has no key id")
+    except BundleError as exc:
+        raise _fail(
+            f"The cloud's bundle key cannot be used ({exc.message}), so nothing was uploaded."
+        ) from None
+    # a file, so the cloud's value is only ever read as a key (a key option also takes env:NAME or a path)
+    recipient = out / "cloud-bundle-key.pub"
+    recipient.write_text(crypto.b64e(public))
+    try:
+        keys = ship_bundle.resolve_keys(
+            sign_key=sign_key,
+            encrypt_to=str(recipient),
+            recipient_key_id=key_id,
+            no_encrypt=False,
+        )
+    except BundleError as exc:
+        if exc.code == "sign_key_missing":
+            raise _no_signing_key(api.url) from None
+        raise _fail(f"The bundle cannot be signed: {exc.message}") from None
+    project = project_dir.resolve()
+    slug, version = _project_meta(project)
+    target = out / f"{slug}-{version}.tuvlpkg"
+    console.print("[bold]Packaging[/bold] the project with `tuvl ship --format bundle`...")
+    try:
+        _bundle_steps(
+            project,
+            strict=strict,
+            extra=(),
+            allow_incomplete=allow_incomplete,
+            allow_dirty=allow_dirty,
+            output=target,
+            keys=keys,
+            allow_unlocked_deps=False,
+            ui_dir=ship_bundle.resolve_ui(ui.absolute() if ui else None, no_ui),
+        )
+    except BundleError as exc:
+        raise _fail(
+            f"`tuvl ship --format bundle` stopped ({exc.code}: {exc.message}), so nothing was uploaded."
+        ) from None
+    except typer.Exit as exc:
+        if exc.exit_code:
+            raise _fail(
+                "`tuvl ship --format bundle` did not succeed, so nothing was uploaded. Fix what it reports and run `tuvl deploy` again."
+            ) from None
+        raise
+    return target
+
+
+def _no_signing_key(base: str) -> typer.Exit:
+    err.print(
+        "[red]A bundle is signed with your own key, and none was given (--sign-key or TUVL_BUNDLE_SIGN_KEY); "
+        "nothing was uploaded.[/red] Make one once:\n"
+        "  tuvl generate key --type bundle-sign --write\n"
+        '  export TUVL_BUNDLE_SIGN_KEY="$(cat ~/.tuvl/keys/bundle-sign.key)"\n'
+        f"and register its public half, ~/.tuvl/keys/bundle-sign.pub, in the console of {escape(base)} "
+        "(Settings, Bundle signing keys). Then run `tuvl deploy` again."
+    )
+    return typer.Exit(1)
+
+
+def _envelope(blob: bytes) -> dict[str, Any]:
+    """A bundle's envelope, read without checking the signature (the cloud checks it): which project and engine it is for."""
+    from tuvl.bundle import ENVELOPE_NAME, FORMAT, verifier
+
+    entries = verifier.read_ustar(blob, max_entries=3)
+    if not entries or entries[0][0] != ENVELOPE_NAME:
+        raise BundleError("bad_layout", f"it does not start with {ENVELOPE_NAME}")
+    try:
+        meta = json.loads(entries[0][1])
+    except ValueError:
+        meta = None
+    if not isinstance(meta, dict) or meta.get("format") != FORMAT:
+        raise BundleError("bad_envelope", f"its envelope is not {FORMAT}")
+    return meta
+
+
+def _kind(offered: set[str], *, archive: Path | None, bundle: Path | None) -> str:
+    """What this deploy sends: the file given, else a bundle when the cloud takes one, else an archive."""
+    kind = "archive" if archive else "bundle" if bundle or "bundle" in offered else "archive"
+    if kind in offered:
+        return kind
+    if archive:
+        raise _fail(
+            "This cloud takes bundles, not archives: run `tuvl deploy` without --archive (it builds a bundle for this cloud), "
+            "or pass --bundle FILE.",
+            2,
+        )
+    if bundle:
+        raise _fail(
+            "This cloud does not take bundles: run `tuvl deploy` without --bundle (it packages an archive), or pass --archive FILE.",
+            2,
+        )
+    raise _fail(
+        f"This cloud takes {', '.join(sorted(offered)) or 'nothing'}; this tuvl sends an archive or a bundle."
+    )
+
+
+def _ui_left_out(project_dir: Path, folder: Path) -> None:
+    """A ui/ folder went with an archive by convention; a bundle carries only the UI config.yaml (or --ui) names."""
+    from tuvl.bundle import ui as bundle_ui
+
+    try:
+        if bundle_ui.configured(project_dir) is not None:
+            return
+    except BundleError:
+        return  # the build reports a broken setting
+    console.print(
+        f"[yellow]{escape(folder.name)}/ holds a web UI, but config.yaml names none (spec.ui.dir), so the bundle carries "
+        "no web UI. Set spec.ui.dir in config.yaml or pass --ui to deploy it.[/yellow]"
+    )
+
+
+def _public_key_file(sign_key: str | None, public: str) -> Path | None:
+    """The .pub file that holds *public*: beside the --sign-key file (as `tuvl generate key --write` names them), or the default one."""
+    places = [Path.home() / ".tuvl" / "keys" / "bundle-sign.pub"]
+    if sign_key and Path(sign_key).expanduser().is_file():
+        places.insert(0, Path(sign_key).expanduser().with_suffix(".pub"))
+    for path in places:
+        try:
+            if public and path.is_file() and path.read_text().strip() == public:
+                return path
+        except (OSError, UnicodeDecodeError):
+            continue
+    return None
+
+
+def _refused(
+    exc: cloud.CloudError, meta: dict[str, Any], *, sign_key: str | None, base: str, given: bool
+) -> typer.Exit | None:
+    """What a coded refusal of a bundle means and what to do, or ``None`` for one without a known code. The cloud names a
+    missing secret, never sends its value, and none is printed here."""
+    body, made_for = exc.body, escape(str(meta.get("tuvl_version") or "an unknown version"))
+    signer = meta.get("signer")
+    signer = signer if isinstance(signer, dict) else {}
+    encryption = meta.get("encryption")
+    encryption = encryption if isinstance(encryption, dict) else {}
+    if exc.code == "signer-unknown":
+        public = str(signer.get("public_key") or "")
+        found = _public_key_file(sign_key, public)
+        lines = [
+            "It does not know the key that signed the bundle, key id "
+            f"[bold]{escape(str(body.get('key_id') or signer.get('key_id') or ''))}[/bold].",
+            f"Register its public half in the console of {escape(base)} (Settings, Bundle signing keys): "
+            + (f"the file [bold]{escape(str(found))}[/bold]" if found else escape(public))
+            + ". Then run `tuvl deploy` again.",
+        ]
+    elif exc.code == "missing-secrets":
+        names = body.get("names")
+        listed = [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
+        lines = [
+            f"Not set: [bold]{escape(', '.join(listed) or 'see above')}[/bold].",
+            f"Enter them on the app's page in the console of {escape(base)}, then run `tuvl deploy` again.",
+        ]
+    elif exc.code == "engine-too-old":
+        lines = [
+            f"The bundle was made for tuvl [bold]{made_for}[/bold], newer than the cloud's engine (named above). "
+            "Deploy when the cloud offers it, or ask the cloud's operator."
+        ]
+    elif exc.code == "bundle-too-old":
+        lines = [
+            f"The bundle was made for tuvl [bold]{made_for}[/bold], older than the engines the cloud runs (named above). "
+            "Upgrade the project (`tuvl upgrade project --to VERSION`) and deploy again."
+        ]
+    elif exc.code == "cannot-decrypt":
+        lines = [
+            "It cannot open the bundle, which is encrypted to key "
+            f"{escape(str(encryption.get('recipient_key_id') or 'none'))}. "
+            + (
+                "Run `tuvl deploy` without --bundle: it encrypts to the key the cloud publishes."
+                if given
+                else "The cloud's key may have changed while this ran: run `tuvl deploy` again."
+            )
+        ]
+    elif exc.code == "bad-bundle":
+        lines = [
+            "It cannot read the bundle."
+            + (" Run `tuvl deploy` without --bundle to build it again." if given else "")
+        ]
+    else:
+        return None
+    err.print(f"[red]The cloud refused the bundle: {escape(str(exc))}[/red]\n" + "\n".join(lines))
+    return typer.Exit(1)
+
+
 def deploy_cmd(
     project_dir: Path = typer.Option(
         Path("."),
@@ -168,6 +380,18 @@ def deploy_cmd(
         help="Deploy this archive (made by `tuvl ship --format archive`) instead of packaging the project.",
         exists=True,
         dir_okay=False,
+    ),
+    bundle: Path | None = typer.Option(
+        None,
+        "--bundle",
+        help="Deploy this bundle (a .tuvlpkg encrypted to this cloud's key, such as the one a waiting deploy kept) instead of packaging the project.",
+        exists=True,
+        dir_okay=False,
+    ),
+    sign_key: str | None = typer.Option(
+        None,
+        "--sign-key",
+        help="For a cloud that takes bundles: sign the bundle with this Ed25519 private key (a file holding base64, or env:NAME). Default: TUVL_BUNDLE_SIGN_KEY.",
     ),
     url: str | None = typer.Option(
         None,
@@ -272,30 +496,49 @@ def deploy_cmd(
     token, source = found
     if admin_email and no_admin:
         raise _fail("--admin-email and --no-admin cannot be used together.", 2)
-    if set_hostname and (archive or hostname or admin_email):
+    if archive and bundle:
+        raise _fail("--archive and --bundle exclude each other: deploy one file.", 2)
+    if sign_key and (archive or bundle):
         raise _fail(
-            "--set-hostname only renames the deployed app; it cannot be combined with --archive, --hostname or --admin-email.",
+            "--sign-key signs the bundle `tuvl deploy` builds; it cannot be combined with --archive or --bundle.",
             2,
         )
-    if check_dns and (archive or admin_email):
+    if bundle and (ui or no_ui):
         raise _fail(
-            "--check-dns only checks a name; it cannot be combined with --archive or --admin-email.",
+            "--bundle deploys that file as it is, with the web UI inside it; it cannot be combined with --ui or --no-ui.",
+            2,
+        )
+    if set_hostname and (archive or bundle or hostname or admin_email):
+        raise _fail(
+            "--set-hostname only renames the deployed app; it cannot be combined with --archive, --bundle, --hostname or --admin-email.",
+            2,
+        )
+    if check_dns and (archive or bundle or admin_email):
+        raise _fail(
+            "--check-dns only checks a name; it cannot be combined with --archive, --bundle or --admin-email.",
             2,
         )
     if no_ui and (ui or ui_only):
         raise _fail("--no-ui cannot be combined with --ui or --ui-only.", 2)
-    if ui_only and (archive or hostname or admin_email or set_hostname or check_dns):
+    if ui_only and (archive or bundle or hostname or admin_email or set_hostname or check_dns):
         raise _fail(
-            "--ui-only deploys just the web UI; it cannot be combined with --archive, --hostname, --admin-email, --set-hostname or --check-dns.",
+            "--ui-only deploys just the web UI; it cannot be combined with --archive, --bundle, --hostname, --admin-email, --set-hostname or --check-dns.",
             2,
         )
+    given: bytes | None = None
+    if bundle:
+        given = bundle.read_bytes()
+        try:
+            _envelope(given)
+        except BundleError as exc:
+            raise _fail(f"{bundle} is not a tuvl bundle: {exc.message}", 2) from None
     ui_pack = None
     if not no_ui and not (check_dns or set_hostname):
         try:
             ui_dir = (
                 ui
                 if (ui or ui_only)
-                else (None if archive else webui.find_ui_dir(project_dir, None))
+                else (None if (archive or bundle) else webui.find_ui_dir(project_dir, None))
             )
             if ui_dir is None and ui_only:
                 ui_dir = webui.find_ui_dir(project_dir, None)
@@ -317,6 +560,11 @@ def deploy_cmd(
         wallet = me.get("wallet")
         if wallet is not None:
             console.print(f"Wallet: {wallet:,.0f} credits.")
+        accepts = me.get("accepts")
+        # a cloud from before bundles does not say what it accepts: it takes archives and a UI on its own
+        offered = (
+            {str(a) for a in accepts} if isinstance(accepts, list) else {"archive", "ui-upload"}
+        )
         if check_dns or set_hostname:
             slug = project or _project_slug(project_dir)
             if check_dns:
@@ -337,6 +585,14 @@ def deploy_cmd(
             _finish(job, what="rename")
             return
         if ui_only:
+            if "ui-upload" not in offered:
+                raise _fail(
+                    "This cloud takes the web UI inside the bundle, not on its own: name the folder in config.yaml "
+                    "(spec.ui.dir) or pass --ui FOLDER, and run `tuvl deploy` without --ui-only to deploy the app with its UI."
+                    if "bundle" in offered
+                    else "This cloud does not take a web UI on its own.",
+                    2,
+                )
             slug = project or _project_slug(project_dir)
             _gate(
                 project_dir,
@@ -359,20 +615,51 @@ def deploy_cmd(
             )
             return
         email = "" if no_admin else (admin_email or "").strip()
+        kind = _kind(offered, archive=archive, bundle=bundle)
+        if kind == "archive" and ui_pack and "ui-upload" not in offered:
+            raise _fail(
+                "This cloud takes the web UI only inside a bundle: run `tuvl deploy` without --archive, "
+                "or add --no-ui to deploy the backend alone."
+                if "bundle" in offered
+                else "This cloud does not take a web UI: add --no-ui to deploy the backend alone.",
+                2,
+            )
+        if kind == "bundle":
+            if ui_pack and ui is None:
+                _ui_left_out(project_dir, ui_pack[3])
+            ui_pack = None  # the web UI travels inside the bundle
+        meta: dict[str, Any] = {}
         with tempfile.TemporaryDirectory(prefix="tuvl-deploy-") as scratch:
-            built = (
-                archive
-                if archive
-                else _ship(
+            if kind == "bundle":
+                # encryption takes a fresh key each time: build once, and approve and upload exactly these bytes
+                built = bundle or _ship_bundle(
+                    api,
                     project_dir,
                     Path(scratch),
+                    sign_key=sign_key,
+                    ui=ui,
+                    no_ui=no_ui,
                     allow_dirty=allow_dirty,
                     allow_incomplete=allow_incomplete,
                     strict=strict,
                 )
-            )
-            blob = built.read_bytes()  # the bytes approved are the bytes uploaded
-            slug = _slug_of(blob)
+                blob = given if given is not None else built.read_bytes()
+                meta = _envelope(blob)
+                slug = str(meta.get("project_name") or "")
+            else:
+                built = (
+                    archive
+                    if archive
+                    else _ship(
+                        project_dir,
+                        Path(scratch),
+                        allow_dirty=allow_dirty,
+                        allow_incomplete=allow_incomplete,
+                        strict=strict,
+                    )
+                )
+                blob = built.read_bytes()  # the bytes approved are the bytes uploaded
+                slug = _slug_of(blob)
             if (
                 not email
                 and not no_admin
@@ -388,7 +675,12 @@ def deploy_cmd(
                 ).strip()
             name = (hostname or "").strip()
             digest = deploy_digest(
-                blob, ui_pack[0] if ui_pack else None, plan=plan, hostname=name, admin_email=email
+                blob,
+                ui_pack[0] if ui_pack else None,
+                plan=plan,
+                hostname=name,
+                admin_email=email,
+                kind=kind,
             )
             _gate(
                 project_dir,
@@ -397,11 +689,13 @@ def deploy_cmd(
                 target=base,
                 what=(
                     f"{slug or built.name}"
+                    + (" as a signed bundle" if kind == "bundle" else "")
                     + (" with its web UI" if ui_pack else "")
                     + f"\nplan {plan}, host name {name or 'the default'}, "
                     + f"administrator {email or 'none'}"
                 ),
                 keep=blob,
+                kind=kind,
                 ui_dir=ui_pack[3] if ui_pack else None,
                 options=f" --plan {shlex.quote(plan)}"
                 + (f" --hostname {shlex.quote(name)}" if name else "")
@@ -413,14 +707,32 @@ def deploy_cmd(
                 password = cloud.generate_password()
                 envelope = cloud.seal(key["public_key"], key["key_id"], password, slug=slug or "")
             console.print(f"Uploading [bold]{built.name}[/bold] ({len(blob) / 1024:,.0f} KB)...")
-            started = api.start(
-                blob,
-                filename=built.name,
-                plan=plan,
-                hostname=name,
-                admin_email=email,
-                admin_envelope=envelope,
-            )
+            if kind == "bundle":
+                try:
+                    started = api.start_bundle(
+                        blob,
+                        filename=built.name,
+                        plan=plan,
+                        hostname=name,
+                        admin_email=email,
+                        admin_envelope=envelope,
+                    )
+                except cloud.CloudError as exc:
+                    stop = _refused(
+                        exc, meta, sign_key=sign_key, base=base, given=given is not None
+                    )
+                    if stop is None:
+                        raise
+                    raise stop from None
+            else:
+                started = api.start(
+                    blob,
+                    filename=built.name,
+                    plan=plan,
+                    hostname=name,
+                    admin_email=email,
+                    admin_envelope=envelope,
+                )
         console.print(
             f"Deployment [bold]{started['id'][:8]}[/bold] for project [bold]{escape(started.get('project', ''))}[/bold] started."
         )
@@ -454,6 +766,13 @@ def deploy_cmd(
         if result.get("api_url")
         else []
     )
+    if result.get("release"):
+        lines.append(f"Release {escape(str(result['release']))}")
+    unset = result.get("unset")
+    if isinstance(unset, list) and unset:
+        lines.append(
+            f"[yellow]Not set yet: {escape(', '.join(str(n) for n in unset))}. Enter them on the app's page in the console.[/yellow]"
+        )
     admin_state = result.get("admin", "")
     if email and admin_state == "set":
         lines += [
@@ -563,13 +882,19 @@ def _print_check(report: dict) -> bool:
 
 
 def deploy_digest(
-    archive: bytes, ui: bytes | None, *, plan: str, hostname: str, admin_email: str
+    archive: bytes,
+    ui: bytes | None,
+    *,
+    plan: str,
+    hostname: str,
+    admin_email: str,
+    kind: str = "archive",
 ) -> str:
-    """What a person approves: the archive, the web UI, and the plan, host name and administrator it goes with."""
+    """What a person approves: the archive or bundle (*kind*), the web UI, and the plan, host name and administrator it goes with."""
     return approvals.digest_bytes(
         json.dumps(
             {
-                "archive": approvals.digest_bytes(archive),
+                kind: approvals.digest_bytes(archive),
                 "ui": approvals.digest_bytes(ui) if ui is not None else "",
                 "plan": plan,
                 "hostname": hostname,
