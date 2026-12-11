@@ -9,6 +9,9 @@ the response body is discarded (a short one with a declared length is drained so
 be reused), proxies from the environment are ignored (they would bypass the address check), and the
 connection goes to the address that was checked, not to a second lookup.
 
+With ``TUVL_OUTBOUND_PROXY`` set, the name is not looked up here: the request goes to that proxy, which
+tunnels to the host name, and the proxy's allow-list decides which hosts are reached.
+
 Connections are kept alive per destination: one pooled client per (scheme, host name, checked
 address, port). A connection is only reused for the host name whose certificate it verified and
 the address that was checked on this attempt, so neither TLS verification nor the address check
@@ -34,9 +37,10 @@ import sqlalchemy as sa
 import structlog
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
+from tuvl.core.config import settings
 from tuvl.core.engine.templating import expand_env
 from tuvl.runtime.models import SystemWebhookDelivery
-from tuvl.webhooks import notification, registry
+from tuvl.webhooks import guard, notification, registry
 from tuvl.webhooks.guard import BlockedAddress, resolve, url_problem
 from tuvl.webhooks.signing import MIN_SECRET_BYTES, sign
 
@@ -106,10 +110,14 @@ class _Pool:
         self.busy: dict[httpx.AsyncClient, int] = {}
 
     @contextlib.asynccontextmanager
-    async def client(self, key: _Destination) -> AsyncIterator[httpx.AsyncClient]:
+    async def client(
+        self, key: _Destination, proxy: str | None = None
+    ) -> AsyncIterator[httpx.AsyncClient]:
         client = self.clients.pop(key, None)
         if client is None or client.is_closed:
-            client = httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=False, trust_env=False)
+            client = httpx.AsyncClient(
+                timeout=TIMEOUT, follow_redirects=False, trust_env=False, proxy=proxy
+            )
         self.clients[key] = client
         self.busy[client] = self.busy.get(client, 0) + 1
         while len(self.clients) > POOLED_DESTINATIONS:
@@ -202,18 +210,29 @@ async def _send(row: Any) -> Outcome:
     parts = urlsplit(url)
     host = parts.hostname or ""
     port = parts.port or (443 if parts.scheme == "https" else 80)
-    try:
-        addresses = await resolve(host, port, allow_private=hook.allow_private)
-    except BlockedAddress as exc:
-        return Outcome(dead=True, error=str(exc))
-    except OSError:
-        return Outcome(error="the host name did not resolve")
+    proxy = settings.tuvl_outbound_proxy
+    if proxy:
+        literal = guard._literal_ip(host)
+        if literal is not None and guard.is_metadata(literal):
+            return Outcome(dead=True, error="the host resolves to a cloud-metadata address")
+        target, destination, extensions = url, (parts.scheme, host, f"proxy {proxy}", port), {}
+    else:
+        try:
+            addresses = await resolve(host, port, allow_private=hook.allow_private)
+        except BlockedAddress as exc:
+            return Outcome(dead=True, error=str(exc))
+        except OSError:
+            return Outcome(error="the host name did not resolve")
+        address = addresses[0]
+        netloc = f"[{address}]" if ":" in address else address
+        path = parts.path or "/"
+        target = f"{parts.scheme}://{netloc}:{port}{path}" + (
+            f"?{parts.query}" if parts.query else ""
+        )
+        destination = (parts.scheme, host, address, port)
+        extensions = {"sni_hostname": host} if parts.scheme == "https" else {}
 
     body = notification(row)
-    target = addresses[0]
-    netloc = f"[{target}]" if ":" in target else target
-    path = parts.path or "/"
-    pinned = f"{parts.scheme}://{netloc}:{port}{path}" + (f"?{parts.query}" if parts.query else "")
     headers = {
         "Content-Type": "application/json",
         "User-Agent": "tuvl-webhook/1",
@@ -222,18 +241,19 @@ async def _send(row: Any) -> Outcome:
         "Tuvl-Delivery": str(row.id),
         "Tuvl-Signature": sign(body, secrets),
     }
-    extensions = {"sni_hostname": host} if parts.scheme == "https" else {}
     try:
         async with (
-            _pool().client((parts.scheme, host, target, port)) as client,
+            _pool().client(destination, proxy or None) as client,
             client.stream(
-                "POST", pinned, content=body, headers=headers, extensions=extensions
+                "POST", target, content=body, headers=headers, extensions=extensions
             ) as response,
         ):
             status = response.status_code
             await _drain(response)
     except httpx.TimeoutException:
         return Outcome(error="timeout")
+    except httpx.ProxyError as exc:
+        return Outcome(error=f"the proxy refused the connection ({str(exc)[:80]})")
     except httpx.HTTPError as exc:
         return Outcome(error=f"connection failed ({type(exc).__name__})")
     if 200 <= status < 300:

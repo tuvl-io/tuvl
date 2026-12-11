@@ -42,8 +42,8 @@ class Receiver:
         #: seconds between the bytes of an answer that never ends
         self.trickle: float | None = None
 
-    async def start(self) -> None:
-        self.server = await asyncio.start_server(self._handle, "127.0.0.1", 0)
+    async def start(self, ssl: Any = None) -> None:
+        self.server = await asyncio.start_server(self._handle, "127.0.0.1", 0, ssl=ssl)
         self.port = self.server.sockets[0].getsockname()[1]
 
     async def stop(self) -> None:

@@ -51,6 +51,19 @@ def registry() -> Mapping[str, WorkflowDocument]:
         return WORKFLOWS
 
 
+def allow_private_declared() -> list[str]:
+    """Where a webhook or an ``http`` tool sets ``allow_private``, as ``workflow/name``. With
+    ``TUVL_OUTBOUND_PROXY`` the flag only relaxes the local text checks: the proxy decides what is reached."""
+    found: list[str] = []
+    for name, doc in registry().items():
+        found += [f"{name}/{h.name}" for h in doc.spec.webhooks if h.allow_private]
+        for agent in doc.spec.agents:
+            tool = getattr(agent, "tool", None)
+            if getattr(tool, "use", None) == "http" and getattr(tool, "allow_private", False):
+                found.append(f"{name}/{agent.id}")
+    return found
+
+
 async def record(
     session: AsyncSession,
     run_id: uuid.UUID,

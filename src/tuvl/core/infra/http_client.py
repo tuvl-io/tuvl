@@ -28,6 +28,7 @@ import httpx
 
 # Keyed by timeout (rounded to 1 decimal) \u2192 long-lived AsyncClient.
 _clients: dict[float, httpx.AsyncClient] = {}
+_proxied: dict[tuple[str, float], httpx.AsyncClient] = {}
 _lock = asyncio.Lock()
 
 
@@ -55,11 +56,24 @@ def get_http_client(timeout: float = 30.0) -> httpx.AsyncClient:
     return client
 
 
+def get_proxied_http_client(proxy: str, timeout: float = 30.0) -> httpx.AsyncClient:
+    """A process-wide client that sends everything through *proxy* and reads nothing from the environment.
+
+    Owned by this module like ``get_http_client``'s clients: do not close it."""
+    key = (proxy, round(float(timeout), 1))
+    client = _proxied.get(key)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(timeout=key[1], proxy=proxy, trust_env=False)
+        _proxied[key] = client
+    return client
+
+
 async def aclose_all() -> None:
     """Close every cached client.  Intended for FastAPI lifespan shutdown."""
     import contextlib
 
-    for client in list(_clients.values()):
+    for client in [*_clients.values(), *_proxied.values()]:
         with contextlib.suppress(Exception):
             await client.aclose()
     _clients.clear()
+    _proxied.clear()

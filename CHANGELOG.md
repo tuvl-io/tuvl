@@ -57,6 +57,11 @@ release below is the current one.
   covers the four key families (`blacklist:`, `sessions-ended:`, `oauth_state:`, `oauth_device:`), also for `tuvl iam` and
   a bundle started with `env`. A value that is not 1 to 64 characters of letters, digits, `_ - . :` ending in `:` stops the
   start. See [Authentication](docs/auth.md).
+- **Webhooks and the `http` tool's `{{ }}` host can go through an outbound proxy.** Set `TUVL_OUTBOUND_PROXY=http://host:port`
+  where a process reaches the internet only through a proxy (a sandbox with only an egress proxy): deliveries and a host that arrives through
+  `{{ }}` then tunnel through it, with no local name lookup, and the proxy's allow-list decides which hosts are reached.
+  Literal internal and metadata addresses are still refused. `HTTPS_PROXY` is not read for these two senders; with the
+  setting empty nothing changes. See [Webhooks](docs/webhooks.md#security).
 
 ## [2.2.0] — 2026-12-10
 
