@@ -19,6 +19,12 @@ release below is the current one.
   written (a literal, or the `${VAR}` that holds it; for a secret only the variable names, never a value), so a host
   can provide them without reading the YAML. `manifest_version` stays `1`. See
   [Bundles](docs/bundles.md#bundle-manifestjson).
+- **A host can supply a bundle's datasources, stores and models at start.** `PreparedBundle.start(env=…,
+  resources=…)` takes, per data point, spec keys that replace the YAML's: a `local` store becomes `s3`, a datasource
+  reaches another server, a model another endpoint. Secrets go in only as `${NAME}` references to variables in `env`
+  and are masked like them; an unknown name or a written-out secret is refused before anything starts. `env` needs
+  only the variables still in effect after the overrides, so a replaced connection needs no placeholders. See
+  [Bundles](docs/bundles.md#resources-from-the-host).
 
 ## [2.2.0] — 2026-12-10
 
