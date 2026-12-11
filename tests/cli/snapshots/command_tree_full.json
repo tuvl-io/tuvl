@@ -276,6 +276,10 @@
   "hidden": false
  },
  {
+  "command": "reseal bundle",
+  "hidden": false
+ },
+ {
   "command": "review code",
   "hidden": false
  },
