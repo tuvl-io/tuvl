@@ -566,6 +566,57 @@ exits 1:
 A new project cannot hold secrets before it exists, so for one the cloud registers the project and ends the job as
 failed, naming what is missing; `tuvl deploy` prints that message and exits 1.
 
+## Publishing a version
+
+`tuvl publish` sends a bundle to a host's version store and deploys nothing: the host keeps the version, and its owner
+upgrades an app to it later (host name, plan and administrator are chosen then; the bundle carries none of them). It
+sends with a **publish key** of the project (`tvp_<key id>_<secret>`), which the host's console makes. A publish key can
+only add versions of its own project: it cannot deploy, roll back or read anything, so publishing needs no approval and
+runs in CI.
+
+- The bundle is built as `tuvl ship --format bundle` builds it (the same gate), signed with your key
+  (`--sign-key` or `TUVL_BUNDLE_SIGN_KEY`) and encrypted to the host's bundle key. A publish key cannot read that key
+  from the host, so pass it as the console shows it: `--encrypt-to` (or `TUVL_BUNDLE_ENCRYPT_TO`) and
+  `--recipient-key-id`. `--bundle FILE` sends a bundle you built, unchanged; it must be encrypted.
+- The publish key comes from `TUVL_PUBLISH_TOKEN` or standard input (`--token-stdin`), never from an argument. The host
+  comes from `--url` or `TUVL_CLOUD_URL`; there is no default.
+- **The tag must be the version.** On a tag build of GitHub Actions the tag is `GITHUB_REF_NAME`, or pass `--tag`; a
+  tag that is not `v<version>` of `pyproject.toml` is refused before anything is built. The commit, repository and a
+  link to the CI run are sent along for the host to show (`--commit`, `--repository`, `--ci-run`; on GitHub Actions
+  read from the run).
+- It prints the version, the digest and the migration files the version carries, or the host's code and reason and
+  exits 1. `--json` prints the host's answer (`{"ok": true, …}`) or the refusal (`{"ok": false, "code", "detail"}`).
+  Sending the same version with the same content again says it was stored already; the same version with other
+  content is refused: a stored version never changes.
+
+```yaml
+# .github/workflows/publish.yml
+on:
+  push:
+    tags: ["v*"]
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --frozen
+      - name: Publish the version
+        env:
+          TUVL_CLOUD_URL: https://host.example.com
+          TUVL_PUBLISH_TOKEN: ${{ secrets.TUVL_PUBLISH_TOKEN }}
+          TUVL_BUNDLE_SIGN_KEY: ${{ secrets.TUVL_BUNDLE_SIGN_KEY }}
+          TUVL_BUNDLE_ENCRYPT_TO: ${{ vars.TUVL_BUNDLE_ENCRYPT_TO }}
+        run: uv run tuvl publish --recipient-key-id ${{ vars.TUVL_BUNDLE_KEY_ID }}
+```
+
+| Request | |
+|---|---|
+| `POST /client/v1/projects/<name>/versions` | `Authorization: Bearer <publish key>`; the file field `bundle`, and `tag`, `commit`, `repository`, `ci_run` when known. `201` with the stored version (`project`, `version`, `content_sha256`, `migrations`, …), `200` when that very content is stored already. `<name>` is the bundle's project name |
+
+A refusal is `{"detail": "<message>", "code": "<code>"}` (`422`, or `401` / `403` / `413` / `429` for the key, the
+project and the size); `tuvl publish` prints both and exits 1.
+
 ## Test vector
 
 `tests/bundle/vectors/v1/` holds a fixed encrypted bundle for other implementations:

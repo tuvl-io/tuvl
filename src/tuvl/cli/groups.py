@@ -13,7 +13,7 @@ ROOT_ORDER = (
     "lint", "verify", "check", "review",
     "dev", "run", "serve", "follow", "pin", "replay",
     "list", "show",
-    "ship", "deploy",
+    "ship", "publish", "deploy",
     "export", "prune", "db", "iam", "help",
 )  # fmt: skip
 
