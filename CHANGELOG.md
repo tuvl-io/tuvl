@@ -10,7 +10,19 @@ release below is the current one.
 
 ---
 
-## [Unreleased]
+## [2.3.0-beta.2] — 2026-12-21
+
+**The second beta of 2.3.0: a sign-in fix for apps behind a path prefix.** `tuvl` and `tuvl-insight` release together
+as `2.3.0b2`. Install it by pinning both packages (a plain `pip install tuvl` keeps 2.2.0). Everything in
+[2.3.0-beta.1](#230-beta1--2026-12-11) still applies, and its notes on upgrading from 2.2.0 hold unchanged.
+
+```bash
+uv tool install "tuvl[standard]==2.3.0b2"         # the CLI and Insight
+pip install "tuvl[standard]==2.3.0b2"             # or into an environment
+pip install "tuvl==2.3.0b2"                       # the production engine only
+```
+
+**Read before upgrading from 2.3.0b1:** nothing to do.
 
 ### Fixed
 
