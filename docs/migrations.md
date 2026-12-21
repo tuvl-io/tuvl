@@ -25,6 +25,20 @@ files from your models: write each one, additive changes included.
   does not close it is rolled back and stops the run.
 - Migrations run before the new release starts, so before it creates its new tables: a migration must not touch a
   table that only the new models create. The new release creates that table when it starts.
+- **A migration must keep the previous release working.** Between the migrations and the switch-over the previous
+  release still serves, on the new schema, and a host may roll back to it after a migration has run. So add first
+  (new tables, nullable columns or columns with a default, new enum values) and remove or rename only in a later
+  release, once no running release needs the old shape. A rename is two releases: add the new column and copy the
+  data, move the code to it, then drop the old one.
+
+```sql
+-- 1.4.0 / 0007_add_display_name.sql: 1.3.0 ignores the new column and keeps working
+ALTER TABLE customer ADD COLUMN IF NOT EXISTS display_name text;
+UPDATE customer SET display_name = name WHERE display_name IS NULL;
+
+-- 1.5.0 / 0008_drop_customer_name.sql: no running release reads "name" any more
+ALTER TABLE customer DROP COLUMN IF EXISTS name;
+```
 
 `tuvl ship --format bundle` carries the files and lists them in the manifest (`migrations`: name and sha256 in apply
 order; see [bundles](bundles.md#bundle-manifestjson)). Container images and archives do not carry the folder yet: run
@@ -52,6 +66,9 @@ the key options, `TUVL_BUNDLE_VERIFY_KEY` / `TUVL_BUNDLE_DECRYPT_KEY` and `--env
 - **A database migrated by other means before** (SQL applied by hand): `--mark-applied NAME` records the files up to
   and including `NAME` without running them. Do it once, then run `tuvl db migrate` as usual.
 - `--dry-run` says what would run or be recorded and changes nothing.
+- **A rollback does not undo a migration.** There are no down files: going back to the previous release leaves the
+  schema as the migrations made it, which is why each one must keep that release working (see
+  [Writing them](#writing-them)). To undo a change, write a new forward file.
 - One run at a time per database: a run holds a PostgreSQL advisory lock, and a second one tries again for up to
   120 seconds, then fails. Each file runs on a new connection. The lock belongs to a session, so connect to the
   server directly or through a pooler in session mode, not one in transaction mode.

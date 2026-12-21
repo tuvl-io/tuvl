@@ -10,6 +10,35 @@ release below is the current one.
 
 ---
 
+## [2.3.0-beta.2] — 2026-12-21
+
+**The second beta of 2.3.0: a sign-in fix for apps behind a path prefix.** `tuvl` and `tuvl-insight` release together
+as `2.3.0b2`. Install it by pinning both packages (a plain `pip install tuvl` keeps 2.2.0). Everything in
+[2.3.0-beta.1](#230-beta1--2026-12-11) still applies, and its notes on upgrading from 2.2.0 hold unchanged.
+
+```bash
+uv tool install "tuvl[standard]==2.3.0b2"         # the CLI and Insight
+pip install "tuvl[standard]==2.3.0b2"             # or into an environment
+pip install "tuvl==2.3.0b2"                       # the production engine only
+```
+
+**Read before upgrading from 2.3.0b1:** nothing to do.
+
+### Fixed
+
+- **Federated sign-in works when the app is served under a path prefix.** The browser-binding cookie of an OAuth
+  sign-in was always scoped to `/auth/oauth`, so behind a proxy that serves the app at, for example,
+  `https://example.com/insights`, the browser did not send it back and the callback refused the sign-in (`400`,
+  "This sign-in was not started in this browser."). The cookie now takes the path of `TUVL_OAUTH_BASE_URL`
+  (`/insights/auth/oauth` there); an app at the root keeps `/auth/oauth`. (ISS-0177)
+
+### Changed
+
+- [Migrations](docs/migrations.md) state two rules a host relies on: a migration must keep the previous release
+  working (it still serves on the new schema until the switch-over, and a host may roll back to it), so add first and
+  remove or rename in a later release; and a rollback does not undo a migration (undo with a new forward file).
+  (ISS-0141)
+
 ## [2.3.0-beta.1] — 2026-12-11
 
 **A beta of 2.3.0: what a host needs to run a signed bundle with its own resources.** `tuvl` and `tuvl-insight`

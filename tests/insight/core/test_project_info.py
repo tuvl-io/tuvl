@@ -15,6 +15,7 @@ from tuvl.cli import app as cli_app
 from tuvl.core.config import settings
 from tuvl.core.project_info import (
     ProjectInfoError,
+    _check_chars,
     create_project,
     id_is_valid,
     id_uuid,
@@ -43,8 +44,17 @@ def test_id_check_catches_edits_and_typos():
     good = new_project_id()
     assert id_is_valid(good)
     head, check = good.rsplit("-", 1)
-    flipped = head[:-1] + ("0" if head[-1] != "0" else "1") + "-" + check
-    assert not id_is_valid(flipped)
+    raw = head.removeprefix("prj_")
+    # a 10-bit check keeps 1 in 1024 edits valid: test with an edit known to change it
+    edits = (
+        raw[:i] + c + raw[i + 1 :]
+        for i in range(len(raw))
+        if raw[i] != "-"
+        for c in "0123456789abcdef"
+    )
+    edit = next(e for e in edits if e != raw and _check_chars(e) != check)
+    assert not id_is_valid(f"prj_{edit}-{check}")
+    assert id_is_valid(f"prj_{edit}-{_check_chars(edit)}")
     assert not id_is_valid(head + "-zz" if check != "zz" else head + "-00")
     assert not id_is_valid(str(uuid.uuid4()))
     assert not id_is_valid("")
