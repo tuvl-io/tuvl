@@ -256,6 +256,10 @@
   "hidden": true
  },
  {
+  "command": "publish",
+  "hidden": true
+ },
+ {
   "command": "register developer",
   "hidden": true
  },

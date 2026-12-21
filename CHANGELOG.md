@@ -10,6 +10,32 @@ release below is the current one.
 
 ---
 
+## [2.3.0-beta.3] — 2026-12-21
+
+**The third beta of 2.3.0: `tuvl publish`, to send a release to a host's version store from CI without deploying it.**
+`tuvl` and `tuvl-insight` release together as `2.3.0b3`. Install it by pinning both packages (a plain `pip install tuvl`
+keeps 2.2.0). Everything in [2.3.0-beta.2](#230-beta2--2026-12-21) and [2.3.0-beta.1](#230-beta1--2026-12-11) still
+applies, and the notes on upgrading from 2.2.0 hold unchanged.
+
+```bash
+uv tool install "tuvl[standard]==2.3.0b3"         # the CLI and Insight
+pip install "tuvl[standard]==2.3.0b3"             # or into an environment
+pip install "tuvl==2.3.0b3"                       # the production engine only
+```
+
+**Read before upgrading from 2.3.0b2:** nothing to do. `tuvl deploy` and `tuvl ship` are unchanged.
+
+### Added
+
+- **`tuvl publish`: send a release to a host's version store from CI, without deploying it.** It builds the bundle as
+  `tuvl ship --format bundle` does (or sends `--bundle FILE`), signed with your key and encrypted to the host's bundle
+  key (`--encrypt-to`, `--recipient-key-id`), and sends it with a publish key of the project (`TUVL_PUBLISH_TOKEN` or
+  `--token-stdin`, never an argument). A publish key only adds versions, so no approval is asked and it runs in CI. On a
+  tag build the tag must be `v<version>` of `pyproject.toml`; the commit, repository and CI run go along. It prints the
+  version, digest and migrations, or exits 1 with the host's code and reason (`--json` for both). `tuvl deploy` is
+  unchanged. See [publishing a version](docs/bundles.md#publishing-a-version), with a sample GitHub Actions workflow.
+  (ISS-0283)
+
 ## [2.3.0-beta.2] — 2026-12-21
 
 **The second beta of 2.3.0: a sign-in fix for apps behind a path prefix.** `tuvl` and `tuvl-insight` release together

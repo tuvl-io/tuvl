@@ -1,6 +1,6 @@
 [project]
 name = "tuvl"
-version = "2.3.0b2"
+version = "2.3.0b3"
 description = "Intelligent workflows, deterministic execution. Declare agents and their contracts in YAML; tuvl checks them before they run, bounds every model call, journals every step, and refuses anything the contract doesn't declare."
 readme = "README.md"
 requires-python = ">=3.13,<3.15"
@@ -61,7 +61,7 @@ dependencies = [
 # engine, spec and code generation) plus the production extras.
 # Install with: pip install tuvl[standard]
 standard = [
-    "tuvl-insight==2.3.0b2",
+    "tuvl-insight==2.3.0b3",
     "tuvl[mcp,redis,vector,otel-grpc]",
 ]
 
@@ -185,6 +185,7 @@ line-ending = "auto"
 "insight/src/tuvl_insight/cli/cloud.py" = ["S105"]
 "insight/src/tuvl_insight/cli/commands/dev.py" = ["S104", "S110", "S603"]
 "insight/src/tuvl_insight/cli/commands/devtelemetry.py" = ["S105"]
+"insight/src/tuvl_insight/cli/commands/publish.py" = ["S105"]
 "insight/src/tuvl_insight/cli/commands/ship.py" = ["S603"]
 "insight/src/tuvl_insight/cli/commands/validate.py" = ["S112"]
 "insight/src/tuvl_insight/cli/nest.py" = ["S105"]
