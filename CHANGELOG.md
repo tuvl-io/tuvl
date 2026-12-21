@@ -10,7 +10,20 @@ release below is the current one.
 
 ---
 
-## [Unreleased]
+## [2.3.0-beta.3] — 2026-12-21
+
+**The third beta of 2.3.0: `tuvl publish`, to send a release to a host's version store from CI without deploying it.**
+`tuvl` and `tuvl-insight` release together as `2.3.0b3`. Install it by pinning both packages (a plain `pip install tuvl`
+keeps 2.2.0). Everything in [2.3.0-beta.2](#230-beta2--2026-12-21) and [2.3.0-beta.1](#230-beta1--2026-12-11) still
+applies, and the notes on upgrading from 2.2.0 hold unchanged.
+
+```bash
+uv tool install "tuvl[standard]==2.3.0b3"         # the CLI and Insight
+pip install "tuvl[standard]==2.3.0b3"             # or into an environment
+pip install "tuvl==2.3.0b3"                       # the production engine only
+```
+
+**Read before upgrading from 2.3.0b2:** nothing to do. `tuvl deploy` and `tuvl ship` are unchanged.
 
 ### Added
 
