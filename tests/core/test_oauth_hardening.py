@@ -144,6 +144,32 @@ async def test_the_cookie_is_not_secure_when_the_app_is_served_over_http(api, mo
     assert "secure" not in res.headers["set-cookie"].lower()
 
 
+@pytest.mark.parametrize(
+    ("base_url", "path"),
+    [
+        ("https://nest.test", "/auth/oauth"),
+        ("https://nest.test/", "/auth/oauth"),
+        ("https://nest.test/insights", "/insights/auth/oauth"),
+        ("https://nest.test/apps/insights/", "/apps/insights/auth/oauth"),
+    ],
+)
+async def test_the_cookie_path_follows_the_public_address(api, monkeypatch, base_url, path) -> None:
+    client, _, _ = api
+    monkeypatch.setattr(settings, "tuvl_oauth_base_url", base_url)
+    res, params = await start(client)
+    assert f"path={path};" in res.headers["set-cookie"].lower() + ";"
+    client.cookies.clear()
+    # the browser sends it to the prefixed callback; the proxy strips the prefix before the app
+    done = await client.get(
+        "/auth/oauth/google/callback",
+        params={"code": "c", "state": params["state"]},
+        headers={"cookie": f"{COOKIE}={hashlib.sha256(params['state'].encode()).hexdigest()}"},
+    )
+    assert done.status_code == 200
+    cleared = done.headers["set-cookie"].lower()
+    assert "max-age=0" in cleared and f"path={path}" in cleared
+
+
 async def test_the_matching_cookie_signs_in_and_is_cleared(api) -> None:
     client, _, _ = api
     _, params = await start(client)

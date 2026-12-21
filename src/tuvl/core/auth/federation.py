@@ -14,7 +14,7 @@ import hashlib
 import hmac
 import secrets
 from typing import Annotated, Any
-from urllib.parse import quote_plus, urlencode
+from urllib.parse import quote_plus, urlencode, urlparse
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from fastapi.responses import RedirectResponse
@@ -147,6 +147,12 @@ STATE_COOKIE = "tuvl_oauth_state"
 _STATE_COOKIE_PATH = "/auth/oauth"
 #: Providers that take PKCE unless the federation file says ``pkce: false``.
 _PKCE_BY_DEFAULT = frozenset({"google", "microsoft", "tuvl"})
+
+
+def _state_cookie_path() -> str:
+    """The callback's path as the browser sees it, behind a proxy that serves the app under a prefix."""
+    prefix = urlparse(settings.tuvl_oauth_base_url).path.rstrip("/")
+    return f"{prefix}{_STATE_COOKIE_PATH}"
 
 
 def _provider_type(provider: str) -> str:
@@ -452,7 +458,7 @@ async def oauth_start(
             STATE_COOKIE,
             _state_binding(state),
             max_age=600,
-            path=_STATE_COOKIE_PATH,
+            path=_state_cookie_path(),
             httponly=True,
             samesite="lax",
             secure=settings.tuvl_oauth_base_url.startswith("https://"),
@@ -524,7 +530,7 @@ async def oauth_callback(
         from tuvl.core.oidc.router import start_federated_session
 
         redirect = await start_federated_session(user, session, str(payload["continue"]))
-        redirect.delete_cookie(STATE_COOKIE, path=_STATE_COOKIE_PATH)
+        redirect.delete_cookie(STATE_COOKIE, path=_state_cookie_path())
         return redirect
     tuvl_token = await iam_service.build_token_for_user(session, user, idp=idp, max_ttl=max_ttl)
     logger.info("auth.federation.login", user_id=str(user.id), provider=provider)
@@ -534,10 +540,10 @@ async def oauth_callback(
     if settings.tuvl_oauth_ui_redirect_url:
         redirect_url = f"{settings.tuvl_oauth_ui_redirect_url}#{urlencode({'token': tuvl_token})}"
         redirect = RedirectResponse(url=redirect_url, status_code=302)
-        redirect.delete_cookie(STATE_COOKIE, path=_STATE_COOKIE_PATH)
+        redirect.delete_cookie(STATE_COOKIE, path=_state_cookie_path())
         return redirect
 
-    response.delete_cookie(STATE_COOKIE, path=_STATE_COOKIE_PATH)
+    response.delete_cookie(STATE_COOKIE, path=_state_cookie_path())
     return TokenResponse(access_token=tuvl_token)
 
 
