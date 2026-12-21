@@ -10,6 +10,15 @@ release below is the current one.
 
 ---
 
+## [Unreleased]
+
+### Changed
+
+- [Migrations](docs/migrations.md) state two rules a host relies on: a migration must keep the previous release
+  working (it still serves on the new schema until the switch-over, and a host may roll back to it), so add first and
+  remove or rename in a later release; and a rollback does not undo a migration (undo with a new forward file).
+  (ISS-0141)
+
 ## [2.3.0-beta.1] — 2026-12-11
 
 **A beta of 2.3.0: what a host needs to run a signed bundle with its own resources.** `tuvl` and `tuvl-insight`
