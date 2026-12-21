@@ -185,6 +185,7 @@ line-ending = "auto"
 "insight/src/tuvl_insight/cli/cloud.py" = ["S105"]
 "insight/src/tuvl_insight/cli/commands/dev.py" = ["S104", "S110", "S603"]
 "insight/src/tuvl_insight/cli/commands/devtelemetry.py" = ["S105"]
+"insight/src/tuvl_insight/cli/commands/publish.py" = ["S105"]
 "insight/src/tuvl_insight/cli/commands/ship.py" = ["S603"]
 "insight/src/tuvl_insight/cli/commands/validate.py" = ["S112"]
 "insight/src/tuvl_insight/cli/nest.py" = ["S105"]

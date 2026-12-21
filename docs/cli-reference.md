@@ -1256,6 +1256,31 @@ Let a user who is made to wait after failed sign-ins try again now.
 Arguments: `<email>`
 
 
+### `tuvl publish` *(toolchain)*
+
+Send a signed bundle to a host's version store with a publish key, without deploying it (for CI).
+
+| Option | Value | Default | What it does |
+|---|---|---|---|
+| `--project-dir`, `-d` | DIRECTORY | `.` | The tuvl project to publish. |
+| `--bundle` | FILE |  | Send this bundle (.tuvlpkg, signed and encrypted to the host's key) as it is, instead of building one. |
+| `--url` | TEXT |  | The host (https://host). Default: TUVL_CLOUD_URL. Required. |
+| `--token-stdin` |  |  | Read the publish key from standard input. Default: TUVL_PUBLISH_TOKEN. It is never taken from an argument. |
+| `--sign-key` | TEXT |  | Sign with this Ed25519 private key (a file holding base64, or env:NAME). Default: TUVL_BUNDLE_SIGN_KEY. |
+| `--encrypt-to` | TEXT |  | The host's bundle key (X25519, a file holding base64, or base64). Default: TUVL_BUNDLE_ENCRYPT_TO. |
+| `--recipient-key-id` | TEXT |  | The host's bundle key id, as its console shows it. |
+| `--tag` | TEXT |  | The release tag; refused unless it is v<version>. Default: GITHUB_REF_NAME on a tag build, else none. |
+| `--commit` | TEXT |  | The commit, for the host to show. Default: GITHUB_SHA. |
+| `--repository` | TEXT |  | The repository, for the host to show. Default: from GitHub Actions. |
+| `--ci-run` | TEXT |  | A link to the CI run. Default: from GitHub Actions. |
+| `--ui` | PATH |  | Carry this web UI folder. Default: spec.ui.dir in config.yaml. |
+| `--no-ui` |  |  | Leave the web UI out. |
+| `--allow-dirty` |  |  | Build although the working tree has uncommitted changes. |
+| `--allow-incomplete` |  |  | Build although some spec tasks are not done. |
+| `--strict` |  |  | Treat validation warnings as errors. |
+| `--json` |  |  | Print the host's answer as JSON on stdout. |
+
+
 ## `tuvl reseal`
 
 

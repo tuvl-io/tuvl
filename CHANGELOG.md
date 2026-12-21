@@ -10,6 +10,19 @@ release below is the current one.
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- **`tuvl publish`: send a release to a host's version store from CI, without deploying it.** It builds the bundle as
+  `tuvl ship --format bundle` does (or sends `--bundle FILE`), signed with your key and encrypted to the host's bundle
+  key (`--encrypt-to`, `--recipient-key-id`), and sends it with a publish key of the project (`TUVL_PUBLISH_TOKEN` or
+  `--token-stdin`, never an argument). A publish key only adds versions, so no approval is asked and it runs in CI. On a
+  tag build the tag must be `v<version>` of `pyproject.toml`; the commit, repository and CI run go along. It prints the
+  version, digest and migrations, or exits 1 with the host's code and reason (`--json` for both). `tuvl deploy` is
+  unchanged. See [publishing a version](docs/bundles.md#publishing-a-version), with a sample GitHub Actions workflow.
+  (ISS-0283)
+
 ## [2.3.0-beta.2] — 2026-12-21
 
 **The second beta of 2.3.0: a sign-in fix for apps behind a path prefix.** `tuvl` and `tuvl-insight` release together

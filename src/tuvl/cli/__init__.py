@@ -23,7 +23,7 @@ from tuvl.extras import toolchain_installed
 
 console = Console()
 
-TOOLCHAIN_COMMANDS = ("init", "dev", "ship", "deploy")
+TOOLCHAIN_COMMANDS = ("init", "dev", "ship", "publish", "deploy")
 _INSTALL = escape("uv tool install 'tuvl[standard]'")
 
 app = typer.Typer(
@@ -44,11 +44,13 @@ def _register_toolchain() -> None:
     from tuvl_insight.cli.commands.deploy import deploy_cmd
     from tuvl_insight.cli.commands.dev import dev_cmd
     from tuvl_insight.cli.commands.init import init_cmd
+    from tuvl_insight.cli.commands.publish import publish_cmd
     from tuvl_insight.cli.commands.ship import ship_cmd
 
     app.command("init", rich_help_panel="Setup")(init_cmd)
     app.command("dev", rich_help_panel="Run")(dev_cmd)
     app.command("ship", rich_help_panel="Release")(ship_cmd)
+    app.command("publish", rich_help_panel="Release")(publish_cmd)
     app.command("deploy", rich_help_panel="Release")(deploy_cmd)
 
 
@@ -107,6 +109,9 @@ def _print_banner() -> None:
         )
         commands_table.add_row(
             "ship", "Validate, containerize, and emit a Helm chart for production"
+        )
+        commands_table.add_row(
+            "publish", "Send a signed bundle to a host's version store from CI, without deploying"
         )
         commands_table.add_row(
             "deploy", "Deploy to a tuvl cloud (cloud.tuvl.io) with a client token"
