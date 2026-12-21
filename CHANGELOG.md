@@ -10,6 +10,16 @@ release below is the current one.
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- **Federated sign-in works when the app is served under a path prefix.** The browser-binding cookie of an OAuth
+  sign-in was always scoped to `/auth/oauth`, so behind a proxy that serves the app at, for example,
+  `https://example.com/insights`, the browser did not send it back and the callback refused the sign-in (`400`,
+  "This sign-in was not started in this browser."). The cookie now takes the path of `TUVL_OAUTH_BASE_URL`
+  (`/insights/auth/oauth` there); an app at the root keeps `/auth/oauth`. (ISS-0177)
+
 ## [2.3.0-beta.1] — 2026-12-11
 
 **A beta of 2.3.0: what a host needs to run a signed bundle with its own resources.** `tuvl` and `tuvl-insight`
