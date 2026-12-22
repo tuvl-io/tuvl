@@ -110,6 +110,17 @@ def _is_redirect(url: Any) -> bool:
     return parts.scheme == "http" and parts.hostname in _LOCAL_HTTP_HOSTS
 
 
+def _awaits_a_variable(url: Any) -> bool:
+    """*url* as written holds a ``${VAR}``: its value is read, and checked, when the document loads. What
+    no value can mend, a fragment or a space outside the reference, is refused as written."""
+    from tuvl.core.auth.federation_loader import _ENV_PATTERN
+
+    if not isinstance(url, str) or not _ENV_PATTERN.search(url):
+        return False
+    rest = _ENV_PATTERN.sub("", url)
+    return "#" not in rest and not any(c.isspace() for c in rest)
+
+
 def _directory_problems(block: Any) -> list[str]:
     if not isinstance(block, dict):
         return ["spec.directory must be a mapping"]
@@ -165,8 +176,12 @@ def _directory(block: dict[str, Any] | None) -> Directory:
 
 def client_problems(data: Any, *, as_written: bool = False) -> list[str]:
     """What is wrong with an ``OIDCClient`` document, one sentence each (empty: usable). *as_written* is
-    the document before its ``${VAR}`` references are read: ``enabled`` given as one is checked at load."""
+    the document before its ``${VAR}`` references are read: ``enabled`` or an address given with one is
+    checked at load."""
     from tuvl.core.auth.federation_loader import enabled_problem
+
+    def address(url: Any) -> bool:
+        return _is_redirect(url) or (as_written and _awaits_a_variable(url))
 
     if not isinstance(data, dict):
         return ["the document must be a mapping"]
@@ -195,13 +210,13 @@ def client_problems(data: Any, *, as_written: bool = False) -> list[str]:
             f"spec.client_secret must be at least {_MIN_SECRET} characters (use a ${{VAR}})"
         )
     uris = spec.get("redirect_uris")
-    if not isinstance(uris, list) or not uris or not all(_is_redirect(u) for u in uris):
+    if not isinstance(uris, list) or not uris or not all(address(u) for u in uris):
         problems.append(
             "spec.redirect_uris must list https:// addresses (http only for localhost), "
             "without a fragment"
         )
     logout = spec.get("post_logout_redirect_uris", [])
-    if not isinstance(logout, list) or not all(_is_redirect(u) for u in logout):
+    if not isinstance(logout, list) or not all(address(u) for u in logout):
         problems.append("spec.post_logout_redirect_uris must list https:// addresses")
     if spec.get("id_token_alg", "RS256") not in ID_TOKEN_ALGS:
         problems.append(f"spec.id_token_alg must be one of {', '.join(ID_TOKEN_ALGS)}")

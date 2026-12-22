@@ -240,3 +240,14 @@ def test_declaring_an_engine_variable_is_not_reported_as_unused(tmp_path):
     )
     assert _validate(tmp_path).issues == []
     assert unused_declarations(tmp_path) == []
+
+
+def test_the_application_name_is_an_engine_variable(tmp_path):
+    from tuvl.core.config import Settings
+
+    assert ENGINE_CATALOG["APP_NAME"].default == Settings.model_fields["app_name"].default
+    (tmp_path / "env.yaml").write_text(
+        "kind: EnvConfig\nspec:\n  variables:\n    - {name: APP_NAME, required: true}\n"
+    )
+    assert _validate(tmp_path).issues == []
+    assert unused_declarations(tmp_path) == []
