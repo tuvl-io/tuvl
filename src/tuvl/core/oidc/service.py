@@ -13,7 +13,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import jwt
-from sqlalchemy import delete, update
+from sqlalchemy import delete, func, update
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -157,6 +157,33 @@ async def end_session(db: AsyncSession, session_id: str) -> None:
     await db.exec(delete(OIDCCode).where(col(OIDCCode.session_id) == session_id))
     await db.commit()
     logger.info("oidc.session.ended")
+
+
+async def user_sessions(
+    db: AsyncSession, user_id: uuid.UUID
+) -> list[tuple[OIDCSession, list[str]]]:
+    """The live sessions of *user_id*, newest first, each with the clients that hold tokens under it."""
+    at = now()
+    rows = await db.exec(
+        select(OIDCSession)
+        .where(OIDCSession.user_id == user_id, col(OIDCSession.ended_at).is_(None))
+        .order_by(col(OIDCSession.auth_time).desc())
+    )
+    live = [row for row in rows.all() if _alive(row, at)]
+    clients: dict[str, set[str]] = {}
+    if live:
+        tokens = await db.exec(
+            select(OIDCToken.session_id, OIDCToken.client_id)
+            .where(
+                col(OIDCToken.session_id).in_([row.id for row in live]),
+                col(OIDCToken.revoked).is_(False),
+                col(OIDCToken.expires_at) > at,
+            )
+            .distinct()
+        )
+        for session_id, client_id in tokens.all():
+            clients.setdefault(session_id, set()).add(client_id)
+    return [(row, sorted(clients.get(row.id, ()))) for row in live]
 
 
 async def end_user_sessions(db: AsyncSession, user_id: uuid.UUID) -> None:
@@ -441,15 +468,8 @@ async def catalogue(db: AsyncSession, client_id: str | None = None) -> list[OIDC
     return list(rows.all())
 
 
-async def roles_for(db: AsyncSession, user_id: uuid.UUID, client_id: str) -> list[str]:
-    """The roles of *client_id* that *user_id* holds, directly or through an active provider role;
-    retired roles are left out."""
-    direct = await db.exec(
-        select(OIDCUserAppRole.role).where(
-            OIDCUserAppRole.user_id == user_id, OIDCUserAppRole.client_id == client_id
-        )
-    )
-    granted = await db.exec(
+def _through_roles(user_id: uuid.UUID, client_id: str) -> Any:
+    return (
         select(OIDCRoleGrant.app_role)
         .join(IAMUserRole, col(IAMUserRole.role_id) == OIDCRoleGrant.role_id)
         .join(IAMRole, col(IAMRole.id) == OIDCRoleGrant.role_id)
@@ -459,6 +479,27 @@ async def roles_for(db: AsyncSession, user_id: uuid.UUID, client_id: str) -> lis
             col(IAMRole.is_active).is_(True),
         )
     )
+
+
+async def held_through_a_role(
+    db: AsyncSession, user_id: uuid.UUID, client_id: str, role: str
+) -> bool:
+    """Whether *user_id* holds *role* of *client_id* through an active provider role."""
+    found = await db.exec(
+        _through_roles(user_id, client_id).where(OIDCRoleGrant.app_role == role).limit(1)
+    )
+    return found.first() is not None
+
+
+async def roles_for(db: AsyncSession, user_id: uuid.UUID, client_id: str) -> list[str]:
+    """The roles of *client_id* that *user_id* holds, directly or through an active provider role;
+    retired roles are left out."""
+    direct = await db.exec(
+        select(OIDCUserAppRole.role).where(
+            OIDCUserAppRole.user_id == user_id, OIDCUserAppRole.client_id == client_id
+        )
+    )
+    granted = await db.exec(_through_roles(user_id, client_id))
     names = set(direct.all()) | set(granted.all())
     if not names:
         return []
@@ -469,6 +510,37 @@ async def roles_for(db: AsyncSession, user_id: uuid.UUID, client_id: str) -> lis
         )
     )
     return sorted(names & set(live.all()))
+
+
+def holders_of(client_id: str) -> Any:
+    """A query of the ids of the users :func:`roles_for` answers a role of *client_id* for."""
+    live = select(OIDCAppRole.name).where(
+        OIDCAppRole.client_id == client_id, col(OIDCAppRole.retired).is_(False)
+    )
+    direct = select(OIDCUserAppRole.user_id).where(
+        OIDCUserAppRole.client_id == client_id, col(OIDCUserAppRole.role).in_(live)
+    )
+    through = (
+        select(IAMUserRole.user_id)
+        .join(OIDCRoleGrant, col(OIDCRoleGrant.role_id) == IAMUserRole.role_id)
+        .join(IAMRole, col(IAMRole.id) == IAMUserRole.role_id)
+        .where(
+            OIDCRoleGrant.client_id == client_id,
+            col(IAMRole.is_active).is_(True),
+            col(OIDCRoleGrant.app_role).in_(live),
+        )
+    )
+    return direct.union(through)
+
+
+async def holder_count(db: AsyncSession, client_id: str) -> int:
+    found = holders_of(client_id).subquery()
+    return int((await db.exec(select(func.count()).select_from(found))).one())
+
+
+async def turned_away(db: AsyncSession, client: OIDCClient, user_id: uuid.UUID) -> bool:
+    """Whether *client* refuses this user: it asks for a role (``require_role``) and they hold none."""
+    return client.require_role and not await roles_for(db, user_id, client.client_id)
 
 
 async def _known_role(db: AsyncSession, client_id: str, role: str) -> None:

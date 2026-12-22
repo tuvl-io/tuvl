@@ -25,6 +25,7 @@ from tuvl.core.auth.blacklist import token_blacklist
 from tuvl.core.auth.federation_loader import FEDERATION_REGISTRY
 from tuvl.core.auth.models import (
     IAMLoginAttempt,
+    IAMPasswordToken,
     IAMRevokedToken,
     IAMRole,
     IAMRoleScope,
@@ -69,6 +70,7 @@ async def _make_iam_engine():
                 IAMRole.__table__,
                 IAMUserRole.__table__,
                 IAMRoleScope.__table__,
+                IAMPasswordToken.__table__,
                 IAMSessionEnd.__table__,
                 IAMRevokedToken.__table__,
                 IAMLoginAttempt.__table__,

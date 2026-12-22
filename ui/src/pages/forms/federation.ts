@@ -104,6 +104,8 @@ export interface FederationForm {
   name: string
   description: string
   enabled: boolean
+  /** `enabled` as the file writes it when that is text (a `${VAR}` reference); a save keeps it. */
+  enabledText?: string
   provider: string
   clientId: string
   clientSecret: string
@@ -188,6 +190,11 @@ const SHOWN = [
 ] as const
 
 const text = (v: unknown) => (v === undefined || v === null ? '' : String(v))
+
+/** Whether a document's `enabled` leaves it on. Text is read by the engine when the file loads: only
+ * `false` is known to be off here, a `${VAR}` reference is decided by the environment. */
+export const isOn = (enabled: unknown) =>
+  typeof enabled === 'string' ? enabled.trim().toLowerCase() !== 'false' : enabled !== false
 const triState = (v: unknown): TriState => (v === true ? 'on' : v === false ? 'off' : '')
 
 export function configToForm(cfg: FederationProviderConfig): FederationForm {
@@ -196,7 +203,8 @@ export function configToForm(cfg: FederationProviderConfig): FederationForm {
   return {
     name: text(cfg?.metadata?.name),
     description: text(cfg?.metadata?.description),
-    enabled: cfg?.enabled !== false,
+    enabled: isOn(cfg?.enabled),
+    ...(typeof cfg?.enabled === 'string' ? { enabledText: cfg.enabled } : {}),
     provider: text(spec.provider) || 'google',
     clientId: text(spec.client_id),
     clientSecret: text(spec.client_secret),
@@ -255,7 +263,7 @@ export function formToConfig(f: FederationForm): FederationProviderConfig {
   const built: FederationProviderConfig = {
     kind: 'FederationProvider',
     version: 'v1',
-    enabled: f.enabled,
+    enabled: f.enabledText ?? f.enabled,
     metadata: {
       name: providerName(f),
       ...(f.description ? { description: f.description } : {}),

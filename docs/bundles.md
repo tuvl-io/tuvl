@@ -258,7 +258,10 @@ says the payload was not checked.
   name must be a string literal.
 - `declared_env_vars`: `EnvConfig` variables, then every other `${VAR}` reference in the contracts and
   each model provider's key variable. Names and flags only, never values. A reference with a default
-  (`${VAR:…}`) is not required; for undeclared variables `secret` is guessed from the name.
+  (`${VAR:…}`) is not required; for undeclared variables `secret` is guessed from the name. A
+  `FederationProvider` or `OIDCClient` with `enabled: ${VAR:false}` is off wherever a deployment does not turn
+  it on, so none of its variables is listed as required. With any other switch (`${VAR:true}`, `${VAR}`) they
+  stay required.
 - `declared_egress_hosts`: a sorted list of plain host names (or `*.example.com` patterns) the app may
   call: hosts of literal `http(s)`/`ws(s)` URLs in fields named `url`, `base_url`, `api_base`,
   `endpoint`, `server_url` or ending in `_url`, `_uri`, `_base` or `_endpoint` (`http` tools, MCP
@@ -283,7 +286,7 @@ says the payload was not checked.
   reference is `{"var": "NAME"}`, with `"optional": true` when it has a default; text mixed with references is
   `{"vars": ["NAME", …]}` (the names, sorted); text or a number with no reference is `{"literal": true}`. An empty
   string, `true`/`false` and `null` stay as they are. Lists are sorted by name; a document with `enabled: false` is
-  left out.
+  left out (a `FederationProvider` or `OIDCClient` also with the text `"false"`, which its loader reads the same).
   - `datasources`: `DataSource` and `RedisConfig`; `primary` is `metadata.primary`.
   - `stores`: `Storage`.
   - `models`: `AgentModel`, `EmbeddingConfig` and each entry of an `EmbeddingRegistry`. `key_env` is the

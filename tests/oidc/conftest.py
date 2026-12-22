@@ -10,7 +10,8 @@ import base64
 import hashlib
 import re
 import secrets
-from collections.abc import AsyncIterator
+import uuid
+from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -23,6 +24,7 @@ from sqlalchemy.pool import StaticPool
 from sqlmodel import SQLModel
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from tuvl.contract.schema import WorkflowDocument
 from tuvl.core.auth import iam_service
 from tuvl.core.auth import router as auth_router
 from tuvl.core.auth.blacklist import token_blacklist
@@ -31,6 +33,7 @@ from tuvl.core.auth.federation_loader import FEDERATION_FAILED, FEDERATION_REGIS
 from tuvl.core.auth.models import (
     IAMLoginAttempt,
     IAMOAuthState,
+    IAMPasswordToken,
     IAMRevokedToken,
     IAMRole,
     IAMRoleScope,
@@ -45,6 +48,7 @@ from tuvl.core.oidc.admin import admin_router as oidc_admin_router
 from tuvl.core.oidc.clients import CLIENT_REGISTRY, register_client_from_dict
 from tuvl.core.oidc.models import CLIENT_TABLES, PROVIDER_TABLES
 from tuvl.core.oidc.router import router as oidc_router
+from tuvl.runtime.host import set_host
 
 ISSUER = "https://iam.test"
 MODULE = "https://hr.test"
@@ -60,6 +64,7 @@ _TABLES = [
     IAMRevokedToken,
     IAMLoginAttempt,
     IAMOAuthState,
+    IAMPasswordToken,
     *PROVIDER_TABLES,
     *CLIENT_TABLES,
 ]
@@ -99,6 +104,83 @@ def client_doc(name: str = "hr", **spec: Any) -> dict[str, Any]:
             **spec,
         },
     }
+
+
+def admin() -> dict[str, str]:
+    from tuvl.core.auth.token import mint_token
+
+    return {"Authorization": f"Bearer {mint_token('admin', [], ['iam:admin'], ttl_seconds=60)}"}
+
+
+def delivery_workflow(**http: Any) -> WorkflowDocument:
+    """The workflow a provider project names in ``TUVL_OIDC_INVITE_WORKFLOW``."""
+    trigger: dict[str, Any] = {"input": {"invitation_id": "str"}}
+    if http:
+        trigger["http"] = {"path": "/api/invitations", **http}
+    return WorkflowDocument.model_validate(
+        {
+            "kind": "Workflow",
+            "version": "tuvl/v2",
+            "metadata": {"name": "send_invitation"},
+            "spec": {
+                "trigger": trigger,
+                "agents": [
+                    {
+                        "id": "send",
+                        "description": "send the invitation",
+                        "engine": "code",
+                        "code": {"run": "send_invitation"},
+                        "inputs": {"invitation_id": "str"},
+                        "outputs": {"sent": "bool"},
+                        "routes": {"default": "END", "error": "END.failed"},
+                    }
+                ],
+                "outputs": {"default": {"body": {"sent": "{{ sent }}"}}, "failed": {"status": 500}},
+            },
+        }
+    )
+
+
+class Delivery:
+    """Stands in for the runtime: records the runs the provider queues, without running them."""
+
+    def __init__(self) -> None:
+        self.workflows: dict[str, WorkflowDocument] = {"send_invitation": delivery_workflow()}
+        self.runs: list[dict[str, Any]] = []
+        self.down = False
+
+    def registry(self) -> dict[str, WorkflowDocument]:
+        return self.workflows
+
+    async def enqueue(
+        self, doc: WorkflowDocument, payload: Any, *, principal: str | None, trigger: str
+    ) -> uuid.UUID:
+        if self.down:
+            raise RuntimeError("the queue is down")
+        self.runs.append(
+            {
+                "workflow": doc.metadata.name,
+                "input": dict(payload),
+                "principal": principal,
+                "trigger": trigger,
+            }
+        )
+        return uuid.uuid4()
+
+    @property
+    def invitations(self) -> list[uuid.UUID]:
+        return [uuid.UUID(run["input"]["invitation_id"]) for run in self.runs]
+
+
+@pytest.fixture
+def delivery(monkeypatch: pytest.MonkeyPatch) -> Iterator[Delivery]:
+    host = Delivery()
+    monkeypatch.setattr(settings, "tuvl_oidc_invite_workflow", "send_invitation")
+    set_host(host)  # type: ignore[arg-type]
+    try:
+        yield host
+    finally:
+        set_host(None)
 
 
 def pkce() -> tuple[str, str]:

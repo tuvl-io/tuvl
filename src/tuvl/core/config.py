@@ -363,6 +363,12 @@ class Settings(BaseSettings):
     #: at most this many days.
     tuvl_oidc_access_token_seconds: int = 600
     tuvl_oidc_refresh_token_days: int = 14
+    #: The workflow of this project that delivers an invitation (a client's ``POST /oidc/users``, an
+    #: administrator's invite with ``deliver``). It is started with ``{invitation_id}``; empty: no delivery.
+    tuvl_oidc_invite_workflow: str = ""
+    #: One line under the provider's sign-in form, and the https address it links to (both optional).
+    tuvl_oidc_help_text: str = ""
+    tuvl_oidc_help_url: str = ""
 
     # ── OAuth2 / Federation ─────────────────────────────────────────
     # Public base URL used to construct OAuth2 redirect_uri values.

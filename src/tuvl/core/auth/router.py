@@ -13,7 +13,7 @@ import uuid
 from collections.abc import AsyncIterator
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.security import OAuth2PasswordRequestForm
 from pydantic import BaseModel, Field
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -34,6 +34,7 @@ from tuvl.core.auth.iam_service import (
     ThrottledError,
     ValidationError,
 )
+from tuvl.core.auth.models import IAMUser
 from tuvl.core.auth.schemas import TokenUser
 from tuvl.core.logger import logger
 
@@ -64,10 +65,20 @@ class CreateUserRequest(BaseModel):
 
 class InviteRequest(BaseModel):
     ttl_hours: int = Field(default=72, ge=1, le=720, description="How long the link works.")
+    deliver: bool = Field(
+        default=False,
+        description=(
+            "Have this application send the link itself (an OpenID provider with "
+            "TUVL_OIDC_INVITE_WORKFLOW set); no token is returned then."
+        ),
+    )
 
 
 class InviteResponse(BaseModel):
-    token: str = Field(..., description="Give this to the user once; it cannot be read back.")
+    token: str | None = Field(
+        default=None,
+        description="Give this to the user once; it cannot be read back. None when it is delivered.",
+    )
     expires_at: datetime.datetime
 
 
@@ -130,6 +141,39 @@ class UserResponse(BaseModel):
     is_active: bool
     email_verified: bool = False
     roles: list[str]
+    #: How the user can sign in: ``password``, a federation provider's name, both, or nothing yet.
+    sign_in: list[str] = []
+    created_at: datetime.datetime | None = None
+    last_sign_in_at: datetime.datetime | None = None
+    #: The OpenID client that made the account, when one did.
+    created_by_client: str | None = None
+    #: Until when an unused set-password link works.
+    password_link_expires_at: datetime.datetime | None = None
+
+
+def _user_response(
+    user: IAMUser,
+    roles: list[str],
+    link_ends: datetime.datetime | None = None,
+) -> UserResponse:
+    sign_in = ["password"] if user.hashed_password else []
+    if user.federated_provider:
+        sign_in.append(user.federated_provider)
+    return UserResponse(
+        id=user.id,
+        email=user.email,
+        phone_number=user.phone_number,
+        first_name=user.first_name,
+        last_name=user.last_name,
+        is_active=user.is_active,
+        email_verified=user.email_verified,
+        roles=roles,
+        sign_in=sign_in,
+        created_at=user.created_at,
+        last_sign_in_at=user.last_sign_in_at,
+        created_by_client=user.created_by_client,
+        password_link_expires_at=link_ends,
+    )
 
 
 class RoleResponse(BaseModel):
@@ -474,16 +518,7 @@ async def create_user(
     except PersistenceError as exc:
         raise HTTPException(status_code=500, detail=exc.detail) from exc
 
-    return UserResponse(
-        id=user.id,
-        email=user.email,
-        phone_number=user.phone_number,
-        first_name=user.first_name,
-        last_name=user.last_name,
-        is_active=user.is_active,
-        email_verified=user.email_verified,
-        roles=roles,
-    )
+    return _user_response(user, roles)
 
 
 @iam_router.post(
@@ -497,6 +532,14 @@ async def invite_user(
     _admin: AdminUser,
     req: InviteRequest | None = None,
 ) -> InviteResponse:
+    if req is not None and req.deliver:
+        from tuvl.core.oidc import directory
+
+        try:
+            invitation = await directory.invite_by_administrator(session, user_id, req.ttl_hours)
+        except directory.DirectoryError as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.detail) from exc
+        return InviteResponse(expires_at=invitation.expires_at)
     try:
         token, expires = await iam_service.issue_password_token(
             session, user_id, ttl_hours=(req.ttl_hours if req else 72)
@@ -516,25 +559,36 @@ async def invite_user(
 async def list_users(
     session: IamSession,
     _admin: AdminUser,
+    response: Response,
     limit: Annotated[
         int | None, Query(ge=1, le=1000, description="At most this many users; omit for all.")
     ] = None,
     offset: Annotated[int, Query(ge=0, description="Skip this many users (ordered by email).")] = 0,
+    q: Annotated[
+        str | None,
+        Query(max_length=200, description="Only users whose address or name holds this."),
+    ] = None,
+    state: Annotated[
+        str | None,
+        Query(description="invited (no password and no provider yet), active or off (disabled)."),
+    ] = None,
+    client: Annotated[
+        str | None,
+        Query(max_length=64, description="Only users who hold a role of this OpenID client."),
+    ] = None,
 ) -> list[UserResponse]:
-    pairs = await iam_service.list_users(session, limit=limit, offset=offset)
-    return [
-        UserResponse(
-            id=u.id,
-            email=u.email,
-            phone_number=u.phone_number,
-            first_name=u.first_name,
-            last_name=u.last_name,
-            is_active=u.is_active,
-            email_verified=u.email_verified,
-            roles=roles,
+    """With ``limit`` the ``X-Total-Count`` header carries how many users match in all."""
+    try:
+        pairs = await iam_service.list_users(
+            session, limit=limit, offset=offset, q=q, state=state, client=client
         )
-        for u, roles in pairs
-    ]
+        if limit is not None:
+            total = await iam_service.count_users(session, q=q, state=state, client=client)
+            response.headers["X-Total-Count"] = str(total)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    ends = await iam_service.open_link_ends(session, [u.id for u, _ in pairs])
+    return [_user_response(u, roles, ends.get(u.id)) for u, roles in pairs]
 
 
 @iam_router.get(
@@ -551,16 +605,8 @@ async def get_user(
         user, roles = await iam_service.get_user(session, user_id)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return UserResponse(
-        id=user.id,
-        email=user.email,
-        phone_number=user.phone_number,
-        first_name=user.first_name,
-        last_name=user.last_name,
-        is_active=user.is_active,
-        email_verified=user.email_verified,
-        roles=roles,
-    )
+    ends = await iam_service.open_link_ends(session, [user.id])
+    return _user_response(user, roles, ends.get(user.id))
 
 
 @iam_router.delete(
@@ -614,16 +660,8 @@ async def update_user(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return UserResponse(
-        id=user.id,
-        email=user.email,
-        phone_number=user.phone_number,
-        first_name=user.first_name,
-        last_name=user.last_name,
-        is_active=user.is_active,
-        email_verified=user.email_verified,
-        roles=roles,
-    )
+    ends = await iam_service.open_link_ends(session, [user.id])
+    return _user_response(user, roles, ends.get(user.id))
 
 
 @iam_router.post(

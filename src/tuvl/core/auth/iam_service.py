@@ -617,9 +617,17 @@ async def login(
     user = await _verified_user(
         session, login_str=login_str, password=password, client_ip=client_ip
     )
+    await note_sign_in(session, user)
     token = await build_token_for_user(session, user)
     logger.info("auth.login.password", email=user.email)
     return token
+
+
+async def note_sign_in(session: AsyncSession, user: IAMUser) -> None:
+    """Record that *user* has just signed in (a password, or a provider's answer; not a refresh)."""
+    user.last_sign_in_at = _now()
+    session.add(user)
+    await session.commit()
 
 
 async def refresh(
@@ -732,16 +740,88 @@ async def _scopes_by_role(
     return scopes
 
 
+USER_STATES = ("invited", "active", "off")
+
+
+def _matching(stmt: Any, q: str | None, state: str | None, client: str | None) -> Any:
+    """*stmt* narrowed to the users whose address or name holds *q*, who are in *state* (``invited``: no
+    password and no outside provider yet; ``off``: disabled) and who hold a role of the OpenID *client*."""
+    if q:
+        stmt = stmt.where(
+            or_(
+                col(IAMUser.email).icontains(q, autoescape=True),
+                col(IAMUser.first_name).icontains(q, autoescape=True),
+                col(IAMUser.last_name).icontains(q, autoescape=True),
+            )
+        )
+    if state is not None:
+        if state not in USER_STATES:
+            raise ValidationError(f"state must be one of {', '.join(USER_STATES)}.")
+        never_signed_in = col(IAMUser.hashed_password).is_(None) & col(
+            IAMUser.federated_provider
+        ).is_(None)
+        if state == "off":
+            stmt = stmt.where(col(IAMUser.is_active).is_(False))
+        else:
+            stmt = stmt.where(
+                col(IAMUser.is_active).is_(True),
+                never_signed_in if state == "invited" else ~never_signed_in,
+            )
+    if client is not None:
+        from tuvl.core.oidc.service import holders_of
+
+        stmt = stmt.where(col(IAMUser.id).in_(holders_of(client)))
+    return stmt
+
+
 async def list_users(
-    session: AsyncSession, *, limit: int | None = None, offset: int = 0
+    session: AsyncSession,
+    *,
+    limit: int | None = None,
+    offset: int = 0,
+    q: str | None = None,
+    state: str | None = None,
+    client: str | None = None,
 ) -> list[tuple[IAMUser, list[str]]]:
-    """Users by email with their role names: two queries however many there are. No *limit*: all of them."""
-    stmt = select(IAMUser).order_by(col(IAMUser.email)).offset(offset)
+    """Users by email with their role names: two queries however many there are. No *limit*: all of them.
+    *q*, *state* and *client* narrow the list (:func:`_matching`)."""
+    stmt = _matching(select(IAMUser), q, state, client).order_by(col(IAMUser.email)).offset(offset)
     if limit is not None:
         stmt = stmt.limit(limit)
     users = list((await session.exec(stmt)).all())
     names = await _role_names_by_user(session, [u.id for u in users])
     return [(u, names.get(u.id, [])) for u in users]
+
+
+async def count_users(
+    session: AsyncSession,
+    *,
+    q: str | None = None,
+    state: str | None = None,
+    client: str | None = None,
+) -> int:
+    """How many users :func:`list_users` would give without *limit* and *offset*."""
+    found = _matching(select(IAMUser.id), q, state, client).subquery()
+    return int((await session.exec(select(func.count()).select_from(found))).one())
+
+
+async def open_link_ends(
+    session: AsyncSession, user_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, datetime.datetime]:
+    """Until when each of *user_ids* has an unused set-password link; users without one are left out."""
+    ends: dict[uuid.UUID, datetime.datetime] = {}
+    for start in range(0, len(user_ids), _IN_CHUNK):
+        rows = await session.exec(
+            select(IAMPasswordToken.user_id, func.max(IAMPasswordToken.expires_at))
+            .where(
+                col(IAMPasswordToken.user_id).in_(user_ids[start : start + _IN_CHUNK]),
+                col(IAMPasswordToken.used_at).is_(None),
+                col(IAMPasswordToken.expires_at) > _now(),
+            )
+            .group_by(col(IAMPasswordToken.user_id))
+        )
+        ends.update(dict(rows.all()))
+    return ends
 
 
 async def get_user(session: AsyncSession, user_id: uuid.UUID) -> tuple[IAMUser, list[str]]:
@@ -858,13 +938,22 @@ def _now() -> datetime.datetime:
 
 
 async def issue_password_token(
-    session: AsyncSession, user_id: uuid.UUID, *, ttl_hours: int = PASSWORD_TOKEN_DEFAULT_HOURS
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    *,
+    ttl_hours: int = PASSWORD_TOKEN_DEFAULT_HOURS,
+    until: datetime.datetime | None = None,
 ) -> tuple[str, datetime.datetime]:
     """A one-time token that lets the user set their own password; earlier unused ones stop working.
 
-    Only its hash is stored, so the token cannot be read back: hand it to the user now.
+    Only its hash is stored, so the token cannot be read back: hand it to the user now. With *until*
+    (UTC, naive) the link ends then, whatever *ttl_hours* says.
     """
-    if not 1 <= ttl_hours <= PASSWORD_TOKEN_MAX_HOURS:
+    longest = datetime.timedelta(hours=PASSWORD_TOKEN_MAX_HOURS)
+    if until is not None:
+        if not _now() < until <= _now() + longest:
+            raise ValidationError("The link must end in the future, within its longest lifetime.")
+    elif not 1 <= ttl_hours <= PASSWORD_TOKEN_MAX_HOURS:
         raise ValidationError(f"The link must last between 1 and {PASSWORD_TOKEN_MAX_HOURS} hours.")
     user = await get_user_by_id(session, user_id)
     if user is None:
@@ -879,10 +968,11 @@ async def issue_password_token(
     for row in old.all():
         await session.delete(row)
     raw = secrets.token_urlsafe(32)
-    expires = _now() + datetime.timedelta(hours=ttl_hours)
+    expires = until or _now() + datetime.timedelta(hours=ttl_hours)
     session.add(IAMPasswordToken(user_id=user_id, token_hash=_digest(raw), expires_at=expires))
     await session.commit()
-    logger.info("auth.password_token.issued", user_id=str(user_id), ttl_hours=ttl_hours)
+    lifetime = {"expires_at": expires.isoformat()} if until else {"ttl_hours": ttl_hours}
+    logger.info("auth.password_token.issued", user_id=str(user_id), **lifetime)
     return raw, expires
 
 

@@ -49,12 +49,18 @@ spec:
     - https://hr.corp.example/
   id_token_alg: RS256               # default; EdDSA for clients that take Ed25519
   refresh_tokens: true              # default
+  require_role: false               # default; true: only users who hold one of its roles get in
 ```
 
 Redirect addresses are matched exactly and must be `https://` (`http://` only to `localhost`). A tuvl
 application needs `refresh_tokens: true` (the default): without a refresh token it cannot ask again, and
-refusing is the only safe answer, so its users would be signed out at every refresh. The provider
-mounts:
+refusing is the only safe answer, so its users would be signed out at every refresh.
+
+A client can be switched per environment: `enabled: ${HR_SIGN_IN:false}` at the top of the document (beside
+`kind`) is read from the environment when the file loads. `true` and `false` in any case are accepted, anything
+else refuses the file, and a variable with no default that is not set does too. While a client is off its other
+`${VAR}` values are not read, and with a default of `false` a [bundle](bundles.md) does not ask for them. The
+provider mounts:
 
 | Endpoint | |
 |---|---|
@@ -66,6 +72,7 @@ mounts:
 | `GET /oidc/userinfo` (or `POST`) | claims for the access token's scopes |
 | `GET /oidc/logout` | ends the single sign-on session (`client_id` or `id_token_hint`, `post_logout_redirect_uri`, `state`) |
 | `POST /oidc/roles` | an application publishes its roles (client credentials) |
+| `/oidc/users`, `/oidc/users/{id}…` | an application creates, invites and gives roles to its own users (client credentials; [below](#users-an-application-creates)) |
 
 Scopes: `openid` (required), `profile` (`name`, `given_name`, `family_name`), `email` (`email`,
 `email_verified`), `roles` (this client's roles only).
@@ -84,7 +91,9 @@ the claim to decide whether a sign-in may be linked to an account they already h
 and no script. Wrong passwords wait like `/auth/token` does. The form is protected against cross-site
 requests and the page cannot be framed. Its Content-Security-Policy sets no `form-action`: browsers apply
 that directive to the redirects after the form's POST, back to the application and on to wherever it sends the
-browser, and would stop them.
+browser, and would stop them. `TUVL_OIDC_HELP_TEXT` adds one line under the form, for example whom to ask for
+access (plain text; its first 300 characters are shown). With `TUVL_OIDC_HELP_URL` the line is a link; the
+address must be `https://`, or the provider refuses to start.
 
 **Single sign-on.** After a sign-in the provider sets `tuvl_sso` (`HttpOnly`, `SameSite=Lax`, `Secure` on
 https). A session lasts `TUVL_OIDC_SESSION_HOURS` (12) and ends after `TUVL_OIDC_SESSION_IDLE_MINUTES` (120;
@@ -122,6 +131,205 @@ tuvl iam roles add-user finance-team ada@corp.example
 ```
 
 The same is available over `/auth/admin/oidc/*` (`iam` API group, `iam:admin`).
+
+### Only users who hold a role
+
+Without more, every user of the directory can sign in to every client, and an application that receives a
+user without roles decides what to show. With `require_role: true` the central IAM turns away a user who
+holds none of the client's roles (directly or through a role of the central IAM; retired roles do not count):
+
+- **At sign-in.** After the password the browser gets a page, "This account has no access to Human
+  resources", with the account's address and a link to sign in with another account. No code is issued. A
+  request with `prompt=none` gets `error=access_denied` at the client's redirect address.
+- **At the token endpoint.** Both grants answer `invalid_grant`, and a refresh also revokes what was issued
+  from that refresh token. A user whose last role is taken is out at the application's next refresh, and signs
+  in again once a role is back.
+
+The single sign-on session is not ended: the user stays signed in to the other applications.
+
+### Users an application creates
+
+An application that manages its own people (a customer's administrator adds colleagues) can create them at the
+central IAM itself. Its client document says what it may do. Without the block it may do nothing:
+
+```yaml
+spec:
+  require_role: true
+  directory:
+    create_users: true                     # default false
+    roles: [employee, manager]             # the roles of this client it may give and take; default none
+    denied_email_domains: [corp.example]   # addresses it may not create, subdomains included
+    max_invitations_per_hour: 60           # default 60; 1 to 10000
+```
+
+The values are written in the file (no `${VAR}`). The routes take the client's id and secret as HTTP Basic
+credentials, and a body as `application/json`:
+
+| Route | Does | Answers |
+|---|---|---|
+| `POST /oidc/users` | Creates a user without a password, gives the roles and has the invitation sent. Body: `email`, and optionally `first_name`, `last_name`, `roles`, `invite_ttl_hours` (1 to 720, default 72) | `201` and the user. `200` and the user as stored, with nothing sent and nothing changed, when this client made that address before and the person has not signed in yet |
+| `GET /oidc/users/{id}` | The user, as this client may see them | `200` |
+| `POST /oidc/users/{id}/invite` | A new invitation (optional `invite_ttl_hours`), or the one an earlier call stored and could not queue. The earlier link stops working when the new one is sent | `200` `{id, state, invite_expires_at}` |
+| `DELETE /oidc/users/{id}` | Removes a user who has not signed in yet (a wrong address) | `204` |
+| `PUT /oidc/users/{id}/roles/{role}` | Gives a role | `204` |
+| `DELETE /oidc/users/{id}/roles/{role}` | Takes a role | `204` |
+
+```json
+{"id": "6f1c…", "email": "mira@customer.example", "first_name": "Mira", "last_name": null,
+ "state": "invited", "invite_expires_at": "2026-12-25T10:00:00", "roles": ["employee"]}
+```
+
+`state` is `invited` (no password yet and no sign-in through an outside provider), `active`, or `off` (an
+administrator disabled the account). `invite_expires_at` (UTC) is there while a user this client created is
+`invited`; a time in the past says the invitation has lapsed and a new one is needed.
+
+**What the client reaches, and what it does not.**
+
+- It creates only an address nobody holds. An address that exists answers `409 this address is taken`, with
+  nothing about the account: the client cannot adopt, change or look at it. An administrator of the central
+  IAM gives that user the role instead.
+- It sees a user, and gives and takes roles, when it created the user or the user holds one of its roles.
+  Anyone else answers `404`, the same as a user who does not exist.
+- It invites again and removes only users it created, and only until they sign in. A user who was given
+  roles by an administrator or by another client in the meantime is no longer its to remove.
+- It gives and takes only the roles in `directory.roles`, and only published ones. A role the user holds
+  through a role of the central IAM is an administrator's to take.
+- It never gets or sets a password, a set-password link or its token, and it cannot list users, switch one
+  off, change an existing user's name or address, or touch another client's roles or the roles of the
+  central IAM.
+
+**Refusals** answer `{"error": "…", "error_description": "…"}`. Apart from `503`, a refused call changes no
+user and no role:
+
+| Status | `error` | When |
+|---|---|---|
+| `401` | `invalid_client` | wrong or missing credentials |
+| `403` | `forbidden` | no `create_users`, a role outside `directory.roles`, a denied domain |
+| `404` | `not_found` | a user this client may not see |
+| `409` | `conflict` | the address is taken; a role that is not published; the user has signed in already; no delivery is set up |
+| `415` | `unsupported_media_type` | a body that is not sent as `application/json` |
+| `422` | `invalid_request` | an unknown field, an address the provider does not invite, a name over 100 characters |
+| `429` | `too_many_requests` | the hour's invitations are used; `Retry-After` says when to try again |
+| `503` | `temporarily_unavailable` | the user and the invitation are stored but the run could not be queued: repeat the same call, and it is queued then |
+
+Addresses are plain ASCII (`name@domain.tld`); an administrator creates the others. The limit counts
+invitations over the last hour, first ones and repeated ones together, and a removed user still counts: a
+client secret in the wrong hands creates at most that many accounts and mails an hour. A `409` for a taken
+address counts too, and a client that has used its hour gets `429` for every address, so the answer cannot be
+used to test addresses without end. Calls and refusals are logged as `oidc.directory.*` with the client and
+the user's id.
+
+What a client reaches hangs on its id: the users it created and the roles given in it belong to whichever
+application holds that `metadata.name`. Do not hand the id of a retired application to another one.
+
+### Delivering invitations
+
+The central IAM sends the invitation itself, so no application ever holds a set-password link. Name one of
+the IAM project's workflows:
+
+```bash
+TUVL_OIDC_INVITE_WORKFLOW=send_invitation
+```
+
+For each invitation the provider queues one run of it with the input `{"invitation_id": "…"}` (trigger
+`invitation`, no principal). The link does not exist yet at that moment. The workflow's code agent asks for
+it with `tuvl.iam.take_invitation`, and it is made then, so the run's stored input, the journal and the
+provider's tables never hold the token (only its SHA-256, as for every set-password link).
+
+```yaml
+# workflows/send_invitation.yaml
+kind: Workflow
+version: tuvl/v2
+metadata:
+  name: send_invitation
+  description: Mail a set-password link to a person who was invited
+spec:
+  trigger:
+    input: { invitation_id: str }       # no http trigger: only the provider starts it
+  agents:
+    - id: send
+      description: Take the link of the invitation and mail it
+      engine: code
+      effect: write
+      inputs: { invitation_id: str }
+      outputs: { sent: bool }
+      code:
+        run: send_invitation
+        with:
+          page: "${IAM_SET_PASSWORD_URL}"       # https://iam.corp.example/set-password
+          mail_api: "${MAIL_API_URL}"
+          mail_key: "${MAIL_API_KEY}"
+      routes: { default: END, error: END.failed }
+  outputs:
+    default: { body: { sent: "{{ sent }}" } }
+    failed: { status: 500 }
+```
+
+```python
+# agents/send_invitation.py
+from tuvl import Ctx, agent
+from tuvl.iam import take_invitation
+
+from agents._generated.schemas import SendIn, SendOut
+
+
+@agent("send_invitation")
+async def send_invitation(inp: SendIn, ctx: Ctx) -> SendOut:
+    """Take the link of the invitation and mail it"""
+    link = await take_invitation(inp.invitation_id)
+    if link is None:  # replaced by a newer invitation, expired, or the person has signed in
+        return SendOut(sent=False)
+    url = f"{ctx.params['page']}#token={link.token}"
+    sent = await ctx.http.post(
+        ctx.params["mail_api"],
+        headers={"Authorization": f"Bearer {ctx.params['mail_key']}"},
+        json={
+            "to": link.email,
+            "subject": f"Your account for {link.client_name or 'our services'}",
+            "text": f"Choose a password: {url}\nThe link works until {link.expires_at:%d %B %Y, %H:%M} UTC.",
+        },
+    )
+    sent.raise_for_status()
+    return SendOut(sent=True)  # never the link or its token
+```
+
+`take_invitation` answers `email`, `first_name`, `last_name`, `expires_at` (UTC), `client_id` and
+`client_name` (the client that asked; `None` when an administrator did) and `token`, or `None` when there is
+nothing to send: the invitation is unknown, expired or replaced by a newer one, the person is gone or
+switched off, or has signed in since. Taking it makes the link and ends the person's earlier links; taking
+it again (a retried run) makes a new one. The page behind the link calls `POST /auth/password/set` with
+`{token, password}` ([Authentication](auth.md#6-the-iam-model)).
+
+Keep the token where it belongs:
+
+- Return and log nothing that holds it. An agent's outputs and its log lines are stored; `repr()` of the
+  answer leaves the token out, the token itself does not.
+- Put it in the fragment of the link (`#token=…`), which browsers do not send to servers or proxies.
+- Give the workflow no public trigger. The provider refuses to deliver through a workflow with a `public`
+  http trigger, because anyone could then have links sent. Whoever may start the workflow can have a pending
+  invitation sent again, to the invited person only.
+
+When the variable is not set, or the workflow is missing, disabled or cannot run, `POST /oidc/users` and
+`POST /oidc/users/{id}/invite` answer `409` and create nothing, and the provider says why in its log at start
+and at each call (`oidc.invitation.no_delivery`). A delivery that fails is a failed run of that workflow,
+found where every run is; the client sends a new invitation with `POST /oidc/users/{id}/invite`.
+
+An administrator can use the same delivery: `POST /auth/admin/users/{id}/invite` with `{"deliver": true}`
+answers `expires_at` and a `token` of `null`, and the workflow mails the link (to a user who has a password
+too: a reset).
+
+### What an administrator sees
+
+`GET /auth/admin/oidc/clients` lists each client with `people` (how many users hold one of its roles),
+`require_role` and its `directory` block. `GET /auth/admin/users?client=hr` lists those users
+([Authentication](auth.md#6-the-iam-model) has the other filters and what a user carries: how they sign in,
+when they last did, which client created them).
+
+`GET /auth/admin/oidc/users/{id}/sessions` lists a user's live single sign-on sessions (`started_at`,
+`last_seen_at`, `expires_at` and the `clients` signed in under each; never a cookie or a token).
+`DELETE /auth/admin/oidc/users/{id}/sessions` ends them all, with the tokens issued under them and the user's
+own tokens at the central IAM: every application asks the user to sign in again at its next refresh. The
+account stays active.
 
 ## An application (module)
 
@@ -189,7 +397,10 @@ no `idp`: it is refreshed here, without the provider, so it also works while the
 
 **A provider file that does not load.** When a `provider: tuvl` file cannot be loaded (a `${VAR}` that is not
 set, an invalid value) the application refuses to start, naming the file's problem, rather than run with
-password sign-in and without the central IAM. Set `enabled: false` in the file to run without it on purpose. In
+password sign-in and without the central IAM. Set `enabled: false` in the file to run without it on purpose, or
+`enabled: ${CENTRAL_SIGN_IN:false}` to decide per environment: the switch is read before the rest of the file,
+so an environment where it is off needs none of the file's other variables (with the default `false`, a
+[bundle](bundles.md) lists them as not required). A value that is not `true` or `false` refuses the file. In
 development the server starts, with password sign-in off and refreshes answered `503`.
 
 ## Other applications

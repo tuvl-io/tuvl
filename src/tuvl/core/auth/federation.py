@@ -399,6 +399,7 @@ async def _federated_user(
 
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Account is disabled.")
+    await iam_service.note_sign_in(session, user)
     return user
 
 

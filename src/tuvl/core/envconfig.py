@@ -306,6 +306,22 @@ ENGINE_CATALOG: dict[str, EnvVar] = dict(
             default="14",
             group="iam",
         ),
+        _v(
+            "TUVL_OIDC_INVITE_WORKFLOW",
+            "The workflow of this project that sends a set-password link to a user a client or an "
+            "administrator has invited; unset: clients cannot create users.",
+            group="iam",
+        ),
+        _v(
+            "TUVL_OIDC_HELP_TEXT",
+            "One line under the provider's sign-in form, such as whom to ask for access.",
+            group="iam",
+        ),
+        _v(
+            "TUVL_OIDC_HELP_URL",
+            "An https address the help line of the sign-in form links to.",
+            group="iam",
+        ),
     ]
 )
 

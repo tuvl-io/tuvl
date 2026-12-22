@@ -7,6 +7,7 @@ follows the system's light or dark setting.
 from __future__ import annotations
 
 from html import escape
+from urllib.parse import urlsplit
 
 from fastapi.responses import HTMLResponse
 
@@ -37,6 +38,7 @@ border-radius:10px;color:var(--ink);text-decoration:none}.alt:hover{border-color
 .or:before,.or:after{content:"";flex:1;border-top:1px solid var(--line)}
 .error{background:var(--danger-soft);color:var(--danger);border-radius:10px;padding:10px 12px;font-size:14px;
 margin-top:12px}
+.help{margin:20px 0 0;text-align:center;font-size:13px;color:var(--muted)}.help a{color:inherit}
 .foot{margin-top:28px;padding-top:16px;border-top:1px solid var(--line);text-align:center;font-size:12px;
 color:var(--muted);letter-spacing:.02em}.foot a{color:inherit}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
@@ -76,6 +78,39 @@ def page(title: str, body: str, *, status: int = 200, has_form: bool = False) ->
     )
 
 
+def help_link(url: str) -> str | None:
+    """*url* when a page may link to it: https, a host, nothing else in front of the host."""
+    if not url or len(url) > 500 or any(c.isspace() or ord(c) < 32 for c in url):
+        return None
+    try:
+        parts = urlsplit(url)
+        host, _ = parts.hostname, parts.port
+    except ValueError:
+        return None
+    if parts.scheme != "https" or not host or parts.username is not None:
+        return None
+    return url
+
+
+def check_help_line() -> None:
+    """``RuntimeError`` when ``TUVL_OIDC_HELP_URL`` is set to something the sign-in page will not link to."""
+    url = settings.tuvl_oidc_help_url.strip()
+    if url and help_link(url) is None:
+        raise RuntimeError("TUVL_OIDC_HELP_URL must be an https:// address")
+
+
+def _help_line() -> str:
+    text = settings.tuvl_oidc_help_text.strip()[:300]
+    url = help_link(settings.tuvl_oidc_help_url.strip())
+    if url:
+        label = escape(text or "Help")
+        return (
+            f'<p class="help"><a href="{escape(url)}" target="_blank" '
+            f'rel="noopener noreferrer">{label}</a></p>'
+        )
+    return f'<p class="help">{escape(text)}</p>' if text else ""
+
+
 def login_page(
     *,
     request_fields: dict[str, str],
@@ -106,8 +141,17 @@ def login_page(
 <label for="password">Password</label>
 <input id="password" name="password" type="password" autocomplete="current-password" required>
 <button type="submit">Sign in</button>
-</form>{others}"""
+</form>{others}{_help_line()}"""
     return page(f"Sign in to continue to {client_name}", body, status=status, has_form=True)
+
+
+def no_access_page(*, client_name: str, email: str, sign_in_again: str) -> HTMLResponse:
+    """For a signed-in user the application turns away: who they are signed in as, and a way to sign
+    in as someone else."""
+    who = f"<p>You are signed in as <b>{escape(email)}</b>.</p>" if email else ""
+    body = f"""<p>This account has no access to {escape(client_name)}. Ask the person who manages it there to add you.</p>
+{who}<a class="alt" href="{escape(sign_in_again)}">Sign in with another account</a>"""
+    return page(f"No access to {client_name}", body, status=403)
 
 
 def message_page(title: str, message: str, *, status: int = 200) -> HTMLResponse:

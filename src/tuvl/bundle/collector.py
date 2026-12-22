@@ -224,6 +224,26 @@ def _load_documents(root: Path, rel: str) -> list[dict[str, Any]]:
     return [d for d in docs if isinstance(d, dict)]
 
 
+_SWITCHABLE_KINDS = frozenset({"FederationProvider", "OIDCClient"})
+
+
+def _switch(doc: dict[str, Any]) -> str | None:
+    """``enabled`` of a document whose loader reads it as text (``"false"``, ``${VAR:false}``)."""
+    value = doc.get("enabled")
+    return value if isinstance(value, str) and doc.get("kind") in _SWITCHABLE_KINDS else None
+
+
+def _is_off(doc: dict[str, Any]) -> bool:
+    switch = _switch(doc)
+    return doc.get("enabled") is False or (switch is not None and switch.strip().lower() == "false")
+
+
+def _off_unless_set(doc: dict[str, Any]) -> bool:
+    """``enabled: ${VAR:false}``: the document is off wherever the deployment does not turn it on."""
+    match = _ENV_REF.fullmatch((_switch(doc) or "").strip())
+    return match is not None and (match.group(2) or "")[1:].strip().lower() == "false"
+
+
 def _strings(node: Any) -> list[str]:
     out: list[str] = []
     stack = [node]
@@ -653,7 +673,7 @@ def _summarise(out: Collection, documents: dict[str, list[dict[str, Any]]]) -> N
     models: set[str] = set()
     for rel, docs in sorted(documents.items()):
         for doc in docs:
-            if doc.get("enabled") is False:
+            if _is_off(doc):
                 continue
             kind = doc.get("kind")
             meta = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
@@ -682,9 +702,11 @@ def _summarise(out: Collection, documents: dict[str, list[dict[str, Any]]]) -> N
                 for entry in spec.get("embeddings") or []:
                     if isinstance(entry, dict):
                         _provider_needs(entry, hosts, refs)
+            # a deployment that leaves the document off must start without its variables
+            optional = _off_unless_set(doc)
             for text in _strings(doc):
                 for match in _ENV_REF.finditer(text):
-                    required = match.group(2) is None
+                    required = match.group(2) is None and not optional
                     refs[match.group(1)] = refs.get(match.group(1), False) or required
             for url in _url_values(doc):
                 _url_hosts(url, hosts, url_vars)
@@ -806,7 +828,7 @@ def _data_points(documents: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
     vector: dict[str, Any] = {"needed": False, "datasource": ""}
     for rel, docs in sorted(documents.items()):
         for doc in docs:
-            if doc.get("enabled") is False:
+            if _is_off(doc):
                 continue
             kind = doc.get("kind")
             meta, spec = _mapping(doc.get("metadata")), _mapping(doc.get("spec"))

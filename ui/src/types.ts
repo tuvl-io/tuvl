@@ -201,7 +201,8 @@ export interface IamRole {
 export interface FederationProviderConfig {
   kind: string
   version?: string
-  enabled?: boolean
+  /** Text when the file reads it from the environment (`${VAR:false}`). */
+  enabled?: boolean | string
   metadata: { name: string; description?: string }
   spec: {
     provider: 'google' | 'github' | 'microsoft' | string

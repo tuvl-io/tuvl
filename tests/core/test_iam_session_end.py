@@ -19,6 +19,7 @@ from tuvl.core.auth import router as auth_router
 from tuvl.core.auth.blacklist import token_blacklist
 from tuvl.core.auth.models import (
     IAMLoginAttempt,
+    IAMPasswordToken,
     IAMRevokedToken,
     IAMRole,
     IAMRoleScope,
@@ -68,6 +69,7 @@ async def _engine(*, legacy_links: bool):
         IAMUser.__table__,
         IAMRole.__table__,
         IAMRoleScope.__table__,
+        IAMPasswordToken.__table__,
         IAMSessionEnd.__table__,
         IAMRevokedToken.__table__,
         IAMLoginAttempt.__table__,
