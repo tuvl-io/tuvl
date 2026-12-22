@@ -320,6 +320,9 @@ too: a reset).
 
 ### What an administrator sees
 
+These routes are in the `iam` API group (`iam:admin`), which production mounts only where you expose it
+([Authentication](auth.md#production-iam)).
+
 `GET /auth/admin/oidc/clients` lists each client with `people` (how many users hold one of its roles),
 `require_role` and its `directory` block. `GET /auth/admin/users?client=hr` lists those users
 ([Authentication](auth.md#6-the-iam-model) has the other filters and what a user carries: how they sign in,
