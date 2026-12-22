@@ -86,14 +86,16 @@ addresses; Microsoft and most `custom` providers send no such claim, so those us
 administrator vouches for them with `PATCH /auth/admin/users/{id}` `{"email_verified": true}`. Applications use
 the claim to decide whether a sign-in may be linked to an account they already hold with that address.
 
-**The sign-in page** is served by the engine: email and password, the provider's own federation providers
-(a central IAM that signs in with Google shows "Continue with Google"), the tuvl theme in light and dark,
-and no script. Wrong passwords wait like `/auth/token` does. The form is protected against cross-site
-requests and the page cannot be framed. Its Content-Security-Policy sets no `form-action`: browsers apply
-that directive to the redirects after the form's POST, back to the application and on to wherever it sends the
-browser, and would stop them. `TUVL_OIDC_HELP_TEXT` adds one line under the form, for example whom to ask for
-access (plain text; its first 300 characters are shown). With `TUVL_OIDC_HELP_URL` the line is a link; the
-address must be `https://`, or the provider refuses to start.
+**The sign-in page** is served by the engine: email and password, the provider's own federation providers (a
+central IAM that signs in with Google shows "Continue with Google"), the tuvl theme in light and dark, and no
+script. Its heading is the application's name, `APP_NAME`. Wrong passwords wait like `/auth/token` does. A
+person one of those federation providers signs in and the provider turns away, for example with an address
+outside `allowed_domains`, gets a page that says why and links back to the sign-in page. The form is protected
+against cross-site requests and the page cannot be framed. Its Content-Security-Policy sets no `form-action`:
+browsers apply that directive to the redirects after the form's POST, back to the application and on to wherever
+it sends the browser, and would stop them. `TUVL_OIDC_HELP_TEXT` adds one line under the form, for example whom
+to ask for access (plain text; its first 300 characters are shown). With `TUVL_OIDC_HELP_URL` the line is a
+link; the address must be `https://`, or the provider refuses to start.
 
 **Single sign-on.** After a sign-in the provider sets `tuvl_sso` (`HttpOnly`, `SameSite=Lax`, `Secure` on
 https). A session lasts `TUVL_OIDC_SESSION_HOURS` (12) and ends after `TUVL_OIDC_SESSION_IDLE_MINUTES` (120;

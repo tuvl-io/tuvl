@@ -45,6 +45,14 @@ release below is the current one.
   account stays active. `TUVL_OIDC_HELP_TEXT` and `TUVL_OIDC_HELP_URL` put a help line under the sign-in form.
   (ISS-0384)
 
+### Fixed
+
+- **A sign-in the provider refuses after one of its own federation providers is a page.** A person who chose
+  "Continue with ..." on the provider's sign-in page and was turned away on the way back (an address outside
+  `allowed_domains`, an account that is switched off, a federation provider that did not answer) got the JSON error
+  in the browser. The answer is now a page with the same status and sentence and a link back to the sign-in page.
+  Outside a sign-in at the provider the callback answers JSON as before. (ISS-0392)
+
 ### Changed
 
 - **A `FederationProvider` file is refused when its `enabled` is not `true` or `false`.** Before, such a file loaded

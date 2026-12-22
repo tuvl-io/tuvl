@@ -12,7 +12,7 @@ import hmac
 import secrets
 import uuid
 from typing import Annotated, Any
-from urllib.parse import unquote, urlencode
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit
 
 import jwt
 from fastapi import APIRouter, Request
@@ -336,6 +336,15 @@ async def start_federated_session(user: Any, db: AsyncSession, resume: str) -> R
     response = RedirectResponse(resume, status_code=303, headers=_NO_STORE)
     _set_sso_cookie(response, cookie)
     return response
+
+
+def federated_sign_in_refused(resume: str, message: str, status: int) -> Response:
+    """The answer when a sign-in through one of this provider's own federation providers is refused: the
+    browser left the sign-in page, so it gets a page. Its link asks for the sign-in page again
+    (``prompt=login``), or a session the browser still holds would answer in its place."""
+    fields = {k: v for k, v in parse_qsl(urlsplit(resume).query) if k in REQUEST_FIELDS}
+    again = "/oidc/authorize?" + urlencode({**fields, "prompt": "login"})
+    return pages.refused_page(message, sign_in_again=again, status=status)
 
 
 # ── Token ─────────────────────────────────────────────────────────────────────

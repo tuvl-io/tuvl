@@ -154,5 +154,13 @@ def no_access_page(*, client_name: str, email: str, sign_in_again: str) -> HTMLR
     return page(f"No access to {client_name}", body, status=403)
 
 
+def refused_page(message: str, *, sign_in_again: str, status: int) -> HTMLResponse:
+    """For a person who left the sign-in page for one of this provider's federation providers and is
+    turned away on the way back: why, and the way to the sign-in page."""
+    body = f"""<div class="error" role="alert">{escape(message)}</div>
+<a class="alt" href="{escape(sign_in_again)}">Back to sign-in</a>"""
+    return page("Sign-in was not completed", body, status=status)
+
+
 def message_page(title: str, message: str, *, status: int = 200) -> HTMLResponse:
     return page(title, f"<p>{escape(message)}</p>", status=status)
