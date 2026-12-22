@@ -52,9 +52,12 @@ spec:
   require_role: false               # default; true: only users who hold one of its roles get in
 ```
 
-Redirect addresses are matched exactly and must be `https://` (`http://` only to `localhost`). A tuvl
-application needs `refresh_tokens: true` (the default): without a refresh token it cannot ask again, and
-refusing is the only safe answer, so its users would be signed out at every refresh.
+Redirect addresses are matched exactly and must be `https://` (`http://` only to `localhost`). An address
+may hold a `${VAR}`, as in `${HR_URL}/auth/oauth/central/callback`, so one file serves several deployments:
+`tuvl lint project` leaves the value to the load, which checks it, and a client whose value is no such address
+is refused and logged as `oidc.client.refused`. A tuvl application needs `refresh_tokens: true` (the default):
+without a refresh token it cannot ask again, and refusing is the only safe answer, so its users would be signed
+out at every refresh.
 
 A client can be switched per environment: `enabled: ${HR_SIGN_IN:false}` at the top of the document (beside
 `kind`) is read from the environment when the file loads. `true` and `false` in any case are accepted, anything

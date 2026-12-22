@@ -52,6 +52,10 @@ release below is the current one.
   `allowed_domains`, an account that is switched off, a federation provider that did not answer) got the JSON error
   in the browser. The answer is now a page with the same status and sentence and a link back to the sign-in page.
   Outside a sign-in at the provider the callback answers JSON as before. (ISS-0392)
+- **`tuvl lint project` takes a `${VAR}` in an address of an `OIDCClient`.** `redirect_uris` and
+  `post_logout_redirect_uris` could hold a reference when the file loads, but lint refused the file as written, so
+  one file could not serve several deployments and pass the gate. Lint now leaves the value to the load, which checks
+  it as before. A fragment or a space outside the reference is still refused as written. (ISS-0392)
 
 ### Changed
 

@@ -1,5 +1,5 @@
-"""`tuvl validate` reads an ``OIDCClient`` document as it is written: ``enabled`` may wait for a variable,
-``require_role`` and the ``directory`` block are checked."""
+"""`tuvl validate` reads an ``OIDCClient`` document as it is written: ``enabled`` and an address may wait
+for a variable, ``require_role`` and the ``directory`` block are checked."""
 
 from __future__ import annotations
 
@@ -61,4 +61,31 @@ def test_what_is_wrong_in_the_new_fields_is_named(tmp_path: Path) -> None:
         "enabled must be true or false",
         "spec.require_role must be true or false",
         "unknown spec.directory field(s): max_users",
+    ]
+
+
+def test_an_address_may_wait_for_a_variable(tmp_path: Path) -> None:
+    assert (
+        _check(
+            tmp_path,
+            redirect_uris=[
+                "${HR_URL}/auth/oauth/central/callback",
+                "https://hr.example.com/auth/oauth/central/callback",
+            ],
+            post_logout_redirect_uris=["${HR_URL:https://hr.example.com}/"],
+        )
+        == []
+    )
+
+
+def test_an_address_no_variable_can_mend_is_named(tmp_path: Path) -> None:
+    errors = _check(
+        tmp_path,
+        redirect_uris=["${HR_URL}/#/signed-in"],
+        post_logout_redirect_uris=["hr.example.com"],
+    )
+    assert errors == [
+        "spec.redirect_uris must list https:// addresses (http only for localhost), "
+        "without a fragment",
+        "spec.post_logout_redirect_uris must list https:// addresses",
     ]
