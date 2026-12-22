@@ -62,6 +62,12 @@ ENGINE_CATALOG: dict[str, EnvVar] = dict(
             default="production",
         ),
         _v(
+            "APP_NAME",
+            "The application's name: the title of its API, the answer at `/` and the heading of the "
+            "OpenID provider's sign-in pages.",
+            default="tuvl",
+        ),
+        _v(
             "TUVL_SIGNING_KEY",
             "Ed25519 private key (64 hex characters) that signs access tokens. Make one with `tuvl generate key`.",
             secret=True,

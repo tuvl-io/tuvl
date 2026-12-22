@@ -56,6 +56,9 @@ release below is the current one.
   `post_logout_redirect_uris` could hold a reference when the file loads, but lint refused the file as written, so
   one file could not serve several deployments and pass the gate. Lint now leaves the value to the load, which checks
   it as before. A fragment or a space outside the reference is still refused as written. (ISS-0392)
+- **`APP_NAME` is listed as one of the engine's variables.** The engine reads it (the API's title, the answer at `/`,
+  the heading of the provider's sign-in pages) but did not list it, so a project that declared it in its `EnvConfig`
+  got V047 and failed `tuvl lint project --strict`. (ISS-0392)
 
 ### Changed
 
