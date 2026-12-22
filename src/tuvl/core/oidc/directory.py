@@ -1,0 +1,551 @@
+"""People a client makes at the provider, and the invitations the provider delivers itself.
+
+A client whose document has ``spec.directory`` may create a person, have them invited and give its own
+roles (the ``/oidc/users`` routes). The set-password link never reaches the client: the provider queues a
+run of the workflow named by ``TUVL_OIDC_INVITE_WORKFLOW`` with the invitation's id, and that workflow's
+agent takes the link (``tuvl.iam.take_invitation``) and sends it. The run's stored input holds the id only.
+"""
+
+from __future__ import annotations
+
+import datetime
+import hashlib
+import re
+import unicodedata
+import uuid
+from dataclasses import dataclass, field
+from typing import Any
+
+from sqlalchemy import delete, func, text
+from sqlalchemy.exc import IntegrityError
+from sqlmodel import col, select
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from tuvl.core.auth import iam_service
+from tuvl.core.auth.models import IAMPasswordToken, IAMUser, IAMUserRole
+from tuvl.core.config import settings
+from tuvl.core.logger import logger
+from tuvl.core.oidc import service
+from tuvl.core.oidc.clients import CLIENT_REGISTRY, OIDCClient
+from tuvl.core.oidc.models import OIDCInvitation, OIDCUserAppRole
+
+#: the ``trigger`` of a delivery run
+DELIVERY_TRIGGER = "invitation"
+NAME_MAX = 100
+#: ASCII only, and nothing a mail header could be split on: the address goes to a mail sender
+_EMAIL_RE = re.compile(
+    r"^(?=.{3,254}$)[A-Za-z0-9._%+'-]{1,64}@[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$"
+)
+_KEEP = datetime.timedelta(days=90)
+_HOUR = datetime.timedelta(hours=1)
+
+
+class DirectoryError(Exception):
+    """A refusal, answered with *status* and *detail*."""
+
+    def __init__(self, status: int, detail: str, *, retry_after: int | None = None) -> None:
+        super().__init__(detail)
+        self.status = status
+        self.detail = detail
+        self.retry_after = retry_after
+
+
+# ── Delivery ──────────────────────────────────────────────────────────────────
+
+
+def delivery_problem() -> str | None:
+    """Why an invitation cannot be handed to the delivery workflow now (``None``: it can)."""
+    if not settings.tuvl_oidc_issuer:
+        return "this application is not an OpenID provider (TUVL_OIDC_ISSUER is not set)"
+    name = settings.tuvl_oidc_invite_workflow.strip()
+    if not name:
+        return "TUVL_OIDC_INVITE_WORKFLOW is not set"
+    from tuvl.runtime.host import get_host, unavailable_reasons
+
+    try:
+        doc = get_host().registry().get(name)
+    except RuntimeError:
+        return "the workflow runtime is not started"
+    if doc is None:
+        return f"workflow '{name}' (TUVL_OIDC_INVITE_WORKFLOW) is not loaded"
+    if not doc.enabled:
+        return f"workflow '{name}' is disabled"
+    http = doc.spec.trigger.active_http
+    if http is not None and http.public:
+        return f"workflow '{name}' has a public http trigger: anyone could have links sent"
+    reasons = unavailable_reasons(doc)
+    return f"workflow '{name}' is unavailable: {'; '.join(reasons)}" if reasons else None
+
+
+def check_delivery_at_boot() -> None:
+    """Say at start that invitations cannot be delivered, when a client may create users or the
+    workflow is named: the first call would otherwise be where it shows."""
+    wanted = settings.tuvl_oidc_invite_workflow.strip() or any(
+        c.directory.create_users for c in CLIENT_REGISTRY.values()
+    )
+    problem = delivery_problem() if wanted else None
+    if problem:
+        logger.error("oidc.invitation.no_delivery", reason=problem)
+
+
+async def _queue_run(invitation_id: uuid.UUID) -> uuid.UUID:
+    from tuvl.runtime.host import get_host
+
+    host = get_host()
+    doc = host.registry().get(settings.tuvl_oidc_invite_workflow.strip())
+    if doc is None:
+        raise LookupError("the delivery workflow is not loaded")
+    return await host.enqueue(
+        doc, {"invitation_id": str(invitation_id)}, principal=None, trigger=DELIVERY_TRIGGER
+    )
+
+
+async def _hand_over(db: AsyncSession, invitation: OIDCInvitation) -> None:
+    """Queue the delivery run of *invitation*, once: a repeated call that arrives while the first is
+    still here waits for it and finds the run queued. The invitation is stored first, so a failure
+    here leaves one that the same call, repeated, hands over."""
+    invitation_id, user_id = invitation.id, invitation.user_id
+    held = (
+        await db.exec(
+            select(OIDCInvitation)
+            .where(OIDCInvitation.id == invitation_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).first()
+    if held is None or held.started_at is not None:
+        await db.commit()
+        return
+    try:
+        run_id = await _queue_run(invitation_id)
+    except Exception as exc:
+        await db.commit()
+        logger.error(
+            "oidc.invitation.not_handed_over",
+            invitation_id=str(invitation_id),
+            user_id=str(user_id),
+            error=f"{type(exc).__name__}: {exc}"[:300],
+        )
+        raise DirectoryError(
+            503, "the invitation is recorded but could not be handed to delivery: repeat the call"
+        ) from exc
+    held.started_at = service.now()
+    await db.commit()
+    logger.info(
+        "oidc.invitation.handed_over",
+        invitation_id=str(invitation_id),
+        user_id=str(user_id),
+        run_id=str(run_id),
+    )
+
+
+def _require_delivery() -> None:
+    problem = delivery_problem()
+    if problem:
+        logger.error("oidc.invitation.no_delivery", reason=problem)
+        raise DirectoryError(409, "the provider has no delivery of invitations set up")
+
+
+# ── Invitations ───────────────────────────────────────────────────────────────
+
+
+def pending(user: IAMUser) -> bool:
+    """Not signed in yet: no password and no outside provider."""
+    return user.hashed_password is None and user.federated_provider is None
+
+
+def state_of(user: IAMUser) -> str:
+    if not user.is_active:
+        return "off"
+    return "invited" if pending(user) else "active"
+
+
+async def latest_invitation(db: AsyncSession, user_id: uuid.UUID) -> OIDCInvitation | None:
+    rows = await db.exec(
+        select(OIDCInvitation)
+        .where(OIDCInvitation.user_id == user_id)
+        .order_by(col(OIDCInvitation.created_at).desc(), col(OIDCInvitation.id).desc())
+        .limit(1)
+    )
+    return rows.first()
+
+
+async def _check_limit(db: AsyncSession, client: OIDCClient) -> None:
+    """Refuse when *client* has used its hour. The caller stores its invitation in this transaction:
+    until then other calls of the client wait, so calls arriving together cannot all find room
+    (PostgreSQL)."""
+    connection = await db.connection()
+    if connection.dialect.name == "postgresql":
+        key = hashlib.sha256(f"oidc-invitations:{client.client_id}".encode()).digest()[:8]
+        await connection.execute(
+            text("SELECT pg_advisory_xact_lock(:k)"),
+            {"k": int.from_bytes(key, "big", signed=True)},
+        )
+    since = service.now() - _HOUR
+    row = (
+        await db.exec(
+            select(func.count(), func.min(OIDCInvitation.created_at)).where(
+                OIDCInvitation.client_id == client.client_id,
+                col(OIDCInvitation.created_at) > since,
+            )
+        )
+    ).one()
+    count, oldest = int(row[0]), row[1]
+    if count < client.directory.max_invitations_per_hour:
+        return
+    wait = max(1, int((oldest + _HOUR - service.now()).total_seconds()) + 1) if oldest else 60
+    logger.warning("oidc.directory.limit", client_id=client.client_id, invitations=count)
+    raise DirectoryError(
+        429, "this client has sent its invitations for this hour", retry_after=wait
+    )
+
+
+def _new_invitation(
+    db: AsyncSession, user_id: uuid.UUID, client_id: str | None, ttl_hours: int
+) -> OIDCInvitation:
+    at = service.now()
+    invitation = OIDCInvitation(
+        user_id=user_id,
+        client_id=client_id,
+        created_at=at,
+        expires_at=at + datetime.timedelta(hours=ttl_hours),
+    )
+    db.add(invitation)
+    return invitation
+
+
+async def _forget_old(db: AsyncSession) -> None:
+    await db.exec(
+        delete(OIDCInvitation).where(col(OIDCInvitation.created_at) < service.now() - _KEEP)
+    )
+
+
+# ── What a client may do ──────────────────────────────────────────────────────
+
+
+def _clean_name(value: str | None, what: str) -> str | None:
+    if value is None:
+        return None
+    value = value.strip()
+    if len(value) > NAME_MAX or any(unicodedata.category(c).startswith("C") for c in value):
+        raise DirectoryError(
+            422, f"{what} must be at most {NAME_MAX} characters, without control characters"
+        )
+    return value or None
+
+
+async def _made_by(
+    db: AsyncSession, client: OIDCClient, user_id: uuid.UUID, *, lock: bool = False
+) -> IAMUser:
+    """The person, when *client* made them. With *lock* the row is held until the transaction ends:
+    a password set or a role given in the meantime waits, and is then seen or finds the person gone."""
+    if lock:
+        found = await db.exec(
+            select(IAMUser)
+            .where(IAMUser.id == user_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        user = found.first()
+    else:
+        user = await iam_service.get_user_by_id(db, user_id)
+    if user is None or user.created_by_client != client.client_id:
+        raise DirectoryError(404, "User not found.")
+    return user
+
+
+async def visible(db: AsyncSession, client: OIDCClient, user_id: uuid.UUID) -> IAMUser:
+    """The person, when *client* made them or they hold one of its roles; a 404 otherwise, the same
+    for a person who does not exist."""
+    user = await iam_service.get_user_by_id(db, user_id)
+    if user is not None and (
+        user.created_by_client == client.client_id
+        or await service.roles_for(db, user.id, client.client_id)
+    ):
+        return user
+    raise DirectoryError(404, "User not found.")
+
+
+async def describe(db: AsyncSession, client: OIDCClient, user: IAMUser) -> dict[str, Any]:
+    # an invitation of a person the client did not make is not its to know about
+    own = user.created_by_client == client.client_id
+    invitation = await latest_invitation(db, user.id) if own and pending(user) else None
+    return {
+        "id": user.id,
+        "email": user.email,
+        "first_name": user.first_name,
+        "last_name": user.last_name,
+        "state": state_of(user),
+        "invite_expires_at": invitation.expires_at if invitation else None,
+        "roles": await service.roles_for(db, user.id, client.client_id),
+    }
+
+
+async def create_person(
+    db: AsyncSession,
+    client: OIDCClient,
+    *,
+    email: str,
+    first_name: str | None,
+    last_name: str | None,
+    roles: list[str],
+    ttl_hours: int,
+) -> tuple[IAMUser, bool]:
+    """Create a person without a password, give them *roles* and have them invited. The second value is
+    false when the same client had already made this address and the person has not signed in yet:
+    nothing is sent then, unless the earlier call never reached delivery."""
+    directory = client.directory
+    if not directory.create_users:
+        raise DirectoryError(403, "this client may not create users")
+    email = iam_service.normalize_email(email)
+    if not _EMAIL_RE.fullmatch(email):
+        raise DirectoryError(422, "email is not an address this provider can invite")
+    first_name, last_name = (
+        _clean_name(first_name, "first_name"),
+        _clean_name(last_name, "last_name"),
+    )
+    wanted = sorted(set(roles))
+    outside = [r for r in wanted if r not in directory.roles]
+    if outside:
+        raise DirectoryError(403, f"this client may not give the role(s): {', '.join(outside)}")
+    if directory.denies(email):
+        raise DirectoryError(403, "this client may not create an address in that domain")
+    _require_delivery()
+    for role in wanted:
+        try:
+            await service._known_role(db, client.client_id, role)
+        except LookupError as exc:
+            raise DirectoryError(409, str(exc)) from exc
+
+    existing = await iam_service.get_user_by_login(db, email)
+    if existing is None:
+        await _check_limit(db, client)
+        await _forget_old(db)
+        user = IAMUser(
+            email=email,
+            first_name=first_name,
+            last_name=last_name,
+            is_active=True,
+            email_verified=True,
+            created_by_client=client.client_id,
+        )
+        db.add(user)
+        try:
+            await db.flush()
+        except IntegrityError:
+            # a call that arrived together made this address: answer as for one that was there
+            await db.rollback()
+            existing = await iam_service.get_user_by_login(db, email)
+            if existing is None:
+                raise DirectoryError(409, "this address is taken") from None
+        else:
+            for role in wanted:
+                db.add(OIDCUserAppRole(user_id=user.id, client_id=client.client_id, role=role))
+            invitation = _new_invitation(db, user.id, client.client_id, ttl_hours)
+            await db.commit()
+            logger.info(
+                "oidc.directory.user_created",
+                client_id=client.client_id,
+                user_id=str(user.id),
+                roles=wanted,
+            )
+            await _hand_over(db, invitation)
+            return user, True
+
+    if existing.created_by_client != client.client_id or not pending(existing):
+        # counted, and refused as any call when the hour is used: no asking without end
+        await _check_limit(db, client)
+        at = service.now()
+        db.add(OIDCInvitation(client_id=client.client_id, created_at=at, expires_at=at))
+        await db.commit()
+        raise DirectoryError(409, "this address is taken")
+    latest = await latest_invitation(db, existing.id)
+    if latest is None:
+        await _check_limit(db, client)
+        latest = _new_invitation(db, existing.id, client.client_id, ttl_hours)
+        await db.commit()
+    if latest.started_at is None and existing.is_active:
+        await _hand_over(db, latest)
+    return existing, False
+
+
+async def _has_roles_elsewhere(db: AsyncSession, client: OIDCClient, user_id: uuid.UUID) -> bool:
+    """What an administrator or another client gave since: not this client's to delete."""
+    provider_role = await db.exec(
+        select(IAMUserRole.role_id).where(IAMUserRole.user_id == user_id).limit(1)
+    )
+    other_client = await db.exec(
+        select(OIDCUserAppRole.role)
+        .where(OIDCUserAppRole.user_id == user_id, OIDCUserAppRole.client_id != client.client_id)
+        .limit(1)
+    )
+    return provider_role.first() is not None or other_client.first() is not None
+
+
+async def invite_again(
+    db: AsyncSession, client: OIDCClient, user_id: uuid.UUID, ttl_hours: int
+) -> OIDCInvitation:
+    """A new invitation for a person *client* made who has not signed in yet. One that an earlier
+    call stored and could not hand to delivery is handed over in its place."""
+    user = await _made_by(db, client, user_id)
+    if not client.directory.create_users:
+        raise DirectoryError(403, "this client may not create users")
+    if not pending(user):
+        raise DirectoryError(409, "this person has signed in already")
+    if not user.is_active:
+        raise DirectoryError(409, "this person is switched off")
+    if client.directory.denies(user.email):
+        raise DirectoryError(403, "this client may not invite an address in that domain")
+    _require_delivery()
+    latest = await latest_invitation(db, user.id)
+    if (
+        latest is None
+        or latest.client_id != client.client_id
+        or latest.started_at is not None
+        or latest.expires_at <= service.now()
+    ):
+        await _check_limit(db, client)
+        await _forget_old(db)
+        latest = _new_invitation(db, user.id, client.client_id, ttl_hours)
+        await db.commit()
+        logger.info(
+            "oidc.directory.invited_again", client_id=client.client_id, user_id=str(user.id)
+        )
+    await _hand_over(db, latest)
+    return latest
+
+
+async def remove_person(db: AsyncSession, client: OIDCClient, user_id: uuid.UUID) -> None:
+    """Remove a person *client* made who has not signed in yet (a wrong address)."""
+    user = await _made_by(db, client, user_id, lock=True)
+    if not client.directory.create_users:
+        raise DirectoryError(403, "this client may not create users")
+    if not pending(user):
+        raise DirectoryError(409, "this person has signed in: an administrator removes them")
+    if await _has_roles_elsewhere(db, client, user.id):
+        raise DirectoryError(
+            409, "this person holds roles outside this client: an administrator removes them"
+        )
+    # not left to the foreign keys: a database made before they cascaded refuses the delete
+    await db.exec(delete(OIDCUserAppRole).where(col(OIDCUserAppRole.user_id) == user.id))
+    await db.exec(delete(IAMPasswordToken).where(col(IAMPasswordToken.user_id) == user.id))
+    await iam_service.delete_user(db, user.id)
+    logger.info("oidc.directory.user_removed", client_id=client.client_id, user_id=str(user_id))
+
+
+def _own_role(client: OIDCClient, role: str) -> None:
+    if role not in client.directory.roles:
+        raise DirectoryError(403, f"this client may not give or take the role {role!r}")
+
+
+async def give_role(db: AsyncSession, client: OIDCClient, user_id: uuid.UUID, role: str) -> None:
+    _own_role(client, role)
+    user = await visible(db, client, user_id)
+    try:
+        given = await service.assign_app_role(db, user.id, client.client_id, role)
+    except LookupError as exc:
+        raise DirectoryError(409, str(exc)) from exc
+    logger.info(
+        "oidc.directory.role_given",
+        client_id=client.client_id,
+        user_id=str(user_id),
+        role=role,
+        new=given,
+    )
+
+
+async def take_role(db: AsyncSession, client: OIDCClient, user_id: uuid.UUID, role: str) -> None:
+    _own_role(client, role)
+    user = await visible(db, client, user_id)
+    if await service.held_through_a_role(db, user.id, client.client_id, role):
+        raise DirectoryError(
+            409, "the person holds this role through a provider role: an administrator takes it"
+        )
+    taken = await service.revoke_app_role(db, user.id, client.client_id, role)
+    logger.info(
+        "oidc.directory.role_taken",
+        client_id=client.client_id,
+        user_id=str(user_id),
+        role=role,
+        held=taken,
+    )
+
+
+# ── What an administrator may do ──────────────────────────────────────────────
+
+
+async def invite_by_administrator(
+    db: AsyncSession, user_id: uuid.UUID, ttl_hours: int
+) -> OIDCInvitation:
+    """Have the provider send *user_id* a set-password link, in place of handing the link to the
+    administrator."""
+    user = await iam_service.get_user_by_id(db, user_id)
+    if user is None:
+        raise DirectoryError(404, "User not found.")
+    if not user.is_active:
+        raise DirectoryError(422, "An inactive user cannot be given a link.")
+    _require_delivery()
+    await _forget_old(db)
+    invitation = _new_invitation(db, user.id, None, ttl_hours)
+    await db.commit()
+    await _hand_over(db, invitation)
+    return invitation
+
+
+# ── What the delivery workflow's agent gets ───────────────────────────────────
+
+
+@dataclass(frozen=True)
+class InvitationLink:
+    """What a delivery agent needs to send one invitation. ``token`` is the secret of the set-password
+    link: it is left out of ``repr``, and must stay out of the agent's output and its logs."""
+
+    email: str
+    first_name: str | None
+    last_name: str | None
+    #: until when the link works (UTC)
+    expires_at: datetime.datetime
+    #: the client that asked for the invitation and its description; ``None``: an administrator
+    client_id: str | None
+    client_name: str | None
+    token: str = field(repr=False)
+
+
+async def take_link(db: AsyncSession, invitation_id: uuid.UUID) -> InvitationLink | None:
+    """Make the set-password link of an invitation and say whom to send it to. Earlier links of the
+    person stop working; taking it again makes a new one.
+
+    ``None`` when there is nothing to send: the invitation is unknown, expired or replaced by a newer
+    one, the person is gone or switched off, or (an invitation a client asked for) has signed in since.
+    """
+    invitation = await db.get(OIDCInvitation, invitation_id, populate_existing=True)
+    at = service.now()
+    if invitation is None or invitation.user_id is None or invitation.expires_at <= at:
+        return None
+    latest = await latest_invitation(db, invitation.user_id)
+    user = await iam_service.get_user_by_id(db, invitation.user_id)
+    if latest is None or latest.id != invitation.id or user is None or not user.is_active:
+        return None
+    if invitation.client_id is not None and not pending(user):
+        return None
+    try:
+        token, _ = await iam_service.issue_password_token(db, user.id, until=invitation.expires_at)
+    except (iam_service.ValidationError, iam_service.NotFoundError):
+        return None  # it ended, or the person went, in this very moment
+    client = CLIENT_REGISTRY.get(invitation.client_id or "")
+    link = InvitationLink(
+        email=user.email,
+        first_name=user.first_name,
+        last_name=user.last_name,
+        expires_at=invitation.expires_at.replace(tzinfo=datetime.UTC),
+        client_id=invitation.client_id,
+        client_name=(client.description or client.client_id) if client else None,
+        token=token,
+    )
+    invitation.taken_at = service.now()
+    await db.commit()
+    logger.info(
+        "oidc.invitation.taken", invitation_id=str(invitation_id), user_id=str(invitation.user_id)
+    )
+    return link

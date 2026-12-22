@@ -7,7 +7,7 @@ Each YAML in the project's ``federation/`` directory must have:
     metadata:
       name: google          # matches the URL param: /auth/oauth/google/...
       description: ...      # optional
-    enabled: true           # default true; set false to disable without deleting
+    enabled: true           # default true; false disables without deleting; ${VAR:false} is read at load
     spec:
       provider: google      # google | github | microsoft | custom
       client_id: ${GOOGLE_CLIENT_ID}
@@ -108,6 +108,33 @@ def _is_endpoint(url: Any) -> bool:
     return parts.scheme == "https" or (parts.scheme == "http" and host in _LOCAL_HOSTS)
 
 
+def enabled_problem(value: Any, *, as_written: bool = False) -> str | None:
+    """Why *value* cannot be a document's ``enabled`` (``None``: it can). *as_written*: a ``${VAR}``
+    reference is accepted, and read when the document loads."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str) and (
+        value.strip().lower() in ("true", "false") or (as_written and _ENV_PATTERN.search(value))
+    ):
+        return None
+    return "enabled must be true or false"
+
+
+def read_enabled(data: dict[str, Any]) -> bool:
+    """A document's ``enabled`` (default true), with a ``${VAR}`` in it read first.
+
+    Read on its own, before the rest of the document: a document that is off may name variables that are
+    not set. ``OSError`` for an unset variable without a default, ``ValueError`` for any other value.
+    """
+    if "enabled" not in data:
+        return True
+    value = _resolve_env(data["enabled"])
+    problem = enabled_problem(value)
+    if problem:
+        raise ValueError(problem)
+    return value if isinstance(value, bool) else value.strip().lower() == "true"
+
+
 def unknown_spec_fields(data: Any) -> list[str]:
     """The ``spec`` keys of a provider document that the engine does not read (a typo, or a field an older
     release had, such as ``role_mapping``)."""
@@ -150,6 +177,8 @@ def provider_problems(
             problems.append("spec.local_login must be off, admins or all")
     elif any(k in spec_map for k in ("issuer", "publish_roles", "sync_roles", "local_login")):
         problems.append("issuer, publish_roles, sync_roles and local_login are for provider: tuvl")
+    if "enabled" in data and (problem := enabled_problem(data["enabled"], as_written=as_written)):
+        problems.append(problem)
     if not strict:
         return problems
     if data.get("kind") != "FederationProvider":
@@ -160,8 +189,6 @@ def provider_problems(
     metadata = data.get("metadata")
     if not isinstance(metadata, dict) or (name is not None and metadata.get("name") != name):
         problems.append(f"metadata.name must be '{name}' (the provider's name in the URL)")
-    if "enabled" in data and not isinstance(data["enabled"], bool):
-        problems.append("enabled must be true or false")
     if not isinstance(spec, dict):
         problems.append("spec must be a mapping")
         return problems
@@ -238,7 +265,13 @@ def _register_federation_from_dict(data: dict[str, Any], filename: str = "<unkno
     if not isinstance(data, dict) or data.get("kind") != "FederationProvider":
         return
 
-    if data.get("enabled", True) is False:
+    try:
+        enabled = read_enabled(data)
+    except (OSError, ValueError) as exc:
+        logger.error("auth.federation.provider_refused", file=filename, problems=[str(exc)])
+        _note_failed(data, filename, [str(exc)])
+        return
+    if not enabled:
         logger.info("Skipped federation provider (enabled: false)", file=filename)
         return
 
@@ -250,6 +283,8 @@ def _register_federation_from_dict(data: dict[str, Any], filename: str = "<unkno
         )
         _note_failed(data, filename, [str(exc)])
         return
+    if "enabled" in resolved:
+        resolved["enabled"] = True
 
     problems = provider_problems(resolved)
     if problems:

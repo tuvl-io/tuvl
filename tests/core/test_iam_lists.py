@@ -14,6 +14,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from tuvl.core.auth import iam_service
 from tuvl.core.auth import router as auth_router
 from tuvl.core.auth.models import (
+    IAMPasswordToken,
     IAMRevokedToken,
     IAMRole,
     IAMRoleScope,
@@ -25,7 +26,15 @@ from tuvl.core.auth.token import mint_token
 
 pytestmark = pytest.mark.asyncio
 
-TABLES = [IAMUser, IAMRole, IAMUserRole, IAMRoleScope, IAMSessionEnd, IAMRevokedToken]
+TABLES = [
+    IAMUser,
+    IAMRole,
+    IAMUserRole,
+    IAMRoleScope,
+    IAMPasswordToken,
+    IAMSessionEnd,
+    IAMRevokedToken,
+]
 N = 30
 
 

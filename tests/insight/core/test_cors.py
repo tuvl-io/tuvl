@@ -150,6 +150,12 @@ def test_the_run_id_header_is_readable_by_the_browser(tmp_path):
     assert "x-tuvl-run-id" in response.headers["access-control-expose-headers"].lower()
 
 
+def test_the_count_of_a_paged_list_is_readable_by_the_browser(tmp_path):
+    _yaml(tmp_path, [APP])
+    response = TestClient(_app()).post("/api/workflows/w/runs", headers={"Origin": APP})
+    assert "x-total-count" in response.headers["access-control-expose-headers"].lower()
+
+
 def test_the_wait_after_a_throttled_login_is_readable_by_the_browser(tmp_path):
     _yaml(tmp_path, [APP])
     response = TestClient(_app()).post("/auth/token", headers={"Origin": APP})

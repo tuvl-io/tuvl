@@ -58,6 +58,16 @@ describe('federation form', () => {
     expect(formToConfig(federationForm(noted)).metadata).toEqual({ name: 'p', description: 'Staff sign-in', owner: 'it' })
   })
 
+  it('keeps a switch the file reads from the environment until the form sets it', () => {
+    const switched = { ...central, enabled: '${CENTRAL_SIGN_IN:false}' }
+    const form = federationForm(switched)
+    expect(form).toMatchObject({ enabled: true, enabledText: '${CENTRAL_SIGN_IN:false}' })
+    expect(formToConfig(form)).toEqual(switched)
+    expect(formToConfig({ ...form, enabled: false, enabledText: undefined }).enabled).toBe(false)
+    expect(federationForm({ ...central, enabled: 'False' }).enabled).toBe(false)
+    expect(federationForm(central).enabledText).toBeUndefined()
+  })
+
   it('reads the central IAM options', () => {
     expect(federationForm(central)).toMatchObject({ publishRoles: 'on', syncRoles: 'off', localLogin: 'admins' })
     expect(federationForm(doc({ provider: 'tuvl', local_login: false })).localLogin).toBe('off')

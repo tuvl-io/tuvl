@@ -23,6 +23,7 @@ import {
   configToForm,
   formProblems,
   formToConfig,
+  isOn,
   isProviderType,
   newProviderForm,
   providerName,
@@ -346,12 +347,14 @@ function ProviderForm({
               )}
               <div className="flex items-center gap-3">
                 <button type="button" role="switch" aria-checked={form.enabled} aria-label="Enabled"
-                  onClick={() => set('enabled')(!form.enabled)}
+                  onClick={() => setForm((f) => ({ ...f, enabled: !f.enabled, enabledText: undefined }))}
                   className={`relative inline-flex h-4 w-7 rounded-full transition-colors ${form.enabled ? 'bg-emerald-500' : 'bg-rose-600/80'}`}>
                   <span className={`absolute top-0.5 left-0.5 h-3 w-3 rounded-full bg-white shadow transition-transform ${form.enabled ? 'translate-x-3' : 'translate-x-0'}`} />
                 </button>
                 <span className={`text-sm ${form.enabled ? 'text-slate-300' : 'text-rose-400'}`}>
-                  {form.enabled ? 'Enabled' : 'Disabled: the engine skips this provider'}
+                  {form.enabledText !== undefined ? (
+                    <>Set by <code className="font-mono text-xs">{form.enabledText}</code>: the switch replaces it</>
+                  ) : form.enabled ? 'Enabled' : 'Disabled: the engine skips this provider'}
                 </span>
               </div>
             </div>
@@ -550,7 +553,8 @@ function ProviderCard({
   const { data: cfg } = useFederationProvider(name)
   const type = cfg?.spec.provider ?? ''
   const look = LOOK[type]
-  const enabled = cfg?.enabled !== false
+  const fromEnv = typeof cfg?.enabled === 'string' && cfg.enabled.includes('${')
+  const enabled = isOn(cfg?.enabled)
   const domains = cfg?.spec.allowed_domains ?? []
 
   return (
@@ -574,9 +578,9 @@ function ProviderCard({
           ) : null}
         </div>
         <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
-          enabled ? 'bg-emerald-900/50 text-emerald-400' : 'bg-slate-700/60 text-slate-500'
+          fromEnv ? 'bg-slate-700/60 text-slate-300' : enabled ? 'bg-emerald-900/50 text-emerald-400' : 'bg-slate-700/60 text-slate-500'
         }`}>
-          {enabled ? 'on' : 'off'}
+          {fromEnv ? 'env' : enabled ? 'on' : 'off'}
         </span>
       </div>
     </button>

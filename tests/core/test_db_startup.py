@@ -125,6 +125,41 @@ async def test_users_of_an_older_database_get_email_verified(empty: AsyncEngine)
         }
 
 
+async def test_users_of_an_older_database_get_the_sign_in_time_and_the_maker(
+    empty: AsyncEngine,
+) -> None:
+    from sqlmodel import select
+    from sqlmodel.ext.asyncio.session import AsyncSession
+
+    from tuvl.core.auth import iam_service
+    from tuvl.core.auth.models import IAMUser
+
+    users = IAMUser.__table__.name
+    await postgres.ensure_schema(empty, TABLES)
+    async with empty.begin() as conn:
+        for column in ("last_sign_in_at", "created_by_client"):
+            await conn.execute(sa.text(f'ALTER TABLE "{users}" DROP COLUMN {column}'))
+        await conn.execute(
+            sa.text(
+                f'INSERT INTO "{users}" (id, email, hashed_password, is_active, email_verified, created_at) '
+                "VALUES (gen_random_uuid(), 'old@x.test', 'hash', true, true, now())"
+            )
+        )
+    async with empty.begin() as conn:
+        await postgres.ensure_iam_columns(conn)
+    async with AsyncSession(empty, expire_on_commit=False) as db:
+        old = (await db.exec(select(IAMUser))).one()
+        assert old.last_sign_in_at is None and old.created_by_client is None
+        await iam_service.note_sign_in(db, old)
+        old.created_by_client = "hr"
+        db.add(old)
+        await db.commit()
+    async with AsyncSession(empty, expire_on_commit=False) as db:
+        seen = (await db.exec(select(IAMUser))).one()
+        assert seen.last_sign_in_at is not None and seen.last_sign_in_at.tzinfo is None
+        assert seen.created_by_client == "hr"
+
+
 # ── one pool unless there is a read replica ───────────────────────────────────
 
 

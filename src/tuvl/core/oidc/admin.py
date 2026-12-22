@@ -1,8 +1,9 @@
 """Administration of the provider (``iam`` API group, ``iam:admin``): clients, the roles they published,
-and who holds which of them."""
+who holds which of them, and a user's single sign-on sessions."""
 
 from __future__ import annotations
 
+import datetime
 import uuid
 
 from fastapi import APIRouter, HTTPException, status
@@ -10,10 +11,20 @@ from pydantic import BaseModel
 
 from tuvl.core.auth import iam_service
 from tuvl.core.auth.router import AdminUser, IamSession
+from tuvl.core.logger import logger
 from tuvl.core.oidc import service
 from tuvl.core.oidc.clients import CLIENT_REGISTRY
 
 admin_router = APIRouter(prefix="/auth/admin/oidc", tags=["iam"])
+
+
+class ClientDirectory(BaseModel):
+    """What the client may do to the provider's people (``spec.directory`` of its document)."""
+
+    create_users: bool
+    roles: list[str]
+    denied_email_domains: list[str]
+    max_invitations_per_hour: int
 
 
 class ClientSummary(BaseModel):
@@ -22,6 +33,20 @@ class ClientSummary(BaseModel):
     redirect_uris: list[str]
     id_token_alg: str
     roles: int
+    #: users who hold one of its roles, directly or through a provider role
+    people: int = 0
+    require_role: bool = False
+    directory: ClientDirectory | None = None
+
+
+class UserSession(BaseModel):
+    """A browser signed in at the provider. No cookie, token or hash of one."""
+
+    started_at: datetime.datetime
+    last_seen_at: datetime.datetime
+    expires_at: datetime.datetime
+    #: the clients that hold tokens issued under it
+    clients: list[str]
 
 
 class AppRole(BaseModel):
@@ -49,6 +74,16 @@ async def list_clients(db: IamSession, _admin: AdminUser) -> list[ClientSummary]
             redirect_uris=list(c.redirect_uris),
             id_token_alg=c.id_token_alg,
             roles=sum(1 for r in published if r.client_id == c.client_id and not r.retired),
+            people=await service.holder_count(db, c.client_id),
+            require_role=c.require_role,
+            directory=ClientDirectory(
+                create_users=c.directory.create_users,
+                roles=sorted(c.directory.roles),
+                denied_email_domains=list(c.directory.denied_email_domains),
+                max_invitations_per_hour=c.directory.max_invitations_per_hour,
+            )
+            if c.directory.create_users or c.directory.roles
+            else None,
         )
         for c in sorted(CLIENT_REGISTRY.values(), key=lambda c: c.client_id)
     ]
@@ -112,6 +147,42 @@ async def revoke_user_app_role(
 ) -> None:
     if not await service.revoke_app_role(db, user_id, client_id, role):
         raise HTTPException(status_code=404, detail="The user does not hold this role directly.")
+
+
+@admin_router.get(
+    "/users/{user_id}/sessions",
+    response_model=list[UserSession],
+    summary="A user's live single sign-on sessions",
+)
+async def get_user_sessions(
+    user_id: uuid.UUID, db: IamSession, _admin: AdminUser
+) -> list[UserSession]:
+    await _user(db, user_id)
+    return [
+        UserSession(
+            started_at=row.auth_time,
+            last_seen_at=row.last_seen_at,
+            expires_at=row.expires_at,
+            clients=clients,
+        )
+        for row, clients in await service.user_sessions(db, user_id)
+    ]
+
+
+@admin_router.delete(
+    "/users/{user_id}/sessions",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Sign a user out everywhere; the account stays active",
+)
+async def end_user_sessions(user_id: uuid.UUID, db: IamSession, admin: AdminUser) -> None:
+    """Ends the user's single sign-on sessions and every token issued under them, and refuses the
+    tokens this application itself gave the user. An application signed in through this provider
+    ends its own session at its next refresh."""
+    await _user(db, user_id)
+    await iam_service.end_sessions(db, [user_id])
+    await service.end_user_sessions(db, user_id)
+    await db.commit()
+    logger.info("oidc.session.ended_by_admin", user_id=str(user_id), admin=admin.user_id)
 
 
 async def _role_id(db: IamSession, name: str) -> uuid.UUID:

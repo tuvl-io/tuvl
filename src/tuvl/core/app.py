@@ -173,9 +173,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     get_key_manager()
     if settings.tuvl_oidc_issuer:
         from tuvl.core.oidc.keys import get_rsa_key
+        from tuvl.core.oidc.pages import check_help_line
         from tuvl.core.oidc.service import check_issuer
 
         check_issuer()
+        check_help_line()
         get_rsa_key()
 
     logger.info("Loading all configurations")
@@ -272,6 +274,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     check_artifact_refs_at_boot()
 
     await _start_runtime(app)
+    if settings.tuvl_oidc_issuer:
+        from tuvl.core.oidc.directory import check_delivery_at_boot
+
+        check_delivery_at_boot()
     from tuvl.api.webui import mount_ui
 
     mount_ui(app)  # after the trigger routes: it warns about each UI file one of them answers
