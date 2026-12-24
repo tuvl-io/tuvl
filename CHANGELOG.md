@@ -10,6 +10,25 @@ release below is the current one.
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- **An application can show the sign-in form on its own page** (ISS-0388). `spec.sign_in_page` in an `OIDCClient`
+  names a page of the application: the central IAM sends a browser that has to sign in there, with the request to
+  post back, the federation providers it offers and, after a refusal, why. The page posts email and password to
+  `POST /oidc/login`, which takes the form only from that page's origin; the central IAM still holds the accounts,
+  checks the password, applies the wait after wrong passwords and keeps the single sign-on session. Every refusal
+  (wrong password, too many attempts, no role with `require_role`, an account a federation provider signed in and
+  the IAM turned away) comes back to the page as `error`, never with what the person typed. A client without the
+  setting keeps the IAM's page. See [Single sign-on](docs/sso.md#the-applications-own-sign-in-page).
+- **`provider` on `GET /oidc/authorize`** names one of the central IAM's own federation providers and takes the
+  browser straight to it, without the sign-in form; a live single sign-on session still answers first, and a name
+  the IAM does not offer is ignored.
+- `GET /auth/admin/oidc/clients` shows each client's `sign_in_page`.
+
+---
+
 ## [2.3.0-beta.4] — 2026-12-24
 
 **The fourth beta of 2.3.0: a client of the OpenID provider can create, invite and manage its own users.** `tuvl` and

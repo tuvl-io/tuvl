@@ -15,6 +15,7 @@ spec:
   id_token_alg: RS256           # RS256 (default, what most libraries expect) or EdDSA
   refresh_tokens: true          # optional, default true
   require_role: false           # optional; true refuses a user who holds none of this client's roles
+  sign_in_page: https://hr.corp.example/sign-in   # optional; the application shows the sign-in form itself
   directory:                    # optional; without it the client changes nothing at the provider
     create_users: true          # may create a person and have them invited (POST /oidc/users)
     roles: [employee]           # of the roles it published, the ones it may give and take
@@ -45,6 +46,7 @@ _SPEC_FIELDS = frozenset(
         "id_token_alg",
         "refresh_tokens",
         "require_role",
+        "sign_in_page",
         "directory",
     }
 )
@@ -86,9 +88,15 @@ class OIDCClient:
     description: str | None = None
     require_role: bool = False
     directory: Directory = Directory()
+    sign_in_page: str | None = None
 
     def secret_matches(self, given: str) -> bool:
         return hmac.compare_digest(self.secret.encode(), given.encode())
+
+    @property
+    def sign_in_origin(self) -> str | None:
+        """The origin a browser names when the application's own sign-in page posts its form."""
+        return origin_of(self.sign_in_page) if self.sign_in_page else None
 
 
 #: client_id -> client, filled by the config loader
@@ -108,6 +116,21 @@ def _is_redirect(url: Any) -> bool:
     if parts.scheme == "https":
         return True
     return parts.scheme == "http" and parts.hostname in _LOCAL_HTTP_HOSTS
+
+
+def origin_of(url: str | None) -> str | None:
+    """``scheme://host[:port]`` of an address as a browser writes it in ``Origin`` (no default port), or
+    None for anything that is not one http(s) address."""
+    try:
+        parts = urlsplit(url or "")
+        port = parts.port
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return None
+    host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
+    default = {"http": 80, "https": 443}[parts.scheme]
+    return f"{parts.scheme}://{host}" + (f":{port}" if port and port != default else "")
 
 
 def _awaits_a_variable(url: Any) -> bool:
@@ -223,6 +246,12 @@ def client_problems(data: Any, *, as_written: bool = False) -> list[str]:
     for key in ("refresh_tokens", "require_role"):
         if key in spec and not isinstance(spec[key], bool):
             problems.append(f"spec.{key} must be true or false")
+    page = spec.get("sign_in_page")
+    if page is not None and (not address(page) or "?" in str(page)):
+        problems.append(
+            "spec.sign_in_page must be one https:// address (http only for localhost), "
+            "without a query or a fragment"
+        )
     if spec.get("directory") is not None:
         problems += _directory_problems(spec["directory"])
     return problems
@@ -263,5 +292,6 @@ def register_client_from_dict(data: dict[str, Any], filename: str = "<unknown>")
         description=resolved["metadata"].get("description"),
         require_role=spec.get("require_role", False),
         directory=_directory(spec.get("directory")),
+        sign_in_page=spec.get("sign_in_page"),
     )
     logger.info("oidc.client.loaded", client_id=client_id)

@@ -213,3 +213,36 @@ async def test_an_unknown_state_stays_json(iam: Iam) -> None:
     back = await iam.come_back("never-issued")
     assert back.status_code == 400
     assert back.json() == {"detail": "Invalid or expired OAuth state."}
+
+
+# ── an application that shows the sign-in form on its own page ────────────────
+
+OWN_PAGE = "https://hr.test/sign-in"
+
+
+async def test_an_application_with_its_own_page_gets_the_refusal_there(iam: Iam) -> None:
+    CLIENT_REGISTRY.clear()
+    register_client_from_dict(client_doc(sign_in_page=OWN_PAGE))
+    iam.google.email = "eve@elsewhere.test"
+    away = await iam.browser.get("/oidc/authorize", params={**iam.request(), "provider": "google"})
+    assert away.status_code == 303
+    off = await iam.browser.get(away.headers["location"])
+    assert off.status_code == 302
+    back = await iam.come_back(query(off.headers["location"])["state"])
+    assert back.status_code == 303 and back.headers["location"].split("?")[0] == OWN_PAGE
+    told = query(back.headers["location"])
+    assert told["error"] == "refused" and told["error_description"] == REFUSED
+    assert told["prompt"] == "login" and told["providers"] == "google"
+    assert "eve" not in str(told) and not iam.browser.cookies.get(SSO_COOKIE)
+
+
+async def test_an_application_with_its_own_page_gets_the_code(iam: Iam) -> None:
+    CLIENT_REGISTRY.clear()
+    register_client_from_dict(client_doc(sign_in_page=OWN_PAGE))
+    away = await iam.browser.get("/oidc/authorize", params={**iam.request(), "provider": "google"})
+    off = await iam.browser.get(away.headers["location"])
+    back = await iam.come_back(query(off.headers["location"])["state"])
+    assert back.status_code == 303 and back.headers["location"].startswith("/oidc/authorize?")
+    done = await iam.browser.get(back.headers["location"])
+    assert done.headers["location"].startswith(CALLBACK)
+    assert query(done.headers["location"])["code"]
