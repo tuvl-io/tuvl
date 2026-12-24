@@ -10,6 +10,44 @@ release below is the current one.
 
 ---
 
+## [2.3.0-beta.5] — 2026-12-24
+
+**The fifth beta of 2.3.0: an application can show the central IAM's sign-in form on its own page.** `tuvl` and
+`tuvl-insight` release together as `2.3.0b5`. Install it by pinning both packages (a plain `pip install tuvl` keeps
+2.2.0). Everything in [2.3.0-beta.4](#230-beta4--2026-12-24), [2.3.0-beta.3](#230-beta3--2026-12-21),
+[2.3.0-beta.2](#230-beta2--2026-12-21) and [2.3.0-beta.1](#230-beta1--2026-12-11) still applies, and the notes on
+upgrading from 2.2.0 hold unchanged.
+
+```bash
+uv tool install "tuvl[standard]==2.3.0b5"         # the CLI and Insight
+pip install "tuvl[standard]==2.3.0b5"             # or into an environment
+pip install "tuvl==2.3.0b5"                       # the production engine only
+```
+
+**Upgrading from 2.3.0b4** needs no step. A project that sets none of the new options behaves as before, and the
+database is unchanged.
+
+### Added
+
+- **An application can show the sign-in form on its own page** (ISS-0388). `spec.sign_in_page` in an `OIDCClient`
+  names a page of the application: the central IAM sends a browser that has to sign in there, with the request to
+  post back, the federation providers it offers and, after a refusal, why. The page posts email and password to
+  `POST /oidc/login`, which takes the form only from that page's origin; the central IAM still holds the accounts,
+  checks the password, applies the wait after wrong passwords and keeps the single sign-on session. Every refusal
+  (wrong password, too many attempts, no role with `require_role`, an account a federation provider signed in and
+  the IAM turned away) comes back to the page as `error`, never with what the person typed. A client without the
+  setting keeps the IAM's page. See [Single sign-on](docs/sso.md#the-applications-own-sign-in-page).
+- **`provider` on `GET /oidc/authorize`** names one of the central IAM's own federation providers and takes the
+  browser straight to it, without the sign-in form; a live single sign-on session still answers first, and a name
+  the IAM does not offer is ignored.
+- `GET /auth/admin/oidc/clients` shows each client's `sign_in_page`.
+- **`GET /auth/sign-in-options`** (public) tells an application's sign-in page what it may offer: whether the
+  password form is on (`all`, `admins`, `off`) and the federation providers that are on, with the address of a
+  central IAM. A page reads it instead of carrying its own copy of the configuration. No client id and no secret
+  is in it.
+
+---
+
 ## [2.3.0-beta.4] — 2026-12-24
 
 **The fourth beta of 2.3.0: a client of the OpenID provider can create, invite and manage its own users.** `tuvl` and

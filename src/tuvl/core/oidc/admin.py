@@ -36,6 +36,8 @@ class ClientSummary(BaseModel):
     #: users who hold one of its roles, directly or through a provider role
     people: int = 0
     require_role: bool = False
+    #: the application's own sign-in page, when it shows the form itself
+    sign_in_page: str | None = None
     directory: ClientDirectory | None = None
 
 
@@ -76,6 +78,7 @@ async def list_clients(db: IamSession, _admin: AdminUser) -> list[ClientSummary]
             roles=sum(1 for r in published if r.client_id == c.client_id and not r.retired),
             people=await service.holder_count(db, c.client_id),
             require_role=c.require_role,
+            sign_in_page=c.sign_in_page,
             directory=ClientDirectory(
                 create_users=c.directory.create_users,
                 roles=sorted(c.directory.roles),

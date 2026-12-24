@@ -39,6 +39,7 @@
  "GET /auth/roles": "list_roles",
  "GET /auth/roles/candidates": "find_candidates",
  "GET /auth/roles/{role_id}/members": "list_members",
+ "GET /auth/sign-in-options": "sign_in_options",
  "GET /dev/artifacts": "list_artifacts",
  "GET /dev/artifacts/{name}": "get_artifact",
  "GET /dev/breakpoints/{workflow}": "get_breakpoints",

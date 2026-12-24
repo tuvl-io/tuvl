@@ -50,6 +50,7 @@ spec:
   id_token_alg: RS256               # default; EdDSA for clients that take Ed25519
   refresh_tokens: true              # default
   require_role: false               # default; true: only users who hold one of its roles get in
+  # sign_in_page: https://hr.corp.example/sign-in   # the application shows the sign-in form itself (see below)
 ```
 
 Redirect addresses are matched exactly and must be `https://` (`http://` only to `localhost`). An address
@@ -69,8 +70,8 @@ provider mounts:
 |---|---|
 | `GET /.well-known/openid-configuration` | discovery |
 | `GET /auth/jwks.json` | the Ed25519 key and the RSA key of RS256 ID tokens |
-| `GET /oidc/authorize` | `response_type=code`, PKCE `S256` required, `state`, `nonce`, `prompt=none\|login`, `max_age` |
-| `POST /oidc/login` | the sign-in form posts here (`GET /oidc/authorize` shows it) |
+| `GET /oidc/authorize` | `response_type=code`, PKCE `S256` required, `state`, `nonce`, `prompt=none\|login`, `max_age`, `provider` (go straight to one of the provider's own federation providers) |
+| `POST /oidc/login` | the sign-in form posts here (`GET /oidc/authorize` shows it, or sends the browser to the application's [own page](#the-applications-own-sign-in-page)) |
 | `POST /oidc/token` | `authorization_code` and `refresh_token`; `client_secret_basic` or `client_secret_post` |
 | `GET /oidc/userinfo` (or `POST`) | claims for the access token's scopes |
 | `GET /oidc/logout` | ends the single sign-on session (`client_id` or `id_token_hint`, `post_logout_redirect_uri`, `state`) |
@@ -89,7 +90,8 @@ addresses; Microsoft and most `custom` providers send no such claim, so those us
 administrator vouches for them with `PATCH /auth/admin/users/{id}` `{"email_verified": true}`. Applications use
 the claim to decide whether a sign-in may be linked to an account they already hold with that address.
 
-**The sign-in page** is served by the engine: email and password, the provider's own federation providers (a
+**The sign-in page** is served by the engine (an application can show the form on
+[its own page](#the-applications-own-sign-in-page) instead): email and password, the provider's own federation providers (a
 central IAM that signs in with Google shows "Continue with Google"), the tuvl theme in light and dark, and no
 script. Its heading is the application's name, `APP_NAME`. Wrong passwords wait like `/auth/token` does. A
 person one of those federation providers signs in and the provider turns away, for example with an address
@@ -151,6 +153,69 @@ holds none of the client's roles (directly or through a role of the central IAM;
   in again once a role is back.
 
 The single sign-on session is not ended: the user stays signed in to the other applications.
+
+### The application's own sign-in page
+
+By default people sign in on the central IAM's page. An application that is the only face its users know can
+show the form on its own page instead, in its own design and under its own address; the central IAM still
+holds the accounts, checks the password and keeps the single sign-on session. Name the page in the client:
+
+```yaml
+spec:
+  sign_in_page: https://hr.corp.example/sign-in     # https (http only for localhost), no query, no fragment
+```
+
+A `${VAR}` is accepted as for redirect addresses. From then on `GET /oidc/authorize` answers a browser that has
+to sign in with a redirect (303) to that page instead of the form. The query carries the request to send back
+unchanged (`client_id`, `redirect_uri`, `response_type`, `scope`, `state`, `nonce`, `code_challenge`,
+`code_challenge_method`) and what the page has to show:
+
+| Parameter | |
+|---|---|
+| `providers` | the central IAM's own federation providers, comma-separated (`google,microsoft`); absent when it has none |
+| `error`, `error_description` | why the last attempt was refused (below); the description is a sentence for the person |
+| `retry_after` | with `too_many_attempts`: seconds to wait |
+| `prompt` | `login` when the person must sign in again although a session exists; pass it on, as a hidden input of the form and on the provider links |
+
+The page then does two things, both as plain browser navigation (no script request, so no CORS setting):
+
+- **The form.** `<form method="post" action="https://iam.corp.example/oidc/login">` with the eight request
+  fields as hidden inputs and the inputs `email` and `password`. The browser is redirected to the application's
+  redirect address with the code, or back to the page with `error`.
+- **A provider button** for each name in `providers`: a link to
+  `https://iam.corp.example/oidc/authorize?<the eight request fields>&provider=google` (and `prompt=login` when
+  the page was given one, or the session the browser holds answers in the provider's place). A name the central
+  IAM does not offer is ignored.
+
+| `error` | |
+|---|---|
+| `invalid_credentials` | wrong address or password |
+| `too_many_attempts` | wrong passwords wait as on the central IAM's page; `retry_after` says how long |
+| `expired` | the form did not come from the registered page (see below); show the form again |
+| `no_access` | `require_role`: the account holds none of the application's roles; the person is still signed in at the central IAM, so the page gets `prompt=login` |
+| `refused` | a federation provider signed the person in and the central IAM turned the account away (for example an address outside `allowed_domains`) |
+
+What the person typed never travels in an address: the page keeps the form empty after a refusal.
+
+**What keeps this safe, and what the page must do.**
+
+- The central IAM takes the form only when the browser's `Origin` header is the origin of `sign_in_page`; the
+  form of the IAM's own page keeps its cross-site token. A page that sends `Referrer-Policy: no-referrer` makes
+  browsers send `Origin: null`, and every sign-in then ends in `expired`: use `strict-origin-when-cross-origin`
+  (the browsers' default) or `same-origin`.
+- The page posts to the address of the central IAM it is **configured** with, never to one taken from its
+  query. `GET /auth/sign-in-options` of the application's own backend gives it: the `issuer` of the provider
+  whose `provider` is `tuvl`. The request fields in the query are untrusted text: put them into the hidden inputs as values and
+  nowhere else. The central IAM checks `client_id` and `redirect_uri` again when the form arrives.
+- If the page sends a Content-Security-Policy, its `form-action` must allow the central IAM and the
+  application's own address (browsers apply the directive to the redirects after the POST). Refuse framing
+  (`frame-ancestors 'none'`).
+- The page sees every password typed into it, and that password opens every application of this directory. Give
+  `sign_in_page` only to an application the organisation runs itself, and serve the page without third-party
+  script.
+
+A client without `sign_in_page` is not affected, and the two can live side by side: staff sign in to a console on
+the central IAM's page while customers sign in on the page of the application they use.
 
 ### Users an application creates
 
@@ -329,7 +394,7 @@ These routes are in the `iam` API group (`iam:admin`), which production mounts o
 ([Authentication](auth.md#production-iam)).
 
 `GET /auth/admin/oidc/clients` lists each client with `people` (how many users hold one of its roles),
-`require_role` and its `directory` block. `GET /auth/admin/users?client=hr` lists those users
+`require_role`, `sign_in_page` and its `directory` block. `GET /auth/admin/users?client=hr` lists those users
 ([Authentication](auth.md#6-the-iam-model) has the other filters and what a user carries: how they sign in,
 when they last did, which client created them).
 
