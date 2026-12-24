@@ -42,6 +42,7 @@
  "GET /auth/roles": "list_roles",
  "GET /auth/roles/candidates": "find_candidates",
  "GET /auth/roles/{role_id}/members": "list_members",
+ "GET /auth/sign-in-options": "sign_in_options",
  "GET /dev/agents/assist/models": "code_assist_models",
  "GET /dev/agents/{run}/source": "agent_source",
  "GET /dev/artifacts": "list_artifacts",

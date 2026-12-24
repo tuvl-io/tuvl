@@ -204,7 +204,8 @@ What the person typed never travels in an address: the page keeps the form empty
   browsers send `Origin: null`, and every sign-in then ends in `expired`: use `strict-origin-when-cross-origin`
   (the browsers' default) or `same-origin`.
 - The page posts to the address of the central IAM it is **configured** with, never to one taken from its
-  query. The request fields in the query are untrusted text: put them into the hidden inputs as values and
+  query. `GET /auth/sign-in-options` of the application's own backend gives it: the `issuer` of the provider
+  whose `provider` is `tuvl`. The request fields in the query are untrusted text: put them into the hidden inputs as values and
   nowhere else. The central IAM checks `client_id` and `redirect_uri` again when the form arrives.
 - If the page sends a Content-Security-Policy, its `form-action` must allow the central IAM and the
   application's own address (browsers apply the directive to the redirects after the POST). Refuse framing

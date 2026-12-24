@@ -403,6 +403,50 @@ async def _federated_user(
     return user
 
 
+class SignInProvider(BaseModel):
+    #: the ``{provider}`` of ``/auth/oauth/{provider}/start``
+    name: str
+    #: ``google``, ``github``, ``microsoft``, ``custom`` or ``tuvl`` (a central IAM)
+    provider: str
+    description: str | None = None
+    #: a central IAM's address: where the sign-in form posts when this application shows the form itself
+    issuer: str | None = None
+
+
+class SignInOptions(BaseModel):
+    #: who may sign in with a password here: ``all``, ``admins`` (the emergency door) or ``off``
+    password: str
+    providers: list[SignInProvider]
+
+
+@router.get(
+    "/sign-in-options",
+    response_model=SignInOptions,
+    summary="The ways to sign in here, for the application's sign-in page",
+)
+async def sign_in_options() -> SignInOptions:
+    """Public, and nothing in it is a secret: the federation providers that are on and whether the
+    password form is. A sign-in page reads it instead of carrying its own copy of the configuration."""
+    from tuvl.core.auth.federation_loader import FEDERATION_REGISTRY
+    from tuvl.core.oidc.connector import local_login_mode
+
+    providers = []
+    for name, entry in sorted(FEDERATION_REGISTRY.items()):
+        spec = entry.get("spec", {})
+        kind = str(spec.get("provider", name))
+        providers.append(
+            SignInProvider(
+                name=name,
+                provider=kind,
+                description=entry.get("metadata", {}).get("description"),
+                issuer=str(spec["issuer"]).rstrip("/")
+                if kind == "tuvl" and spec.get("issuer")
+                else None,
+            )
+        )
+    return SignInOptions(password=local_login_mode(), providers=providers)
+
+
 @router.get(
     "/oauth/{provider}/start",
     summary="Redirect to an OAuth2 provider for federated login",
