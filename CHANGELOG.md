@@ -69,6 +69,12 @@ release below is the current one.
   any other problem in it does. `tuvl lint project` names such a file. An `OIDCClient` file already refused these
   values; it now takes the text forms too. (ISS-0384)
 
+### Security
+
+- **`tuvl-insight` needs `pypdf>=7.2.0`.** An advisory against 6.21.4, the floor before, lets a crafted PDF take a
+  large amount of memory while it is read, which `tuvl import idea` does with a PDF idea; 7.2.0 fixes it. `uv.lock`
+  resolves `pypdf` 7.4.2. (ISS-0394)
+
 ## [2.3.0-beta.3] — 2026-12-21
 
 **The third beta of 2.3.0: `tuvl publish`, to send a release to a host's version store from CI without deploying it.**
