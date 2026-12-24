@@ -26,6 +26,10 @@ release below is the current one.
   browser straight to it, without the sign-in form; a live single sign-on session still answers first, and a name
   the IAM does not offer is ignored.
 - `GET /auth/admin/oidc/clients` shows each client's `sign_in_page`.
+- **`GET /auth/sign-in-options`** (public) tells an application's sign-in page what it may offer: whether the
+  password form is on (`all`, `admins`, `off`) and the federation providers that are on, with the address of a
+  central IAM. A page reads it instead of carrying its own copy of the configuration. No client id and no secret
+  is in it.
 
 ---
 

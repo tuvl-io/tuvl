@@ -495,3 +495,36 @@ def test_tuvl_only_fields_on_another_provider() -> None:
         "spec": {"provider": "google", "client_id": "x", "client_secret": "y", "sync_roles": True},
     }
     assert any("provider: tuvl" in p for p in provider_problems(doc))
+
+
+# ── what the application's sign-in page may offer ─────────────────────────────
+
+
+async def test_the_sign_in_page_learns_its_options_from_the_application(world: World) -> None:
+    alone = await world.module.get("/auth/sign-in-options")
+    assert alone.status_code == 200 and alone.json() == {"password": "all", "providers": []}
+
+    FEDERATION_REGISTRY["central"] = federation()
+    FEDERATION_REGISTRY["google"] = {
+        "metadata": {"name": "google", "description": "Google"},
+        "spec": {"provider": "google", "client_id": "cid", "client_secret": "never-shown"},
+    }
+    told = await world.module.get("/auth/sign-in-options")
+    assert told.json() == {
+        "password": "off",
+        "providers": [
+            {
+                "name": "central",
+                "provider": "tuvl",
+                "description": FEDERATION_REGISTRY["central"]
+                .get("metadata", {})
+                .get("description"),
+                "issuer": ISSUER,
+            },
+            {"name": "google", "provider": "google", "description": "Google", "issuer": None},
+        ],
+    }
+    assert SECRET not in told.text and "never-shown" not in told.text and "cid" not in told.text
+
+    FEDERATION_REGISTRY["central"]["spec"]["local_login"] = "admins"
+    assert (await world.module.get("/auth/sign-in-options")).json()["password"] == "admins"

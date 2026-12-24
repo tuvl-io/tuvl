@@ -11,6 +11,7 @@
  "GET /auth/oauth/{provider}/callback": "oauth_callback",
  "GET /auth/oauth/{provider}/logout": "oauth_logout",
  "GET /auth/oauth/{provider}/start": "oauth_start",
+ "GET /auth/sign-in-options": "sign_in_options",
  "GET /health": "health",
  "GET /ready": "ready",
  "GET /registry": "registry",

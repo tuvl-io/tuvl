@@ -145,6 +145,7 @@ On success the handler loads the user's roles and the distinct union of their sc
 | `GET /auth/me` | Verifies the calling token; returns `user_id`, `groups` and `scopes` from it, and the user's `email`, `first_name`, `last_name`, `federated_provider` and `created_at` from the directory (`null` when the subject is not an IAM user). |
 | `POST /auth/refresh` | Re-checks the user is active (and, for a user signed in through a central tuvl IAM, refreshes there first: `401` when it no longer vouches for them, `503` when it is unreachable), revokes the old token, mints a fresh one. |
 | `POST /auth/logout` | Revokes the current token (204). |
+| `GET /auth/sign-in-options` | Public. What the application's sign-in page may offer: `password` (`all`, or with a central tuvl IAM `admins` or `off`) and `providers`, the federation providers that are on, each with `name` (the `{provider}` of `/auth/oauth/{provider}/start`), `provider` (its kind), `description` and, for a central tuvl IAM, `issuer`. No client id and no secret. |
 
 **Ending a user's sessions.** Tokens carry their issue time (`iat`, ms). When a user's access
 shrinks — deactivated, password changed, deleted, a role taken away, or a role they hold deleted or
