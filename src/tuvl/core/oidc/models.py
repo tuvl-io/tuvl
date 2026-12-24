@@ -125,6 +125,32 @@ class OIDCRoleGrant(SQLModel, table=True):
     app_role: str = Field(primary_key=True)
 
 
+class OIDCInvitation(SQLModel, table=True):
+    """An invitation the provider delivers itself: who it is for, who asked, until when its link works.
+    The link's token is made when the delivery workflow takes it and is never stored here. A row outlives
+    its user, so a client cannot reset its hourly count by removing the people it made."""
+
+    __tablename__ = "tuvl_system_oidc_invitations"
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    #: ``None``: a client asked for an address that was taken. Nothing is sent; the row uses one of
+    #: the client's hour, so the answer cannot be used to ask about addresses without end.
+    user_id: uuid.UUID | None = Field(default=None, index=True)
+    #: the client that asked; ``None``: an administrator
+    client_id: str | None = Field(default=None, index=True)
+    created_at: datetime.datetime = Field(
+        default_factory=_now, sa_column=sa.Column(sa.DateTime, nullable=False, index=True)
+    )
+    expires_at: datetime.datetime = Field(sa_column=sa.Column(sa.DateTime, nullable=False))
+    #: when the delivery workflow's run was queued, and when its agent took the link
+    started_at: datetime.datetime | None = Field(
+        default=None, sa_column=sa.Column(sa.DateTime, nullable=True)
+    )
+    taken_at: datetime.datetime | None = Field(
+        default=None, sa_column=sa.Column(sa.DateTime, nullable=True)
+    )
+
+
 # ── A module signed in through a tuvl provider ────────────────────────────────
 
 
@@ -162,5 +188,6 @@ PROVIDER_TABLES: tuple[Any, ...] = (
     OIDCAppRole,
     OIDCUserAppRole,
     OIDCRoleGrant,
+    OIDCInvitation,
 )
 CLIENT_TABLES: tuple[Any, ...] = (OIDCLink, OIDCManagedRole)

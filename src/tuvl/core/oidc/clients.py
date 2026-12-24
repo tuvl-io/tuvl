@@ -5,7 +5,7 @@ version: v1
 metadata:
   name: hr                      # the client_id, and the namespace of the roles it publishes
   description: HR module        # optional; shown on the sign-in page
-enabled: true                   # optional
+enabled: true                   # optional; ${HR_ENABLED:true} is read when the file loads
 spec:
   client_secret: ${HR_CLIENT_SECRET}
   redirect_uris:
@@ -14,6 +14,12 @@ spec:
     - https://hr.corp.example/
   id_token_alg: RS256           # RS256 (default, what most libraries expect) or EdDSA
   refresh_tokens: true          # optional, default true
+  require_role: false           # optional; true refuses a user who holds none of this client's roles
+  directory:                    # optional; without it the client changes nothing at the provider
+    create_users: true          # may create a person and have them invited (POST /oidc/users)
+    roles: [employee]           # of the roles it published, the ones it may give and take
+    denied_email_domains: [corp.example]   # it never creates an address there (or in a subdomain)
+    max_invitations_per_hour: 60           # default 60
 """
 
 from __future__ import annotations
@@ -24,6 +30,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
+from tuvl.core.auth.schemas import SCOPE_NAME_RE
 from tuvl.core.logger import logger
 
 KIND = "OIDCClient"
@@ -37,10 +44,35 @@ _SPEC_FIELDS = frozenset(
         "post_logout_redirect_uris",
         "id_token_alg",
         "refresh_tokens",
+        "require_role",
+        "directory",
     }
+)
+_DIRECTORY_FIELDS = frozenset(
+    {"create_users", "roles", "denied_email_domains", "max_invitations_per_hour"}
 )
 _LOCAL_HTTP_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _MIN_SECRET = 16
+_ROLE_NAME_MAX = 128
+_DOMAIN_RE = re.compile(
+    r"^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$"
+)
+DEFAULT_INVITATIONS_PER_HOUR = 60
+_MAX_INVITATIONS_PER_HOUR = 10_000
+
+
+@dataclass(frozen=True)
+class Directory:
+    """What a client may do to the provider's people (``spec.directory``): nothing, without the block."""
+
+    create_users: bool = False
+    roles: frozenset[str] = frozenset()
+    denied_email_domains: tuple[str, ...] = ()
+    max_invitations_per_hour: int = DEFAULT_INVITATIONS_PER_HOUR
+
+    def denies(self, email: str) -> bool:
+        domain = email.rpartition("@")[2].lower()
+        return any(domain == d or domain.endswith("." + d) for d in self.denied_email_domains)
 
 
 @dataclass(frozen=True)
@@ -52,6 +84,8 @@ class OIDCClient:
     id_token_alg: str
     refresh_tokens: bool
     description: str | None = None
+    require_role: bool = False
+    directory: Directory = Directory()
 
     def secret_matches(self, given: str) -> bool:
         return hmac.compare_digest(self.secret.encode(), given.encode())
@@ -76,8 +110,79 @@ def _is_redirect(url: Any) -> bool:
     return parts.scheme == "http" and parts.hostname in _LOCAL_HTTP_HOSTS
 
 
-def client_problems(data: Any) -> list[str]:
-    """What is wrong with an ``OIDCClient`` document, one sentence each (empty: usable)."""
+def _awaits_a_variable(url: Any) -> bool:
+    """*url* as written holds a ``${VAR}``: its value is read, and checked, when the document loads. What
+    no value can mend, a fragment or a space outside the reference, is refused as written."""
+    from tuvl.core.auth.federation_loader import _ENV_PATTERN
+
+    if not isinstance(url, str) or not _ENV_PATTERN.search(url):
+        return False
+    rest = _ENV_PATTERN.sub("", url)
+    return "#" not in rest and not any(c.isspace() for c in rest)
+
+
+def _directory_problems(block: Any) -> list[str]:
+    if not isinstance(block, dict):
+        return ["spec.directory must be a mapping"]
+    problems: list[str] = []
+    unknown = sorted(set(block) - _DIRECTORY_FIELDS)
+    if unknown:
+        problems.append(f"unknown spec.directory field(s): {', '.join(unknown)}")
+    if "create_users" in block and not isinstance(block["create_users"], bool):
+        problems.append("spec.directory.create_users must be true or false")
+    roles = block.get("roles", [])
+    if (
+        not isinstance(roles, list)
+        or len(set(map(str, roles))) != len(roles)
+        or not all(
+            isinstance(r, str) and len(r) <= _ROLE_NAME_MAX and SCOPE_NAME_RE.fullmatch(r)
+            for r in roles
+        )
+    ):
+        problems.append(
+            "spec.directory.roles must list role names (letters, digits and _ : . - /), each once"
+        )
+    domains = block.get("denied_email_domains", [])
+    if not isinstance(domains, list) or not all(
+        isinstance(d, str) and _DOMAIN_RE.fullmatch(d.strip().lower()) for d in domains
+    ):
+        problems.append("spec.directory.denied_email_domains must list domain names (corp.example)")
+    limit = block.get("max_invitations_per_hour", DEFAULT_INVITATIONS_PER_HOUR)
+    if (
+        isinstance(limit, bool)
+        or not isinstance(limit, int)
+        or not 1 <= limit <= _MAX_INVITATIONS_PER_HOUR
+    ):
+        problems.append(
+            f"spec.directory.max_invitations_per_hour must be a whole number from 1 to {_MAX_INVITATIONS_PER_HOUR}"
+        )
+    return problems
+
+
+def _directory(block: dict[str, Any] | None) -> Directory:
+    if not block:
+        return Directory()
+    return Directory(
+        create_users=block.get("create_users", False),
+        roles=frozenset(block.get("roles", [])),
+        denied_email_domains=tuple(
+            d.strip().lower() for d in block.get("denied_email_domains", [])
+        ),
+        max_invitations_per_hour=block.get(
+            "max_invitations_per_hour", DEFAULT_INVITATIONS_PER_HOUR
+        ),
+    )
+
+
+def client_problems(data: Any, *, as_written: bool = False) -> list[str]:
+    """What is wrong with an ``OIDCClient`` document, one sentence each (empty: usable). *as_written* is
+    the document before its ``${VAR}`` references are read: ``enabled`` or an address given with one is
+    checked at load."""
+    from tuvl.core.auth.federation_loader import enabled_problem
+
+    def address(url: Any) -> bool:
+        return _is_redirect(url) or (as_written and _awaits_a_variable(url))
+
     if not isinstance(data, dict):
         return ["the document must be a mapping"]
     problems: list[str] = []
@@ -91,8 +196,8 @@ def client_problems(data: Any) -> list[str]:
             "metadata.name (the client_id) must be lowercase letters, digits, '_' or '-', "
             "starting with a letter"
         )
-    if "enabled" in data and not isinstance(data["enabled"], bool):
-        problems.append("enabled must be true or false")
+    if "enabled" in data and (problem := enabled_problem(data["enabled"], as_written=as_written)):
+        problems.append(problem)
     spec = data.get("spec")
     if not isinstance(spec, dict):
         return [*problems, "spec must be a mapping"]
@@ -105,33 +210,36 @@ def client_problems(data: Any) -> list[str]:
             f"spec.client_secret must be at least {_MIN_SECRET} characters (use a ${{VAR}})"
         )
     uris = spec.get("redirect_uris")
-    if not isinstance(uris, list) or not uris or not all(_is_redirect(u) for u in uris):
+    if not isinstance(uris, list) or not uris or not all(address(u) for u in uris):
         problems.append(
             "spec.redirect_uris must list https:// addresses (http only for localhost), "
             "without a fragment"
         )
     logout = spec.get("post_logout_redirect_uris", [])
-    if not isinstance(logout, list) or not all(_is_redirect(u) for u in logout):
+    if not isinstance(logout, list) or not all(address(u) for u in logout):
         problems.append("spec.post_logout_redirect_uris must list https:// addresses")
     if spec.get("id_token_alg", "RS256") not in ID_TOKEN_ALGS:
         problems.append(f"spec.id_token_alg must be one of {', '.join(ID_TOKEN_ALGS)}")
-    if "refresh_tokens" in spec and not isinstance(spec["refresh_tokens"], bool):
-        problems.append("spec.refresh_tokens must be true or false")
+    for key in ("refresh_tokens", "require_role"):
+        if key in spec and not isinstance(spec[key], bool):
+            problems.append(f"spec.{key} must be true or false")
+    if spec.get("directory") is not None:
+        problems += _directory_problems(spec["directory"])
     return problems
 
 
 def register_client_from_dict(data: dict[str, Any], filename: str = "<unknown>") -> None:
     """Register one ``OIDCClient`` document; a broken one is logged and left out."""
-    from tuvl.core.auth.federation_loader import _resolve_env
+    from tuvl.core.auth.federation_loader import _resolve_env, read_enabled
 
     if not isinstance(data, dict) or data.get("kind") != KIND:
         return
-    if data.get("enabled", True) is False:
-        logger.info("oidc.client.disabled", file=filename)
-        return
     try:
+        if not read_enabled(data):
+            logger.info("oidc.client.disabled", file=filename)
+            return
         resolved = _resolve_env(data)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         logger.error("oidc.client.refused", file=filename, problems=[str(exc)])
         return
     problems = client_problems(resolved)
@@ -153,5 +261,7 @@ def register_client_from_dict(data: dict[str, Any], filename: str = "<unknown>")
         id_token_alg=spec.get("id_token_alg", "RS256"),
         refresh_tokens=spec.get("refresh_tokens", True),
         description=resolved["metadata"].get("description"),
+        require_role=spec.get("require_role", False),
+        directory=_directory(spec.get("directory")),
     )
     logger.info("oidc.client.loaded", client_id=client_id)

@@ -65,6 +65,13 @@ class IAMUser(SQLModel, table=True):
         sa_column=sa.Column(sa.DateTime, default=datetime.datetime.utcnow, nullable=False),
     )
 
+    #: When a sign-in last completed (a password, or a provider's answer); a token refresh is not one.
+    last_sign_in_at: datetime.datetime | None = Field(
+        default=None, sa_column=sa.Column(sa.DateTime, nullable=True)
+    )
+    #: The OpenID client that made the account through ``POST /oidc/users``; ``None``: anyone else.
+    created_by_client: str | None = Field(default=None)
+
     # Federation fields — set when the account was created via OAuth2.
     federated_provider: str | None = Field(default=None)
     federated_sub: str | None = Field(default=None)

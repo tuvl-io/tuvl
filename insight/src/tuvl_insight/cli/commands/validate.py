@@ -771,7 +771,7 @@ def _validate_oidc_clients(files: list[Path], project_dir: Path, result: Validat
         if isinstance(spec, dict) and "${" in str(spec.get("client_secret", "")):
             # the value arrives from the environment; only its length can be judged then
             checked["spec"] = {**spec, "client_secret": "x" * 16}
-        for problem in client_problems(checked):
+        for problem in client_problems(checked, as_written=True):
             result.error(label, problem)
         name = (data.get("metadata") or {}).get("name")
         if isinstance(name, str):

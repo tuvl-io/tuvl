@@ -62,6 +62,12 @@ ENGINE_CATALOG: dict[str, EnvVar] = dict(
             default="production",
         ),
         _v(
+            "APP_NAME",
+            "The application's name: the title of its API, the answer at `/` and the heading of the "
+            "OpenID provider's sign-in pages.",
+            default="tuvl",
+        ),
+        _v(
             "TUVL_SIGNING_KEY",
             "Ed25519 private key (64 hex characters) that signs access tokens. Make one with `tuvl generate key`.",
             secret=True,
@@ -304,6 +310,22 @@ ENGINE_CATALOG: dict[str, EnvVar] = dict(
             "TUVL_OIDC_REFRESH_TOKEN_DAYS",
             "Most days a refresh token lives; it also ends with the provider session.",
             default="14",
+            group="iam",
+        ),
+        _v(
+            "TUVL_OIDC_INVITE_WORKFLOW",
+            "The workflow of this project that sends a set-password link to a user a client or an "
+            "administrator has invited; unset: clients cannot create users.",
+            group="iam",
+        ),
+        _v(
+            "TUVL_OIDC_HELP_TEXT",
+            "One line under the provider's sign-in form, such as whom to ask for access.",
+            group="iam",
+        ),
+        _v(
+            "TUVL_OIDC_HELP_URL",
+            "An https address the help line of the sign-in form links to.",
             group="iam",
         ),
     ]

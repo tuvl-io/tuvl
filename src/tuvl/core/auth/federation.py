@@ -399,6 +399,7 @@ async def _federated_user(
 
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Account is disabled.")
+    await iam_service.note_sign_in(session, user)
     return user
 
 
@@ -466,25 +467,16 @@ async def oauth_start(
     return response
 
 
-@router.get(
-    "/oauth/{provider}/callback",
-    response_model=TokenResponse,
-    summary="Handle OAuth2 provider callback and return an access token",
-)
-async def oauth_callback(
+async def _signed_in(
     provider: str,
     code: str,
     state: str,
+    payload: dict[str, Any],
     request: Request,
-    response: Response,
-    session: IamSession,
-) -> TokenResponse | RedirectResponse:
-    """Exchange authorization code for user profile, upsert the IAM user,
-    and return an access token with the same claims as a password-grant token.
-    """
-    payload = await oauth_state_store.consume_state(state, provider, session=session)
-    if payload is None:
-        raise HTTPException(status_code=400, detail="Invalid or expired OAuth state.")
+    session: AsyncSession,
+) -> tuple[IAMUser, str | None, int | None]:
+    """The user a provider's answer signs in, then the provider and the seconds its session may last
+    (both ``None`` unless it is a tuvl provider). ``HTTPException`` for every refusal."""
     if settings.tuvl_oauth_state_cookie and not hmac.compare_digest(
         request.cookies.get(STATE_COOKIE, ""), _state_binding(state)
     ):
@@ -516,20 +508,52 @@ async def oauth_callback(
     if not access_token:
         raise HTTPException(status_code=502, detail="Provider returned no access_token.")
 
-    idp: str | None = None
-    max_ttl: int | None = None
     if _provider_type(provider) == "tuvl":
         from tuvl.core.oidc.connector import token_seconds
 
         user = await _tuvl_provider_user(provider, urls, token_data, payload, session)
         # the session is the provider's: it lasts as long as its answer, and a refresh asks again
-        idp, max_ttl = provider, token_seconds(token_data)
-    else:
-        user = await _federated_user(provider, urls, access_token, session)
-    if payload.get("continue"):
+        return user, provider, token_seconds(token_data)
+    return await _federated_user(provider, urls, access_token, session), None, None
+
+
+@router.get(
+    "/oauth/{provider}/callback",
+    response_model=TokenResponse,
+    summary="Handle OAuth2 provider callback and return an access token",
+)
+async def oauth_callback(
+    provider: str,
+    code: str,
+    state: str,
+    request: Request,
+    response: Response,
+    session: IamSession,
+) -> TokenResponse | Response:
+    """Exchange authorization code for user profile, upsert the IAM user,
+    and return an access token with the same claims as a password-grant token.
+
+    A sign-in that left this engine's own OpenID sign-in page (``continue``) goes back to the authorization
+    request it interrupted, or to a page when it is refused.
+    """
+    payload = await oauth_state_store.consume_state(state, provider, session=session)
+    if payload is None:
+        raise HTTPException(status_code=400, detail="Invalid or expired OAuth state.")
+    resume = payload.get("continue")
+    try:
+        user, idp, max_ttl = await _signed_in(provider, code, state, payload, request, session)
+    except HTTPException as exc:
+        if not resume:
+            raise
+        from tuvl.core.oidc.router import federated_sign_in_refused
+
+        refused = federated_sign_in_refused(str(resume), str(exc.detail), exc.status_code)
+        refused.delete_cookie(STATE_COOKIE, path=_state_cookie_path())
+        return refused
+    if resume:
         from tuvl.core.oidc.router import start_federated_session
 
-        redirect = await start_federated_session(user, session, str(payload["continue"]))
+        redirect = await start_federated_session(user, session, str(resume))
         redirect.delete_cookie(STATE_COOKIE, path=_state_cookie_path())
         return redirect
     tuvl_token = await iam_service.build_token_for_user(session, user, idp=idp, max_ttl=max_ttl)

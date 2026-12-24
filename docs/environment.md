@@ -33,10 +33,10 @@ resolution is the engine's own: the real environment, then `.env`, then the decl
 Knobs that `.tuvl/system.yaml` already holds (`spec.api.*`) stay there; the manifest describes a variable, it
 does not replace a setting.
 
-The engine's own variables (about fifty, among them `TUVL_ENV`, `TUVL_SIGNING_KEY`, `POSTGRES_*`,
+The engine's own variables (about sixty, among them `TUVL_ENV`, `APP_NAME`, `TUVL_SIGNING_KEY`, `POSTGRES_*`,
 `TUVL_CORS_ORIGINS`, the first-boot `TUVL_BOOTSTRAP_ADMIN_*` and the OpenID provider's `TUVL_OIDC_*`, of which
 `TUVL_OIDC_RSA_KEY` is secret) are built in, with a description and whether they are secret, so you declare only
-your own.
+your own. You may still declare one of them, for example as `required`, so that a deployment asks for it.
 
 ## What the project is checked against
 

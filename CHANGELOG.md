@@ -10,6 +10,82 @@ release below is the current one.
 
 ---
 
+## [2.3.0-beta.4] — 2026-12-24
+
+**The fourth beta of 2.3.0: a client of the OpenID provider can create, invite and manage its own users.** `tuvl` and
+`tuvl-insight` release together as `2.3.0b4`. Install it by pinning both packages (a plain `pip install tuvl` keeps
+2.2.0). Everything in [2.3.0-beta.3](#230-beta3--2026-12-21), [2.3.0-beta.2](#230-beta2--2026-12-21) and
+[2.3.0-beta.1](#230-beta1--2026-12-11) still applies, and the notes on upgrading from 2.2.0 hold unchanged.
+
+```bash
+uv tool install "tuvl[standard]==2.3.0b4"         # the CLI and Insight
+pip install "tuvl[standard]==2.3.0b4"             # or into an environment
+pip install "tuvl==2.3.0b4"                       # the production engine only
+```
+
+**Read before upgrading from 2.3.0b3:** a `FederationProvider` file whose `enabled` is neither `true` nor `false` no
+longer loads (see *Changed*). Nothing to run for the database: at start the engine adds `last_sign_in_at` and
+`created_by_client` to `tuvl_system_iam_users` and creates `tuvl_system_oidc_invitations`.
+
+### Added
+
+- **A client of the OpenID provider can create and invite its own users.** A `directory` block in an `OIDCClient`
+  document (`create_users`, `roles`, `denied_email_domains`, `max_invitations_per_hour`) opens six routes under
+  `/oidc/users` to that client, with its client credentials: create a user without a password, read one, invite again,
+  remove one who has not signed in yet, give and take the client's own roles. A client reaches the users it created
+  and the users who hold one of its roles, and no others. An address that exists is never adopted (`409`), no route
+  lists users, and a client without the block may do nothing. See
+  [users an application creates](docs/sso.md#users-an-application-creates). (ISS-0384)
+- **The provider delivers invitations itself.** `TUVL_OIDC_INVITE_WORKFLOW` names a workflow of the provider's project.
+  Each invitation queues one run of it with the invitation's id, and the workflow's code agent takes the set-password
+  link with the new `tuvl.iam.take_invitation`. The link is made at that moment, so no client, no answer, no stored
+  run input and no log line of the engine holds its token. `POST /auth/admin/users/{id}/invite` takes
+  `{"deliver": true}` to send an administrator's link the same way. See
+  [delivering invitations](docs/sso.md#delivering-invitations). (ISS-0384)
+- **`require_role` on an `OIDCClient`.** The provider turns away a signed-in user who holds none of the client's
+  roles: a page at sign-in (`access_denied` for `prompt=none`) and `invalid_grant` at the token endpoint, so a user
+  whose last role is taken is out at the application's next refresh. (ISS-0384)
+- **`enabled` of a `FederationProvider` or an `OIDCClient` can come from the environment**, as in
+  `enabled: ${CENTRAL_SIGN_IN:false}`. It is read before the rest of the file, so a deployment where the document is
+  off needs none of its other variables, and with the default `false` a bundle lists those as not required.
+  Insight's federation form shows such a switch and keeps it on save. (ISS-0384)
+- **More for an administrator of the provider.** A user's answer carries `sign_in`, `created_at`, `last_sign_in_at`,
+  `created_by_client` and `password_link_expires_at`. `GET /auth/admin/users` takes `q`, `state` and `client`, and
+  answers `X-Total-Count` with `limit`. `GET /auth/admin/oidc/clients` adds `people`, `require_role` and `directory`.
+  `GET` and `DELETE /auth/admin/oidc/users/{id}/sessions` list and end a user's single sign-on sessions while the
+  account stays active. `TUVL_OIDC_HELP_TEXT` and `TUVL_OIDC_HELP_URL` put a help line under the sign-in form.
+  (ISS-0384)
+
+### Fixed
+
+- **A sign-in the provider refuses after one of its own federation providers is a page.** A person who chose
+  "Continue with ..." on the provider's sign-in page and was turned away on the way back (an address outside
+  `allowed_domains`, an account that is switched off, a federation provider that did not answer) got the JSON error
+  in the browser. The answer is now a page with the same status and sentence and a link back to the sign-in page.
+  Outside a sign-in at the provider the callback answers JSON as before. (ISS-0392)
+- **`tuvl lint project` takes a `${VAR}` in an address of an `OIDCClient`.** `redirect_uris` and
+  `post_logout_redirect_uris` could hold a reference when the file loads, but lint refused the file as written, so
+  one file could not serve several deployments and pass the gate. Lint now leaves the value to the load, which checks
+  it as before. A fragment or a space outside the reference is still refused as written. (ISS-0392)
+- **`APP_NAME` is listed as one of the engine's variables.** The engine reads it (the API's title, the answer at `/`,
+  the heading of the provider's sign-in pages) but did not list it, so a project that declared it in its `EnvConfig`
+  got V047 and failed `tuvl lint project --strict`. (ISS-0392)
+
+### Changed
+
+- **A `FederationProvider` file is refused when its `enabled` is not `true` or `false`.** Before, such a file loaded
+  with the provider on for every value except the boolean `false`, so `enabled: "false"` in quotes left it on. The
+  text `true` or `false` (any case) is now read as written. Anything else (a number, an empty value, other text)
+  refuses the file with `auth.federation.provider_refused`, and a refused `provider: tuvl` file stops the start, as
+  any other problem in it does. `tuvl lint project` names such a file. An `OIDCClient` file already refused these
+  values; it now takes the text forms too. (ISS-0384)
+
+### Security
+
+- **`tuvl-insight` needs `pypdf>=7.2.0`.** An advisory against 6.21.4, the floor before, lets a crafted PDF take a
+  large amount of memory while it is read, which `tuvl import idea` does with a PDF idea; 7.2.0 fixes it. `uv.lock`
+  resolves `pypdf` 7.4.2. (ISS-0394)
+
 ## [2.3.0-beta.3] — 2026-12-21
 
 **The third beta of 2.3.0: `tuvl publish`, to send a release to a host's version store from CI without deploying it.**

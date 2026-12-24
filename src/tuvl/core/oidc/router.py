@@ -10,13 +10,15 @@ import binascii
 import datetime
 import hmac
 import secrets
+import uuid
 from typing import Annotated, Any
-from urllib.parse import unquote, urlencode
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit
 
 import jwt
 from fastapi import APIRouter, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, RedirectResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from tuvl.core.auth import iam_service
@@ -24,8 +26,9 @@ from tuvl.core.auth.iam_service import AuthenticationError, ThrottledError
 from tuvl.core.auth.router import IamSession
 from tuvl.core.auth.schemas import SCOPE_NAME_RE
 from tuvl.core.logger import logger
-from tuvl.core.oidc import pages, service
+from tuvl.core.oidc import directory, pages, service
 from tuvl.core.oidc.clients import CLIENT_REGISTRY, OIDCClient
+from tuvl.core.oidc.directory import DirectoryError
 from tuvl.core.oidc.service import OAuthError
 
 router = APIRouter(tags=["oidc"])
@@ -205,9 +208,34 @@ def _login_form(
     return response
 
 
+_NO_ROLE = OAuthError("access_denied", "the user holds no role of this application")
+
+
+async def _no_role(
+    db: AsyncSession, client: OIDCClient, session: Any, params: dict[str, str]
+) -> Response:
+    """The answer to a signed-in user a ``require_role`` client turns away: no code is issued."""
+    logger.warning(
+        "oidc.authorize.no_role", client_id=client.client_id, user_id=str(session.user_id)
+    )
+    if "none" in (params.get("prompt") or "").split():
+        return _error_redirect(params["redirect_uri"], params.get("state"), _NO_ROLE)
+    user = await iam_service.get_user_by_id(db, session.user_id)
+    again = "/oidc/authorize?" + urlencode(
+        {**{k: v for k, v in params.items() if k in REQUEST_FIELDS}, "prompt": "login"}
+    )
+    return pages.no_access_page(
+        client_name=client.description or client.client_id,
+        email=user.email if user else "",
+        sign_in_again=again,
+    )
+
+
 async def _finish(
     db: AsyncSession, client: OIDCClient, session: Any, params: dict[str, str], scope: str
-) -> RedirectResponse:
+) -> Response:
+    if await service.turned_away(db, client, session.user_id):
+        return await _no_role(db, client, session, params)
     code = await service.issue_code(
         db,
         client=client,
@@ -290,6 +318,7 @@ async def login(request: Request, db: IamSession) -> Response:
         return _login_form(
             params, client, email=email, error="Incorrect email or password.", status=401
         )
+    await iam_service.note_sign_in(db, user)
     cookie, session = await service.start_session(db, user)
     response = await _finish(db, client, session, params, scope)
     _set_sso_cookie(response, cookie)
@@ -307,6 +336,15 @@ async def start_federated_session(user: Any, db: AsyncSession, resume: str) -> R
     response = RedirectResponse(resume, status_code=303, headers=_NO_STORE)
     _set_sso_cookie(response, cookie)
     return response
+
+
+def federated_sign_in_refused(resume: str, message: str, status: int) -> Response:
+    """The answer when a sign-in through one of this provider's own federation providers is refused: the
+    browser left the sign-in page, so it gets a page. Its link asks for the sign-in page again
+    (``prompt=login``), or a session the browser still holds would answer in its place."""
+    fields = {k: v for k, v in parse_qsl(urlsplit(resume).query) if k in REQUEST_FIELDS}
+    again = "/oidc/authorize?" + urlencode({**fields, "prompt": "login"})
+    return pages.refused_page(message, sign_in_again=again, status=status)
 
 
 # ── Token ─────────────────────────────────────────────────────────────────────
@@ -377,6 +415,14 @@ async def token(request: Request, db: IamSession) -> JSONResponse:
             )
         else:
             raise OAuthError("unsupported_grant_type", "use authorization_code or refresh_token")
+        if await service.turned_away(db, client, grant.user.id):
+            # the answer an ended session gets: the application signs the user out
+            if grant.family:
+                await service._revoke_family(db, grant.family)
+            logger.warning(
+                "oidc.token.no_role", client_id=client.client_id, user_id=str(grant.user.id)
+            )
+            raise OAuthError("invalid_grant", _NO_ROLE.description)
         body = await service.issue_tokens(db, grant)
     except OAuthError as exc:
         return _oauth_error(exc)
@@ -511,3 +557,191 @@ async def publish_roles(request: Request, db: IamSession) -> JSONResponse:
         db, client.client_id, [r.model_dump() for r in body.roles]
     )
     return JSONResponse({"client_id": client.client_id, **result})
+
+
+# ── A client creates its own users and gives its own roles ────────────────────
+
+_TTL = Field(
+    default=iam_service.PASSWORD_TOKEN_DEFAULT_HOURS, ge=1, le=iam_service.PASSWORD_TOKEN_MAX_HOURS
+)
+_REFUSALS = {
+    403: "forbidden",
+    404: "not_found",
+    409: "conflict",
+    415: "unsupported_media_type",
+    422: "invalid_request",
+    429: "too_many_requests",
+    503: "temporarily_unavailable",
+}
+
+
+class NewUserRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: str = Field(max_length=254)
+    first_name: str | None = Field(default=None, max_length=directory.NAME_MAX)
+    last_name: str | None = Field(default=None, max_length=directory.NAME_MAX)
+    roles: list[Annotated[str, Field(max_length=128)]] = Field(default_factory=list, max_length=50)
+    invite_ttl_hours: int = _TTL
+
+
+class InviteAgainRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    invite_ttl_hours: int = _TTL
+
+
+def _refused(client: OIDCClient, exc: DirectoryError, user_id: str | None = None) -> JSONResponse:
+    logger.warning(
+        "oidc.directory.refused",
+        client_id=client.client_id,
+        user_id=user_id,
+        status=exc.status,
+        reason=exc.detail,
+    )
+    headers = dict(_NO_STORE)
+    if exc.retry_after is not None:
+        headers["Retry-After"] = str(exc.retry_after)
+    return JSONResponse(
+        {"error": _REFUSALS.get(exc.status, "error"), "error_description": exc.detail},
+        status_code=exc.status,
+        headers=headers,
+    )
+
+
+async def _body[T: BaseModel](request: Request, model: type[T]) -> T:
+    raw = await request.body()
+    kind = request.headers.get("content-type", "").partition(";")[0].strip().lower()
+    if raw and kind != "application/json":
+        # a form posted from a page in a browser cannot say application/json
+        raise DirectoryError(415, "send the body as application/json")
+    try:
+        return model.model_validate_json(raw or b"{}")
+    except ValidationError as exc:
+        # the field and the rule only: pydantic's own text repeats the value that was sent
+        problems = "; ".join(
+            f"{'.'.join(str(part) for part in e['loc']) or 'body'}: {e['msg']}"
+            for e in exc.errors()[:5]
+        )
+        raise DirectoryError(422, problems) from exc
+
+
+def _user_id(value: str) -> uuid.UUID:
+    try:
+        return uuid.UUID(value)
+    except ValueError:
+        raise DirectoryError(404, "User not found.") from None
+
+
+def _person(person: dict[str, Any], status: int = 200) -> JSONResponse:
+    return JSONResponse(jsonable_encoder(person), status_code=status, headers=_NO_STORE)
+
+
+def _done() -> Response:
+    return Response(status_code=204, headers=_NO_STORE)
+
+
+@router.post("/oidc/users", summary="A client application creates a user and has them invited")
+async def create_client_user(request: Request, db: IamSession) -> Response:
+    try:
+        client = _authenticate_client(request, {})
+    except OAuthError as exc:
+        return _oauth_error(exc)
+    try:
+        body = await _body(request, NewUserRequest)
+        user, created = await directory.create_person(
+            db,
+            client,
+            email=body.email,
+            first_name=body.first_name,
+            last_name=body.last_name,
+            roles=body.roles,
+            ttl_hours=body.invite_ttl_hours,
+        )
+        return _person(await directory.describe(db, client, user), 201 if created else 200)
+    except DirectoryError as exc:
+        return _refused(client, exc)
+
+
+@router.get("/oidc/users/{user_id}", summary="A user a client application made or gave a role")
+async def get_client_user(user_id: str, request: Request, db: IamSession) -> Response:
+    try:
+        client = _authenticate_client(request, {})
+    except OAuthError as exc:
+        return _oauth_error(exc)
+    try:
+        user = await directory.visible(db, client, _user_id(user_id))
+        return _person(await directory.describe(db, client, user))
+    except DirectoryError as exc:
+        return _refused(client, exc, user_id[:64])
+
+
+@router.post(
+    "/oidc/users/{user_id}/invite",
+    summary="A client application has a user it made invited again",
+)
+async def invite_client_user(user_id: str, request: Request, db: IamSession) -> Response:
+    try:
+        client = _authenticate_client(request, {})
+    except OAuthError as exc:
+        return _oauth_error(exc)
+    try:
+        body = await _body(request, InviteAgainRequest)
+        invitation = await directory.invite_again(
+            db, client, _user_id(user_id), body.invite_ttl_hours
+        )
+        return _person(
+            {
+                "id": invitation.user_id,
+                "state": "invited",
+                "invite_expires_at": invitation.expires_at,
+            }
+        )
+    except DirectoryError as exc:
+        return _refused(client, exc, user_id[:64])
+
+
+@router.delete(
+    "/oidc/users/{user_id}",
+    summary="A client application removes a user it made who has not signed in",
+)
+async def remove_client_user(user_id: str, request: Request, db: IamSession) -> Response:
+    try:
+        client = _authenticate_client(request, {})
+    except OAuthError as exc:
+        return _oauth_error(exc)
+    try:
+        await directory.remove_person(db, client, _user_id(user_id))
+    except DirectoryError as exc:
+        return _refused(client, exc, user_id[:64])
+    return _done()
+
+
+@router.put(
+    "/oidc/users/{user_id}/roles/{role}", summary="A client application gives one of its roles"
+)
+async def give_client_role(user_id: str, role: str, request: Request, db: IamSession) -> Response:
+    try:
+        client = _authenticate_client(request, {})
+    except OAuthError as exc:
+        return _oauth_error(exc)
+    try:
+        await directory.give_role(db, client, _user_id(user_id), role)
+    except DirectoryError as exc:
+        return _refused(client, exc, user_id[:64])
+    return _done()
+
+
+@router.delete(
+    "/oidc/users/{user_id}/roles/{role}", summary="A client application takes one of its roles"
+)
+async def take_client_role(user_id: str, role: str, request: Request, db: IamSession) -> Response:
+    try:
+        client = _authenticate_client(request, {})
+    except OAuthError as exc:
+        return _oauth_error(exc)
+    try:
+        await directory.take_role(db, client, _user_id(user_id), role)
+    except DirectoryError as exc:
+        return _refused(client, exc, user_id[:64])
+    return _done()
