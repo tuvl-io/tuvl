@@ -1760,7 +1760,7 @@ wheels = [
 
 [[package]]
 name = "tuvl"
-version = "2.3.0b3"
+version = "2.3.0b4"
 source = { editable = "." }
 dependencies = [
     { name = "asyncpg" },
@@ -1873,7 +1873,7 @@ dev = [
 
 [[package]]
 name = "tuvl-insight"
-version = "2.3.0b3"
+version = "2.3.0b4"
 source = { editable = "insight" }
 dependencies = [
     { name = "aiosqlite" },
