@@ -27,7 +27,7 @@ from tuvl.core.auth.router import IamSession
 from tuvl.core.auth.schemas import SCOPE_NAME_RE
 from tuvl.core.logger import logger
 from tuvl.core.oidc import directory, pages, service
-from tuvl.core.oidc.clients import CLIENT_REGISTRY, OIDCClient
+from tuvl.core.oidc.clients import CLIENT_REGISTRY, OIDCClient, origin_of
 from tuvl.core.oidc.directory import DirectoryError
 from tuvl.core.oidc.service import OAuthError
 
@@ -162,20 +162,48 @@ def _check_request(params: dict[str, str]) -> str:
     return scope
 
 
-def _provider_links(params: dict[str, str]) -> list[tuple[str, str]]:
-    """Sign-in buttons for this provider's own federation (Google, Microsoft ...)."""
+def _own_providers() -> list[tuple[str, str]]:
+    """This provider's own federation providers (Google, Microsoft ...): name and label."""
     from tuvl.core.auth.federation_loader import FEDERATION_REGISTRY
 
+    return [
+        (name, entry.get("metadata", {}).get("description") or name.capitalize())
+        for name, entry in sorted(FEDERATION_REGISTRY.items())
+        if entry.get("spec", {}).get("provider") != "tuvl"
+    ]
+
+
+def _provider_start(name: str, params: dict[str, str]) -> str:
+    """Where a sign-in through one of this provider's own federation providers starts: it comes back to
+    the authorization request it interrupts."""
     resume = "/oidc/authorize?" + urlencode(
         {k: v for k, v in params.items() if k in REQUEST_FIELDS}
     )
-    links = []
-    for name, entry in sorted(FEDERATION_REGISTRY.items()):
-        if entry.get("spec", {}).get("provider") == "tuvl":
-            continue
-        label = entry.get("metadata", {}).get("description") or name.capitalize()
-        links.append((label, f"/auth/oauth/{name}/start?" + urlencode({"continue": resume})))
-    return links
+    return f"/auth/oauth/{name}/start?" + urlencode({"continue": resume})
+
+
+def _provider_links(params: dict[str, str]) -> list[tuple[str, str]]:
+    """Sign-in buttons for this provider's own federation (Google, Microsoft ...)."""
+    return [(label, _provider_start(name, params)) for name, label in _own_providers()]
+
+
+def _to_sign_in_page(
+    client: OIDCClient, params: dict[str, str], **say: str | None
+) -> RedirectResponse:
+    """Send the browser to the application's own sign-in page, with the authorization request to post
+    back and, in *say*, what the page has to tell the person. Never an address or anything the person
+    typed: the page shows its own form."""
+    values: dict[str, str | None] = {k: params[k] for k in REQUEST_FIELDS if params.get(k)}
+    values["providers"] = ",".join(name for name, _ in _own_providers()) or None
+    if "login" in (params.get("prompt") or "").split():
+        values["prompt"] = "login"
+    values.update(say)
+    query = urlencode({k: v for k, v in values.items() if v is not None})
+    return RedirectResponse(f"{client.sign_in_page}?{query}", status_code=303, headers=_NO_STORE)
+
+
+#: what the application's own sign-in page is told (``error``), for each answer of the provider's form
+_PAGE_ERRORS = {400: "expired", 401: "invalid_credentials", 429: "too_many_attempts"}
 
 
 def _login_form(
@@ -185,7 +213,18 @@ def _login_form(
     email: str = "",
     error: str | None = None,
     status: int = 200,
+    retry_after: int | None = None,
 ) -> Response:
+    if client.sign_in_page:
+        if error is None:
+            return _to_sign_in_page(client, params)
+        return _to_sign_in_page(
+            client,
+            params,
+            error=_PAGE_ERRORS.get(status, "refused"),
+            error_description=error,
+            retry_after=str(retry_after) if retry_after is not None else None,
+        )
     csrf = secrets.token_urlsafe(24)
     response = pages.login_page(
         request_fields={k: params[k] for k in REQUEST_FIELDS if params.get(k)},
@@ -220,6 +259,19 @@ async def _no_role(
     )
     if "none" in (params.get("prompt") or "").split():
         return _error_redirect(params["redirect_uri"], params.get("state"), _NO_ROLE)
+    if client.sign_in_page:
+        # prompt=login: the page's links ask for a sign-in, or the session this browser holds would
+        # answer in its place
+        return _to_sign_in_page(
+            client,
+            params,
+            error="no_access",
+            error_description=(
+                f"This account has no access to {client.description or client.client_id}. "
+                "Ask the person who manages it there to add you."
+            ),
+            prompt="login",
+        )
     user = await iam_service.get_user_by_id(db, session.user_id)
     again = "/oidc/authorize?" + urlencode(
         {**{k: v for k, v in params.items() if k in REQUEST_FIELDS}, "prompt": "login"}
@@ -279,6 +331,9 @@ async def authorize(request: Request, db: IamSession) -> Response:
         return _error_redirect(
             redirect_uri, state, OAuthError("login_required", "the user is not signed in")
         )
+    wanted = params.get("provider")
+    if wanted and wanted in {name for name, _ in _own_providers()}:
+        return RedirectResponse(_provider_start(wanted, params), status_code=303, headers=_NO_STORE)
     return _login_form(params, client)
 
 
@@ -294,9 +349,17 @@ async def login(request: Request, db: IamSession) -> Response:
         scope = _check_request(params)
     except OAuthError as exc:
         return _error_redirect(redirect_uri, params.get("state"), exc)
-    csrf = str(form.get("csrf", ""))
-    cookie_csrf = request.cookies.get(CSRF_COOKIE, "")
-    if not csrf or not hmac.compare_digest(csrf.encode(), cookie_csrf.encode()):
+    if client.sign_in_page:
+        # The form is on the application's page, which holds no cookie of this provider: the browser
+        # says where the form was, and only the registered page's own origin is taken.
+        ours = origin_of(request.headers.get("origin")) == client.sign_in_origin
+        if "login" in str(form.get("prompt", "")).split():
+            params["prompt"] = "login"
+    else:
+        csrf = str(form.get("csrf", ""))
+        cookie_csrf = request.cookies.get(CSRF_COOKIE, "")
+        ours = bool(csrf) and hmac.compare_digest(csrf.encode(), cookie_csrf.encode())
+    if not ours:
         return _login_form(params, client, error="The sign-in form expired. Try again.", status=400)
     email = str(form.get("email", "")).strip()
     try:
@@ -313,6 +376,7 @@ async def login(request: Request, db: IamSession) -> Response:
             email=email,
             error=f"Too many attempts. Try again in {exc.retry_after} seconds.",
             status=429,
+            retry_after=int(exc.retry_after),
         )
     except AuthenticationError:
         return _login_form(
@@ -343,6 +407,15 @@ def federated_sign_in_refused(resume: str, message: str, status: int) -> Respons
     browser left the sign-in page, so it gets a page. Its link asks for the sign-in page again
     (``prompt=login``), or a session the browser still holds would answer in its place."""
     fields = {k: v for k, v in parse_qsl(urlsplit(resume).query) if k in REQUEST_FIELDS}
+    client = CLIENT_REGISTRY.get(fields.get("client_id", ""))
+    if (
+        client is not None
+        and client.sign_in_page
+        and fields.get("redirect_uri") in client.redirect_uris
+    ):
+        return _to_sign_in_page(
+            client, fields, error="refused", error_description=message, prompt="login"
+        )
     again = "/oidc/authorize?" + urlencode({**fields, "prompt": "login"})
     return pages.refused_page(message, sign_in_again=again, status=status)
 
