@@ -10,11 +10,22 @@ release below is the current one.
 
 ---
 
-## [Unreleased]
+## [2.3.0-beta.4] — 2026-12-24
 
-**Read before upgrading:** a `FederationProvider` file whose `enabled` is neither `true` nor `false` no longer loads
-(see *Changed*). Nothing to run for the database: at start the engine adds `last_sign_in_at` and `created_by_client` to
-`tuvl_system_iam_users` and creates `tuvl_system_oidc_invitations`.
+**The fourth beta of 2.3.0: a client of the OpenID provider can create, invite and manage its own users.** `tuvl` and
+`tuvl-insight` release together as `2.3.0b4`. Install it by pinning both packages (a plain `pip install tuvl` keeps
+2.2.0). Everything in [2.3.0-beta.3](#230-beta3--2026-12-21), [2.3.0-beta.2](#230-beta2--2026-12-21) and
+[2.3.0-beta.1](#230-beta1--2026-12-11) still applies, and the notes on upgrading from 2.2.0 hold unchanged.
+
+```bash
+uv tool install "tuvl[standard]==2.3.0b4"         # the CLI and Insight
+pip install "tuvl[standard]==2.3.0b4"             # or into an environment
+pip install "tuvl==2.3.0b4"                       # the production engine only
+```
+
+**Read before upgrading from 2.3.0b3:** a `FederationProvider` file whose `enabled` is neither `true` nor `false` no
+longer loads (see *Changed*). Nothing to run for the database: at start the engine adds `last_sign_in_at` and
+`created_by_client` to `tuvl_system_iam_users` and creates `tuvl_system_oidc_invitations`.
 
 ### Added
 
@@ -68,6 +79,12 @@ release below is the current one.
   refuses the file with `auth.federation.provider_refused`, and a refused `provider: tuvl` file stops the start, as
   any other problem in it does. `tuvl lint project` names such a file. An `OIDCClient` file already refused these
   values; it now takes the text forms too. (ISS-0384)
+
+### Security
+
+- **`tuvl-insight` needs `pypdf>=7.2.0`.** An advisory against 6.21.4, the floor before, lets a crafted PDF take a
+  large amount of memory while it is read, which `tuvl import idea` does with a PDF idea; 7.2.0 fixes it. `uv.lock`
+  resolves `pypdf` 7.4.2. (ISS-0394)
 
 ## [2.3.0-beta.3] — 2026-12-21
 
