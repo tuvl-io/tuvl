@@ -106,24 +106,25 @@ async def test_a_compensating_run_keeps_its_lease(
     pg_engine: AsyncEngine, rollback_end: bool
 ) -> None:
     doc = order(rollback_end)
-    NAP.update(refund=0.9, release=0.9)  # compensation takes 1.8 s on a 0.5 s lease
+    NAP.update(refund=1.5, release=1.5)  # compensation takes 3 s on a 2 s lease
     run_id = await start(pg_engine, doc)
     stolen: list[uuid.UUID] = []
-
-    async def thief() -> None:
-        for _ in range(40):
-            await asyncio.sleep(0.1)
-            async with AsyncSession(pg_engine) as s:
-                stolen.extend(await queue.claim(s, "thief", lease_seconds=0.5))
-                await s.commit()
-
+    # a lease far longer than the heartbeat: a busy machine can hold this process up for half a second
     worker = Worker(
         pg_engine,
         Runner(pg_engine, {"order": doc}),
         owner="w1",
-        lease_seconds=0.5,
+        lease_seconds=2.0,
         heartbeat_seconds=0.1,
     )
+
+    async def thief() -> None:
+        while worker.executing:
+            await asyncio.sleep(0.1)
+            async with AsyncSession(pg_engine) as s:
+                stolen.extend(await queue.claim(s, "thief", lease_seconds=2.0))
+                await s.commit()
+
     assert await worker.claim_some() == 1
     # after the claim: a thief that gets there first leaves the worker nothing to hold
     robbing = asyncio.create_task(thief())
