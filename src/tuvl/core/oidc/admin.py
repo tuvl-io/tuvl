@@ -323,12 +323,27 @@ async def end_old_client_secret(client_id: str, db: IamSession, admin: AdminUser
 @admin_router.delete(
     "/clients/{client_id}",
     status_code=status.HTTP_204_NO_CONTENT,
-    summary="Remove a stored application with its codes, tokens and published roles",
+    summary="Remove a stored application with its codes, tokens and published roles (a file's shadowed copy: the row only)",
 )
 async def delete_client(client_id: str, db: IamSession, admin: AdminUser) -> None:
+    if client_id in CLIENT_REGISTRY:
+        # the stored copy a file shadows: its codes, tokens and roles belong to the file's application
+        shadow = await stored.get_row(db, client_id, lock=True)
+        if shadow is None:
+            raise _file_application()
+        await db.delete(shadow)
+        await db.commit()
+        logger.info("oidc.client.deleted", client_id=client_id, admin=admin.user_id, shadowed=True)
+        return
     row = await _stored_row(db, client_id)
     removed = await stored.remove(db, row)
-    logger.info("oidc.client.deleted", client_id=client_id, admin=admin.user_id, removed=removed)
+    logger.info(
+        "oidc.client.deleted",
+        client_id=client_id,
+        admin=admin.user_id,
+        removed=removed,
+        shadowed=False,
+    )
 
 
 @admin_router.get("/roles", response_model=list[AppRole], summary="Roles the clients published")

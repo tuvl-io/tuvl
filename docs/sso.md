@@ -126,7 +126,8 @@ routes under `/auth/admin/oidc` do. A stored application is the same `OIDCClient
 - **No `${VAR}` is read** in it. A value that holds `${` is refused.
 - **A file wins.** When a file declares the same `client_id`, the file's application is served, the stored one
   is listed with `shadowed: true` and nobody can sign in through it. A file's application is changed in its
-  file: `PATCH`, rotating its secret and `DELETE` answer 409.
+  file: `PATCH` and rotating its secret answer 409, and so does `DELETE`, unless a stored copy of the id exists: then
+  `DELETE` removes that row only, and the file's application, with its tokens and roles, stays as it was.
 
 ```bash
 IAM=https://iam.corp.example/auth/admin/oidc/clients

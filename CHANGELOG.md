@@ -18,7 +18,7 @@ release below is the current one.
   adds an application, `PATCH …/{client_id}` changes it or switches it off, `POST …/{client_id}/secret` rotates its
   secret (the old one keeps working for `keep_old_hours`, 0 to 168) and `DELETE` removes it with its codes, tokens and
   published roles: no file and no restart. The provider makes the client secret, shows it once and keeps only its
-  SHA-256. A file that declares the same id wins, and a stored application has plain sign-in only (it cannot create
+  SHA-256. A file that declares the same id wins (the stored copy it shadows can be removed with `DELETE`), and a stored application has plain sign-in only (it cannot create
   people yet). `GET /auth/admin/oidc/clients` lists both kinds with `source`, `enabled` and `shadowed`; `tuvl iam
   clients list` marks the stored ones. The table `tuvl_system_oidc_clients` is created at start in an existing
   database. See [Single sign-on](docs/sso.md#applications-added-while-it-runs).

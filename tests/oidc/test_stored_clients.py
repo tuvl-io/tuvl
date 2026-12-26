@@ -745,3 +745,49 @@ async def test_the_listing_keeps_what_it_always_had(world: World) -> None:
         } <= set(entry)
     assert listed["hr"]["source"] == "file" and listed["hr"]["created_at"] is None
     assert listed["crm"]["source"] == "stored" and listed["crm"]["directory"] is None
+
+
+async def test_the_stored_copy_of_a_files_application_can_be_removed(
+    world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    await world.hub_user()
+    code, verifier = await world.sign_in()
+    tokens = (await world.exchange(code, verifier)).json()
+    published = await world.hub.post(
+        "/oidc/roles", json={"roles": [{"name": "employee"}]}, auth=("hr", SECRET)
+    )
+    assert published.status_code == 200
+    async with await world.hub_session() as db:
+        db.add(
+            OIDCStoredClient(
+                client_id="hr",
+                redirect_uris=["https://elsewhere.corp.example/cb"],
+                secret_hash=hashlib.sha256(b"stored-secret").hexdigest(),
+                created_by="admin",
+                updated_by="admin",
+            )
+        )
+        await db.commit()
+    before = await _counts(world, "hr")
+
+    gone = await world.hub.delete(f"{CLIENTS}/hr", headers=admin())
+    assert gone.status_code == 204
+    async with await world.hub_session() as db:
+        assert await db.get(OIDCStoredClient, "hr") is None
+    after = await _counts(world, "hr")
+    assert after == {**before, "registration": 0}
+    assert after["tokens"] > 0 and after["app_roles"] == 1
+    listed = [
+        c for c in (await world.hub.get(CLIENTS, headers=admin())).json() if c["client_id"] == "hr"
+    ]
+    assert [(c["source"], c["shadowed"]) for c in listed] == [("file", False)]
+    info = await world.hub.get(
+        "/oidc/userinfo", headers={"Authorization": f"Bearer {tokens['access_token']}"}
+    )
+    assert info.status_code == 200
+    code, verifier = await world.sign_in()
+    assert (await world.exchange(code, verifier)).status_code == 200
+    assert (await world.hub.delete(f"{CLIENTS}/hr", headers=admin())).status_code == 409
+    lines = [r.getMessage() for r in caplog.records if "oidc.client.deleted" in r.getMessage()]
+    assert len(lines) == 1 and "'shadowed': True" in lines[0]
