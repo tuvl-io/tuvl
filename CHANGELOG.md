@@ -10,6 +10,21 @@ release below is the current one.
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- **Signing out, removing a person or removing an application no longer fails with a server error while the same
+  sign-in is refreshed.** A refresh of a token held the token's row and then needed the session's row, the sign-out
+  held the session's row and then needed the token's, and the database ended the wait with a deadlock: one of the two
+  got an error 500, and a sign-out that failed left the session signed in. The refresh now takes the person's and the
+  session's rows first, so a sign-out waits for a refresh under way and revokes the tokens it issued, and a refresh
+  that meets a sign-out under way is refused. Ending a session and ending every session of a person now delete the
+  codes before they revoke the tokens, as removing an application does, so that these cannot wait for each other
+  either. (ISS-0384)
+
+---
+
 ## [2.3.0-beta.7] — 2026-12-26
 
 **The seventh beta of 2.3.0: a release's version can come from its git tag, and a bundle records the commit and tag it
