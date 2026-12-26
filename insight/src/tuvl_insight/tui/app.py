@@ -7,6 +7,7 @@ audit trail are the ones everything else goes through. It never reads or writes 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -40,6 +41,8 @@ from tuvl_insight.tui import clipboard, commands
 from tuvl_insight.tui.actions import Action, actions_for
 from tuvl_insight.tui.engine import Engine
 from tuvl_insight.tui.model import Node, build_tree, signature
+
+_STATUS_TIMEOUT = 120
 
 
 class ConfirmScreen(ModalScreen[bool]):
@@ -438,9 +441,17 @@ class TuvlDevApp(App[None]):
                 stderr=asyncio.subprocess.DEVNULL,
                 cwd=self.project,
             )
-            out, _ = await asyncio.wait_for(proc.communicate(), 120)
+        except OSError:
+            return
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), _STATUS_TIMEOUT)
         except (TimeoutError, OSError):
             return
+        finally:
+            if proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                await proc.wait()
         text = out.decode(errors="replace")
         start = text.find('{\n  "done"')
         if start < 0:
