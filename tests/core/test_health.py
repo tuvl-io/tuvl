@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.pool import NullPool
 
 from tuvl.core.app import app
 from tuvl.core.datasources import postgres
@@ -112,7 +113,7 @@ def _primary(monkeypatch, engine) -> None:
 
 
 def test_ready_pings_the_database(client, monkeypatch):
-    _primary(monkeypatch, create_async_engine("sqlite+aiosqlite:///:memory:"))
+    _primary(monkeypatch, create_async_engine("sqlite+aiosqlite:///:memory:", poolclass=NullPool))
     response = client.get("/ready")
     assert response.status_code == 200 and response.json()["status"] == "ready"
 
@@ -123,13 +124,13 @@ def test_ready_fails_when_the_database_does_not_answer(client, monkeypatch, tmp_
 
 
 def test_ready_fails_before_the_runtime_has_started(client, monkeypatch):
-    _primary(monkeypatch, create_async_engine("sqlite+aiosqlite:///:memory:"))
+    _primary(monkeypatch, create_async_engine("sqlite+aiosqlite:///:memory:", poolclass=NullPool))
     monkeypatch.setattr(host_module, "_HOST", None)
     assert client.get("/ready").status_code == 503
 
 
 def test_ready_fails_while_draining(client, monkeypatch):
-    _primary(monkeypatch, create_async_engine("sqlite+aiosqlite:///:memory:"))
+    _primary(monkeypatch, create_async_engine("sqlite+aiosqlite:///:memory:", poolclass=NullPool))
     app.state.draining = True
     assert client.get("/ready").status_code == 503
 
