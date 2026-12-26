@@ -54,6 +54,13 @@ read such a bundle as they read any other.
   kept running and the closed event loop later reported "Event loop is closed". The process is now stopped and
   collected as soon as the call ends. (ISS-0384)
 
+- **A refresh token presented by several requests at once no longer ends in a server error.** The provider's refresh
+  grant lets one request rotate the token and answers the others with `invalid_grant`, revoking the whole family. When
+  two of the losing requests revoked the family at the same moment they could wait for each other's rows, and the
+  database ended the wait with a deadlock, so one request got an error 500 instead of `invalid_grant`. A request with a
+  family's token now waits until the one before it has finished, so they run one after the other. A rotation that
+  meets a family a concurrent request has just revoked is now refused as well. (ISS-0384)
+
 ---
 
 ## [2.3.0-beta.6] — 2026-12-26

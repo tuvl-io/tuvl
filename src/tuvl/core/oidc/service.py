@@ -13,7 +13,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import jwt
-from sqlalchemy import delete, func, update
+from sqlalchemy import delete, func, text, update
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -380,6 +380,18 @@ async def issue_tokens(db: AsyncSession, grant: Grant) -> dict[str, Any]:
     return response
 
 
+async def _hold_family(db: AsyncSession, family: str) -> None:
+    """Take *family* until the transaction ends, so that requests with its tokens run one after the other.
+
+    A request that lost the claim of a token still holds that token's row, and revoking the family locks the
+    family's rows in the order the scan meets them: two such requests wait for each other's rows."""
+    connection = await db.connection()
+    if connection.dialect.name != "postgresql":
+        return
+    key = int.from_bytes(hashlib.sha256(f"oidc-family:{family}".encode()).digest()[:8], "big")
+    await connection.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": key - (1 << 63)})
+
+
 async def _revoke_family(db: AsyncSession, family: str) -> None:
     await db.exec(update(OIDCToken).where(col(OIDCToken.family) == family).values(revoked=True))
     await db.commit()
@@ -394,7 +406,12 @@ async def refresh_grant(db: AsyncSession, *, client: OIDCClient, refresh_token: 
     # wait for a token row this one holds while this one waits for the application's
     await hold(db, client)
     invalid = OAuthError("invalid_grant", "the refresh token is not valid")
-    row = await db.get(OIDCToken, digest(refresh_token), populate_existing=True)
+    token_hash = digest(refresh_token)
+    named = await db.exec(select(OIDCToken.family).where(col(OIDCToken.token_hash) == token_hash))
+    family_named = named.first()
+    if family_named is not None:
+        await _hold_family(db, family_named)
+    row = await db.get(OIDCToken, token_hash, populate_existing=True)
     at = now()
     if row is None or row.kind != "refresh" or row.client_id != client.client_id:
         raise invalid
