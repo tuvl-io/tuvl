@@ -5,15 +5,18 @@ from __future__ import annotations
 
 import datetime
 import uuid
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, HTTPException, status
-from pydantic import BaseModel
+from fastapi import APIRouter, Body, HTTPException, Response, status
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from tuvl.core.auth import iam_service
 from tuvl.core.auth.router import AdminUser, IamSession
 from tuvl.core.logger import logger
 from tuvl.core.oidc import service
-from tuvl.core.oidc.clients import CLIENT_REGISTRY
+from tuvl.core.oidc import stored_clients as stored
+from tuvl.core.oidc.clients import CLIENT_REGISTRY, OIDCClient
+from tuvl.core.oidc.models import OIDCStoredClient
 
 admin_router = APIRouter(prefix="/auth/admin/oidc", tags=["iam"])
 
@@ -39,6 +42,74 @@ class ClientSummary(BaseModel):
     #: the application's own sign-in page, when it shows the form itself
     sign_in_page: str | None = None
     directory: ClientDirectory | None = None
+    post_logout_redirect_uris: list[str] = []
+    refresh_tokens: bool = True
+    #: ``file``: declared by a document; ``stored``: registered through this API
+    source: Literal["file", "stored"] = "file"
+    #: a stored application that is switched off answers as one that does not exist
+    enabled: bool = True
+    #: a stored application whose id a file also declares: the file is served, this one is not
+    shadowed: bool = False
+    created_at: datetime.datetime | None = None
+    updated_at: datetime.datetime | None = None
+    has_old_secret: bool = False
+    old_secret_expires_at: datetime.datetime | None = None
+
+
+class ClientCreated(ClientSummary):
+    #: shown this once; only its hash is kept
+    client_secret: str
+
+
+class ClientSecret(BaseModel):
+    client_id: str
+    #: shown this once; only its hash is kept
+    client_secret: str
+    old_secret_expires_at: datetime.datetime | None = None
+
+
+_Address = Annotated[str, Field(max_length=2048)]
+_Addresses = Annotated[list[_Address], Field(max_length=50)]
+
+
+class NewClient(BaseModel):
+    """An application to register. A secret is never taken from the caller."""
+
+    model_config = ConfigDict(extra="allow")
+
+    client_id: str = Field(max_length=64)
+    description: str | None = None
+    redirect_uris: _Addresses = Field(default_factory=list)
+    post_logout_redirect_uris: _Addresses = Field(default_factory=list)
+    sign_in_page: _Address | None = None
+    id_token_alg: str = "RS256"  # noqa: S105 — an algorithm name
+    refresh_tokens: StrictBool = True
+    require_role: StrictBool = False
+    enabled: StrictBool = True
+
+
+class ClientChange(BaseModel):
+    """What to change; what is left out stays. The whole result is checked again."""
+
+    model_config = ConfigDict(extra="allow")
+
+    description: str | None = None
+    redirect_uris: _Addresses = Field(default_factory=list)
+    post_logout_redirect_uris: _Addresses = Field(default_factory=list)
+    sign_in_page: _Address | None = None
+    id_token_alg: str = "RS256"  # noqa: S105 — an algorithm name
+    refresh_tokens: StrictBool = True
+    require_role: StrictBool = False
+    enabled: StrictBool = True
+
+
+class SecretRotation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    #: how long the secret being replaced keeps working; 0 ends it at once
+    keep_old_hours: Annotated[int, Field(strict=True, ge=0, le=stored.MAX_KEEP_OLD_HOURS)] = (
+        stored.DEFAULT_KEEP_OLD_HOURS
+    )
 
 
 class UserSession(BaseModel):
@@ -64,32 +135,215 @@ class AppRoleRef(BaseModel):
     role: str
 
 
+async def _summary(
+    db: IamSession,
+    client: OIDCClient,
+    published: list[Any],
+    row: OIDCStoredClient | None = None,
+    *,
+    shadowed: bool = False,
+) -> ClientSummary:
+    c = client
+    alive = row is not None and stored.has_old_secret(row)
+    return ClientSummary(
+        client_id=c.client_id,
+        description=c.description,
+        redirect_uris=list(c.redirect_uris),
+        id_token_alg=c.id_token_alg,
+        roles=sum(1 for r in published if r.client_id == c.client_id and not r.retired),
+        people=await service.holder_count(db, c.client_id),
+        require_role=c.require_role,
+        sign_in_page=c.sign_in_page,
+        directory=ClientDirectory(
+            create_users=c.directory.create_users,
+            roles=sorted(c.directory.roles),
+            denied_email_domains=list(c.directory.denied_email_domains),
+            max_invitations_per_hour=c.directory.max_invitations_per_hour,
+        )
+        if c.directory.create_users or c.directory.roles
+        else None,
+        post_logout_redirect_uris=list(c.post_logout_redirect_uris),
+        refresh_tokens=c.refresh_tokens,
+        source="stored" if row is not None else "file",
+        enabled=row.enabled if row is not None else True,
+        shadowed=shadowed,
+        created_at=row.created_at if row is not None else None,
+        updated_at=row.updated_at if row is not None else None,
+        has_old_secret=alive,
+        old_secret_expires_at=row.old_secret_expires_at if row is not None and alive else None,
+    )
+
+
 @admin_router.get(
     "/clients", response_model=list[ClientSummary], summary="Registered OpenID clients"
 )
 async def list_clients(db: IamSession, _admin: AdminUser) -> list[ClientSummary]:
     published = await service.catalogue(db)
-    return [
-        ClientSummary(
-            client_id=c.client_id,
-            description=c.description,
-            redirect_uris=list(c.redirect_uris),
-            id_token_alg=c.id_token_alg,
-            roles=sum(1 for r in published if r.client_id == c.client_id and not r.retired),
-            people=await service.holder_count(db, c.client_id),
-            require_role=c.require_role,
-            sign_in_page=c.sign_in_page,
-            directory=ClientDirectory(
-                create_users=c.directory.create_users,
-                roles=sorted(c.directory.roles),
-                denied_email_domains=list(c.directory.denied_email_domains),
-                max_invitations_per_hour=c.directory.max_invitations_per_hour,
-            )
-            if c.directory.create_users or c.directory.roles
-            else None,
-        )
-        for c in sorted(CLIENT_REGISTRY.values(), key=lambda c: c.client_id)
+    entries: list[tuple[str, int, ClientSummary]] = [
+        (c.client_id, 0, await _summary(db, c, published)) for c in CLIENT_REGISTRY.values()
     ]
+    for row in await stored.list_rows(db):
+        summary = await _summary(
+            db, stored.to_client(row), published, row, shadowed=row.client_id in CLIENT_REGISTRY
+        )
+        entries.append((row.client_id, 1, summary))
+    return [summary for _, _, summary in sorted(entries, key=lambda e: e[:2])]
+
+
+def _file_application() -> HTTPException:
+    return HTTPException(
+        status_code=409, detail="This application is defined by a file: change the file."
+    )
+
+
+async def _stored_row(db: IamSession, client_id: str) -> OIDCStoredClient:
+    """A stored application, its row held until the transaction ends (404: there is none; 409: a file
+    declares the id, and a file's application is changed in the file)."""
+    if client_id in CLIENT_REGISTRY:
+        raise _file_application()
+    row = await stored.get_row(db, client_id, lock=True)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Application not found.")
+    return row
+
+
+def _unprocessable(problems: list[str]) -> HTTPException:
+    return HTTPException(status_code=422, detail=problems)
+
+
+def _unknown(model: BaseModel) -> list[str]:
+    extra = sorted(model.model_extra or {})
+    return [f"unknown field(s): {', '.join(extra)}"] if extra else []
+
+
+def _given(model: BaseModel) -> dict[str, Any]:
+    return {name: getattr(model, name) for name in model.model_fields_set if name in stored.FIELDS}
+
+
+_NO_STORE = {"Cache-Control": "no-store"}
+
+
+@admin_router.post(
+    "/clients",
+    response_model=ClientCreated,
+    status_code=status.HTTP_201_CREATED,
+    summary="Register an application; its secret is shown once",
+)
+async def create_client(
+    body: NewClient, response: Response, db: IamSession, admin: AdminUser
+) -> ClientCreated:
+    response.headers.update(_NO_STORE)
+    fields = {name: getattr(body, name) for name in stored.FIELDS}
+    problems = _unknown(body) + stored.problems_of(body.client_id, fields)
+    if problems:
+        raise _unprocessable(problems)
+    try:
+        row, secret = await stored.create(db, body.client_id, fields, admin.user_id)
+    except stored.ClientExistsError:
+        raise HTTPException(status_code=409, detail="An application with this id exists.") from None
+    logger.info("oidc.client.created", client_id=row.client_id, admin=admin.user_id)
+    summary = await _summary(db, stored.to_client(row), [], row)
+    return ClientCreated(**summary.model_dump(), client_secret=secret)
+
+
+@admin_router.get(
+    "/clients/{client_id}", response_model=ClientSummary, summary="One registered OpenID client"
+)
+async def get_client(client_id: str, db: IamSession, _admin: AdminUser) -> ClientSummary:
+    published = await service.catalogue(db, client_id)
+    declared = CLIENT_REGISTRY.get(client_id)
+    if declared is not None:
+        return await _summary(db, declared, published)
+    row = await stored.get_row(db, client_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Application not found.")
+    return await _summary(db, stored.to_client(row), published, row)
+
+
+@admin_router.patch(
+    "/clients/{client_id}",
+    response_model=ClientSummary,
+    summary="Change a stored application, or switch it on or off",
+)
+async def change_client(
+    client_id: str, body: ClientChange, db: IamSession, admin: AdminUser
+) -> ClientSummary:
+    row = await _stored_row(db, client_id)
+    given = _given(body)
+    merged = {**stored.fields_of(row), **given}
+    problems = _unknown(body) or stored.problems_of(client_id, merged)
+    if not given and not problems:
+        problems = ["nothing to change"]
+    if problems:
+        raise _unprocessable(problems)
+    await stored.update(db, row, given, admin.user_id)
+    logger.info(
+        "oidc.client.updated", client_id=client_id, admin=admin.user_id, fields=sorted(given)
+    )
+    return await _summary(db, stored.to_client(row), await service.catalogue(db, client_id), row)
+
+
+@admin_router.post(
+    "/clients/{client_id}/secret",
+    response_model=ClientSecret,
+    summary="Make a new client secret; the old one keeps working for a while",
+)
+async def rotate_client_secret(
+    client_id: str,
+    response: Response,
+    db: IamSession,
+    admin: AdminUser,
+    body: Annotated[SecretRotation, Body()] = SecretRotation(),
+) -> ClientSecret:
+    response.headers.update(_NO_STORE)
+    row = await _stored_row(db, client_id)
+    secret = await stored.rotate(db, row, body.keep_old_hours, admin.user_id)
+    logger.info(
+        "oidc.client.secret_rotated",
+        client_id=client_id,
+        admin=admin.user_id,
+        keep_old_hours=body.keep_old_hours,
+    )
+    return ClientSecret(
+        client_id=client_id, client_secret=secret, old_secret_expires_at=row.old_secret_expires_at
+    )
+
+
+@admin_router.delete(
+    "/clients/{client_id}/old-secret",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="End the secret a rotation left working, now",
+)
+async def end_old_client_secret(client_id: str, db: IamSession, admin: AdminUser) -> None:
+    row = await _stored_row(db, client_id)
+    await stored.end_old_secret(db, row, admin.user_id)
+    logger.info("oidc.client.old_secret_ended", client_id=client_id, admin=admin.user_id)
+
+
+@admin_router.delete(
+    "/clients/{client_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Remove a stored application with its codes, tokens and published roles (a file's shadowed copy: the row only)",
+)
+async def delete_client(client_id: str, db: IamSession, admin: AdminUser) -> None:
+    if client_id in CLIENT_REGISTRY:
+        # the stored copy a file shadows: its codes, tokens and roles belong to the file's application
+        shadow = await stored.get_row(db, client_id, lock=True)
+        if shadow is None:
+            raise _file_application()
+        await db.delete(shadow)
+        await db.commit()
+        logger.info("oidc.client.deleted", client_id=client_id, admin=admin.user_id, shadowed=True)
+        return
+    row = await _stored_row(db, client_id)
+    removed = await stored.remove(db, row)
+    logger.info(
+        "oidc.client.deleted",
+        client_id=client_id,
+        admin=admin.user_id,
+        removed=removed,
+        shadowed=False,
+    )
 
 
 @admin_router.get("/roles", response_model=list[AppRole], summary="Roles the clients published")

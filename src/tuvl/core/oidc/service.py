@@ -29,6 +29,7 @@ from tuvl.core.oidc.models import (
     OIDCToken,
     OIDCUserAppRole,
 )
+from tuvl.core.oidc.stored_clients import hold_enabled
 
 CODE_SECONDS = 60
 SUPPORTED_SCOPES = ("openid", "profile", "email", "roles", "offline_access")
@@ -199,6 +200,13 @@ async def end_user_sessions(db: AsyncSession, user_id: uuid.UUID) -> None:
     logger.info("oidc.session.ended_for_user", user_id=str(user_id))
 
 
+async def _hold(db: AsyncSession, client: OIDCClient) -> None:
+    """Refuse a stored application that was switched off or deleted since the request named it; see
+    :func:`hold_enabled` for what holding its row does."""
+    if not await hold_enabled(db, client):
+        raise OAuthError("invalid_client", "client authentication failed", 401)
+
+
 # ── Authorization codes ───────────────────────────────────────────────────────
 
 
@@ -212,6 +220,7 @@ async def issue_code(
     nonce: str | None,
     code_challenge: str,
 ) -> str:
+    await _hold(db, client)
     code = new_secret()
     db.add(
         OIDCCode(
@@ -306,6 +315,7 @@ def _sign_id_token(client: OIDCClient, claims: dict[str, Any]) -> str:
 
 async def issue_tokens(db: AsyncSession, grant: Grant) -> dict[str, Any]:
     """The token response: access token, ID token and (when the client takes them) a refresh token."""
+    await _hold(db, grant.client)
     at = now()
     ttl = settings.tuvl_oidc_access_token_seconds
     family = grant.family or uuid.uuid4().hex
@@ -374,6 +384,9 @@ async def refresh_grant(db: AsyncSession, *, client: OIDCClient, refresh_token: 
 
     The token is marked used in the transaction that :func:`issue_tokens` commits, so a second request
     with the same token waits for the new tokens and then revokes them with the rest of the family."""
+    # the application's row first, as in every transaction that touches it, so that deleting it cannot
+    # wait for a token row this one holds while this one waits for the application's
+    await _hold(db, client)
     invalid = OAuthError("invalid_grant", "the refresh token is not valid")
     row = await db.get(OIDCToken, digest(refresh_token), populate_existing=True)
     at = now()

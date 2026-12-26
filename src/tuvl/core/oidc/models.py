@@ -20,6 +20,40 @@ def _now() -> datetime.datetime:
     return datetime.datetime.now(datetime.UTC).replace(tzinfo=None)
 
 
+class OIDCStoredClient(SQLModel, table=True):
+    """An application an administrator registered while the provider runs. A file that declares the same
+    ``client_id`` wins over the row. The client secret is stored as its SHA-256 only."""
+
+    __tablename__ = "tuvl_system_oidc_clients"
+
+    client_id: str = Field(primary_key=True)
+    description: str | None = Field(default=None)
+    enabled: bool = Field(default=True)
+    redirect_uris: list[str] = Field(
+        default_factory=list, sa_column=sa.Column(_JSON, nullable=False)
+    )
+    post_logout_redirect_uris: list[str] = Field(
+        default_factory=list, sa_column=sa.Column(_JSON, nullable=False)
+    )
+    sign_in_page: str | None = Field(default=None)
+    id_token_alg: str = Field(default="RS256")
+    refresh_tokens: bool = Field(default=True)
+    require_role: bool = Field(default=False)
+    secret_hash: str = Field()
+    old_secret_hash: str | None = Field(default=None)
+    old_secret_expires_at: datetime.datetime | None = Field(
+        default=None, sa_column=sa.Column(sa.DateTime, nullable=True)
+    )
+    created_at: datetime.datetime = Field(
+        default_factory=_now, sa_column=sa.Column(sa.DateTime, nullable=False)
+    )
+    updated_at: datetime.datetime = Field(
+        default_factory=_now, sa_column=sa.Column(sa.DateTime, nullable=False)
+    )
+    created_by: str = Field()
+    updated_by: str = Field()
+
+
 class OIDCSession(SQLModel, table=True):
     """A browser signed in at the provider: the single sign-on every client shares."""
 
@@ -182,6 +216,7 @@ class OIDCManagedRole(SQLModel, table=True):
 
 
 PROVIDER_TABLES: tuple[Any, ...] = (
+    OIDCStoredClient,
     OIDCSession,
     OIDCCode,
     OIDCToken,

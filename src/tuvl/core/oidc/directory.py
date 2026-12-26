@@ -28,6 +28,7 @@ from tuvl.core.logger import logger
 from tuvl.core.oidc import service
 from tuvl.core.oidc.clients import CLIENT_REGISTRY, OIDCClient
 from tuvl.core.oidc.models import OIDCInvitation, OIDCUserAppRole
+from tuvl.core.oidc.stored_clients import find_client
 
 #: the ``trigger`` of a delivery run
 DELIVERY_TRIGGER = "invitation"
@@ -533,7 +534,7 @@ async def take_link(db: AsyncSession, invitation_id: uuid.UUID) -> InvitationLin
         token, _ = await iam_service.issue_password_token(db, user.id, until=invitation.expires_at)
     except (iam_service.ValidationError, iam_service.NotFoundError):
         return None  # it ended, or the person went, in this very moment
-    client = CLIENT_REGISTRY.get(invitation.client_id or "")
+    client = await find_client(db, invitation.client_id or "")
     link = InvitationLink(
         email=user.email,
         first_name=user.first_name,
