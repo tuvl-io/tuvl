@@ -30,6 +30,27 @@ literal (public keys), or `env:NAME`. The `TUVL_BUNDLE_*` variables are never ta
   `uv.lock` (`--allow-unlocked-deps` lets a missing or stale one through).
 
 `--recipient-key-id` names the recipient key in the envelope (default: its fingerprint).
+
+**The version a bundle carries** is `[project].version` of `pyproject.toml`, unless one of two options sets it. The
+file and the lock files inside the payload stay as they are; the version goes into the manifest's `project.version`,
+the envelope's `project_version`, the default file name (`dist/<name>-<version>.tuvlpkg`) and the audit entry.
+
+- `--project-version TEXT` names it. A version starts with a digit, then letters, digits and `. + _ -`, at most 40
+  characters (`^[0-9][A-Za-z0-9.+_-]{0,39}$`); anything else is refused with `bad_version`.
+- `--version-from-tag` takes it from the tag: `--tag` without its leading `v`, or on a GitHub Actions tag build
+  `GITHUB_REF_NAME`. With no tag, a tag that is not `v` and a valid version, or together with `--project-version`, it
+  is refused (`no_tag`, `bad_tag` or `bad_version`, `version_conflict`).
+
+Without either option a tag that is given must be `v<version>` of `pyproject.toml`. `--tag` names the release tag for
+a bundle (for the other formats it keeps naming the image). `tuvl ship` reads the build's own tag from the environment
+only with `--version-from-tag`, so a plain ship on a tag build records no tag; `tuvl publish` always reads it. Both options are for bundles: with `--format image`,
+`archive` or `both` they are refused (exit 2).
+
+**Where it was built from** goes into the manifest as [`source`](#bundle-manifestjson): the full commit of `HEAD`, when
+the working tree is clean at it (`--allow-dirty` on a changed tree records none), and the tag. A tag that exists in the
+repository must point at `HEAD`, or the ship stops with `tag-not-commit`; a tag that does not exist there is taken as
+given. A bundle built outside git and without a tag has no `source`.
+
 `--json` prints one object on stdout and nothing else; progress, the validation report and errors go to
 stderr. `--json` is for bundles only: with `--format image` or `archive` it is refused (exit 2).
 
@@ -45,6 +66,7 @@ stderr. `--json` is for bundles only: with `--format image` or `archive` it is r
 | `extras` | the tuvl extras the project needs |
 | `has_code_agents` | whether any `@agent` function was found |
 | `file_count` | files in the payload, the manifest included |
+| `source` | what the manifest records of where the bundle was built from (`commit`, `tag`); absent when it records nothing |
 
 A failure prints `{"ok": false, "error": {"code": …, "message": …}}` and exits 1.
 
@@ -206,8 +228,12 @@ A reader rejects the bundle at the first failure, in this order:
    or a name that is both a file and a directory).
 6. `bundle-manifest.json` lists exactly the other files, and each sha256 matches.
 
-`tuvl verify bundle` does all of this in memory. Without a decryption key it stops after step 3 and
-says the payload was not checked.
+`tuvl verify bundle` does all of this in memory and prints the manifest's `source` when it has one (`source` in its
+`--json` result). Without a decryption key it stops after step 3 and says the payload was not checked.
+
+When the manifest has a `source`, it must be an object whose `commit`, if present, is 40 or 64 hexadecimal characters
+and whose `tag`, if present, is a string of at most 100 characters; otherwise the reader refuses with `bad_manifest`.
+Other keys inside `source` are ignored.
 
 ## `bundle-manifest.json`
 
@@ -218,6 +244,7 @@ says the payload was not checked.
               "tuvl_version": "2.2.0", "extras": ["mcp"]},
   "locks": {"tuvl_lock_sha256": "…", "uv_lock_sha256": "…", "pyproject_sha256": "…"},
   "migrations": [{"name": "0001_refund_reason.sql", "sha256": "…"}],
+  "source": {"commit": "0f1e2d3c4b5a69788796a5b4c3d2e1f001122334", "tag": "v0.1.0"},
   "runtime_summary": {
     "has_code_agents": true,
     "code_agents": [{"agent_id": "score_ticket", "module": "agents.score_ticket",
@@ -254,6 +281,10 @@ says the payload was not checked.
 - `migrations`: the `migrations/*.sql` files in apply order (the byte order of the name), each with its sha256;
   absent when there are none (`PreparedBundle.migrations` is then empty). A host applies them before the bundle
   serves: `tuvl db migrate --bundle`, or `tuvl.core.migrations.apply` (see [migrations](migrations.md)).
+- `source`: where the bundle was built from: `commit` (the full commit of `HEAD`, only when the working tree was clean
+  at it) and `tag` (the release tag). Only the keys that have a value are written, and the key is absent when there is
+  nothing to record, so a bundle built outside git without a tag is what older engines wrote, byte for byte. It is part of the
+  signed payload.
 - `code_agents`: `@agent("…")` functions in the top-level `agents/*.py` files the runtime loads. The
   name must be a string literal.
 - `declared_env_vars`: `EnvConfig` variables, then every other `${VAR}` reference in the contracts and
@@ -583,10 +614,16 @@ runs in CI.
   `--recipient-key-id`. `--bundle FILE` sends a bundle you built, unchanged; it must be encrypted.
 - The publish key comes from `TUVL_PUBLISH_TOKEN` or standard input (`--token-stdin`), never from an argument. The host
   comes from `--url` or `TUVL_CLOUD_URL`; there is no default.
-- **The tag must be the version.** On a tag build of GitHub Actions the tag is `GITHUB_REF_NAME`, or pass `--tag`; a
-  tag that is not `v<version>` of `pyproject.toml` is refused before anything is built. The commit, repository and a
-  link to the CI run are sent along for the host to show (`--commit`, `--repository`, `--ci-run`; on GitHub Actions
-  read from the run).
+- **The tag decides the version.** On a tag build of GitHub Actions the tag is `GITHUB_REF_NAME`, or pass `--tag`. With
+  `--version-from-tag` the bundle carries the tag without its leading `v` as its version, so tagging `v1.5.0` on main
+  is the whole release and no version commit comes first; `--project-version TEXT` names a version by hand instead
+  (the two exclude each other; see [the version a bundle carries](#what-ship-requires)). Without either option the tag
+  must equal `v<version>` of `pyproject.toml`. A tag that is not the version is refused before anything is built. The
+  bundle records the commit and the tag it was built from in its manifest (`source`); the commit, repository and a
+  link to the CI run are also sent along for the host to show (`--commit`, `--repository`, `--ci-run`; on GitHub
+  Actions read from the run; a commit nothing names is the one of the build).
+- **A bundle you built earlier** (`--bundle FILE`) cannot change: `--project-version` is refused with it, and
+  `--version-from-tag` only checks that the tag is `v<the bundle's version>`.
 - It prints the version, the digest and the migration files the version carries, or the host's code and reason and
   exits 1. `--json` prints the host's answer (`{"ok": true, …}`) or the refusal (`{"ok": false, "code", "detail"}`).
   Sending the same version with the same content again says it was stored already; the same version with other
@@ -610,7 +647,7 @@ jobs:
           TUVL_PUBLISH_TOKEN: ${{ secrets.TUVL_PUBLISH_TOKEN }}
           TUVL_BUNDLE_SIGN_KEY: ${{ secrets.TUVL_BUNDLE_SIGN_KEY }}
           TUVL_BUNDLE_ENCRYPT_TO: ${{ vars.TUVL_BUNDLE_ENCRYPT_TO }}
-        run: uv run tuvl publish --recipient-key-id ${{ vars.TUVL_BUNDLE_KEY_ID }}
+        run: uv run tuvl publish --version-from-tag --recipient-key-id ${{ vars.TUVL_BUNDLE_KEY_ID }}
 ```
 
 | Request | |

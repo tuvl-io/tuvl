@@ -12,6 +12,26 @@ release below is the current one.
 
 ## [Unreleased]
 
+### Added
+
+- **A release's version can come from its git tag, and a bundle records where it was built from** (ISS-0360).
+  `tuvl ship --format bundle` and `tuvl publish` take `--version-from-tag` (the bundle's version is the tag without its
+  leading `v`: `--tag`, or `GITHUB_REF_NAME` on a GitHub Actions tag build) or `--project-version TEXT` (a version of
+  your own, a digit first, then letters, digits and `. + _ -`, at most 40 characters; anything else is refused with
+  `bad_version`). The two exclude each other. The version goes into the manifest, the envelope, the file name and the
+  audit entry; `pyproject.toml` and the lock files in the payload stay as they are, so tagging `v1.5.0` is the whole
+  release and no version commit comes first. Without either option everything works as before, and a tag that is given
+  must still be `v<version>`. The manifest has a new `source` with the full `commit` (only when the working tree is
+  clean at `HEAD`) and the `tag`; a tag that exists in the repository but points at another commit stops the ship
+  (`tag-not-commit`). A bundle built outside git and without a tag has no `source` and stays byte for byte what it was.
+  `tuvl verify bundle` shows it, a reader refuses a `source` of the wrong shape (`bad_manifest`), and older engines read
+  such a bundle as they read any other. With `--bundle FILE`, `tuvl publish` cannot change the version: `--project-version`
+  is refused and `--version-from-tag` only checks the tag. For a bundle, `--tag` of `tuvl ship` now names the release
+  tag and is checked (it was ignored for bundles); `tuvl ship` reads the build's own tag from the environment only with
+  `--version-from-tag`, so a plain ship on a tag build is what it was.
+
+---
+
 ### Fixed
 
 - **The terminal UI's status check no longer leaves its process behind.** `tuvl dev` asks the CLI for the task
