@@ -89,6 +89,7 @@ async def api(monkeypatch):
     app.dependency_overrides[auth_router._get_iam_session] = _session
     async with AsyncClient(transport=ASGITransport(app=app), base_url="https://t") as client:
         yield client, gh
+    await engine.dispose()
     FEDERATION_REGISTRY.clear()
 
 
