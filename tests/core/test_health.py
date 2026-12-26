@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sqlite3
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -118,8 +120,11 @@ def test_ready_pings_the_database(client, monkeypatch):
     assert response.status_code == 200 and response.json()["status"] == "ready"
 
 
-def test_ready_fails_when_the_database_does_not_answer(client, monkeypatch, tmp_path):
-    _primary(monkeypatch, create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/no/such/dir/x.db"))
+def test_ready_fails_when_the_database_does_not_answer(client, monkeypatch):
+    async def refuse():
+        raise sqlite3.OperationalError("unable to open database file")
+
+    _primary(monkeypatch, create_async_engine("sqlite+aiosqlite://", async_creator=refuse))
     assert client.get("/ready").status_code == 503
 
 
