@@ -1099,7 +1099,7 @@ Is every scope this project enforces granted by an active role? Exits 1 if not.
 
 ### `tuvl iam clients list`
 
-List the project's OIDCClient applications and how many roles each published.
+List the OIDCClient applications (files, and the ones an administrator registered) and how many roles each published.
 
 
 ### `tuvl iam export` *(toolchain)*

@@ -10,6 +10,21 @@ release below is the current one.
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- **An administrator registers applications while the central IAM runs** (ISS-0384). `POST /auth/admin/oidc/clients`
+  adds an application, `PATCH …/{client_id}` changes it or switches it off, `POST …/{client_id}/secret` rotates its
+  secret (the old one keeps working for `keep_old_hours`, 0 to 168) and `DELETE` removes it with its codes, tokens and
+  published roles: no file and no restart. The provider makes the client secret, shows it once and keeps only its
+  SHA-256. A file that declares the same id wins, and a stored application has plain sign-in only (it cannot create
+  people yet). `GET /auth/admin/oidc/clients` lists both kinds with `source`, `enabled` and `shadowed`; `tuvl iam
+  clients list` marks the stored ones. The table `tuvl_system_oidc_clients` is created at start in an existing
+  database. See [Single sign-on](docs/sso.md#applications-added-while-it-runs).
+
+---
+
 ## [2.3.0-beta.5] — 2026-12-24
 
 **The fifth beta of 2.3.0: an application can show the central IAM's sign-in form on its own page.** `tuvl` and

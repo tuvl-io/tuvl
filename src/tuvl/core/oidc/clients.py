@@ -25,6 +25,8 @@ spec:
 
 from __future__ import annotations
 
+import datetime
+import hashlib
 import hmac
 import re
 from dataclasses import dataclass
@@ -89,9 +91,23 @@ class OIDCClient:
     require_role: bool = False
     directory: Directory = Directory()
     sign_in_page: str | None = None
+    #: registered through the administrator API: it holds hashes, never the secret itself
+    stored: bool = False
+    secret_hash: str | None = None
+    old_secret_hash: str | None = None
+    old_secret_expires_at: datetime.datetime | None = None
 
     def secret_matches(self, given: str) -> bool:
-        return hmac.compare_digest(self.secret.encode(), given.encode())
+        if not self.stored:
+            return hmac.compare_digest(self.secret.encode(), given.encode())
+        given_hash = secret_digest(given).encode()
+        # both comparisons always run, so the time taken does not say whether an old secret is alive
+        current = hmac.compare_digest(given_hash, (self.secret_hash or "").encode())
+        older = hmac.compare_digest(given_hash, (self.old_secret_hash or "").encode())
+        until = self.old_secret_expires_at
+        now = datetime.datetime.now(datetime.UTC).replace(tzinfo=None)
+        old_alive = bool(self.old_secret_hash) and until is not None and now < until
+        return (current and bool(self.secret_hash)) or (older and old_alive)
 
     @property
     def sign_in_origin(self) -> str | None:
@@ -99,7 +115,13 @@ class OIDCClient:
         return origin_of(self.sign_in_page) if self.sign_in_page else None
 
 
-#: client_id -> client, filled by the config loader
+def secret_digest(secret: str) -> str:
+    """The hex SHA-256 a stored secret is kept as. The provider's secrets are 256 random bits, so a plain
+    hash cannot be guessed back; a slow one would only slow every token request."""
+    return hashlib.sha256(secret.encode()).hexdigest()
+
+
+#: client_id -> client, filled by the config loader (the clients declared by files)
 CLIENT_REGISTRY: dict[str, OIDCClient] = {}
 
 
@@ -197,10 +219,36 @@ def _directory(block: dict[str, Any] | None) -> Directory:
     )
 
 
-def client_problems(data: Any, *, as_written: bool = False) -> list[str]:
+STORED_DESCRIPTION_MAX = 500
+
+
+def _stored_problems(data: dict[str, Any]) -> list[str]:
+    """What only a stored application must satisfy: no ``${VAR}`` is read in it, and no directory rights."""
+    metadata = data.get("metadata")
+    spec = data.get("spec")
+    spec = spec if isinstance(spec, dict) else {}
+    description = metadata.get("description") if isinstance(metadata, dict) else None
+    problems: list[str] = []
+    if description is not None and (
+        not isinstance(description, str) or len(description) > STORED_DESCRIPTION_MAX
+    ):
+        problems.append(f"description must be text of at most {STORED_DESCRIPTION_MAX} characters")
+    values: list[Any] = [description, spec.get("sign_in_page")]
+    for key in ("redirect_uris", "post_logout_redirect_uris"):
+        listed = spec.get(key)
+        values += listed if isinstance(listed, list) else []
+    if any(isinstance(v, str) and "${" in v for v in values):
+        problems.append("a value must not contain '${': variables are read in files only")
+    if spec.get("directory") is not None:
+        problems.append("a stored application cannot have spec.directory")
+    return problems
+
+
+def client_problems(data: Any, *, as_written: bool = False, stored: bool = False) -> list[str]:
     """What is wrong with an ``OIDCClient`` document, one sentence each (empty: usable). *as_written* is
     the document before its ``${VAR}`` references are read: ``enabled`` or an address given with one is
-    checked at load."""
+    checked at load. *stored*: a document built from the administrator API, which holds no secret (the
+    provider makes it) and in which no ``${VAR}`` is read."""
     from tuvl.core.auth.federation_loader import enabled_problem
 
     def address(url: Any) -> bool:
@@ -228,7 +276,7 @@ def client_problems(data: Any, *, as_written: bool = False) -> list[str]:
     if unknown:
         problems.append(f"unknown spec field(s): {', '.join(unknown)}")
     secret = spec.get("client_secret")
-    if not isinstance(secret, str) or len(secret.strip()) < _MIN_SECRET:
+    if not stored and (not isinstance(secret, str) or len(secret.strip()) < _MIN_SECRET):
         problems.append(
             f"spec.client_secret must be at least {_MIN_SECRET} characters (use a ${{VAR}})"
         )
@@ -254,6 +302,8 @@ def client_problems(data: Any, *, as_written: bool = False) -> list[str]:
         )
     if spec.get("directory") is not None:
         problems += _directory_problems(spec["directory"])
+    if stored:
+        problems += _stored_problems(data)
     return problems
 
 

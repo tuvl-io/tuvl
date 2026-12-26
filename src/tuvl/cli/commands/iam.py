@@ -706,20 +706,31 @@ def _oidc() -> Any:
 
 @clients_app.command("list")
 def clients_list(ctx: typer.Context) -> None:
-    """List the project's OIDCClient applications and how many roles each published."""
+    """List the OIDCClient applications (files, and the ones an administrator registered) and how many
+    roles each published."""
 
-    async def op(session: Any, _actor: str | None) -> list[Any]:
-        return list(await _oidc().catalogue(session))
+    async def op(session: Any, _actor: str | None) -> tuple[list[Any], list[Any]]:
+        from tuvl.core.oidc import stored_clients
 
-    published = _execute(ctx, op)
+        return list(await _oidc().catalogue(session)), await stored_clients.list_rows(session)
+
+    published, rows = _execute(ctx, op)
     from tuvl.core.oidc.clients import CLIENT_REGISTRY
 
-    table = Table("Client", "Redirect URIs", "ID token", "Roles")
+    table = Table("Client", "Source", "Redirect URIs", "ID token", "Roles")
+
+    def add(client_id: str, source: str, uris: Any, alg: str) -> None:
+        roles = sum(1 for r in published if r.client_id == client_id and not r.retired)
+        table.add_row(client_id, source, "\n".join(uris), alg, str(roles))
+
     for client in sorted(CLIENT_REGISTRY.values(), key=lambda c: c.client_id):
-        roles = sum(1 for r in published if r.client_id == client.client_id and not r.retired)
-        table.add_row(
-            client.client_id, "\n".join(client.redirect_uris), client.id_token_alg, str(roles)
-        )
+        add(client.client_id, "file", client.redirect_uris, client.id_token_alg)
+    for row in rows:
+        if row.client_id in CLIENT_REGISTRY:
+            source = "stored, shadowed by a file"
+        else:
+            source = "stored" if row.enabled else "stored, off"
+        add(row.client_id, source, row.redirect_uris, row.id_token_alg)
     console.print(table)
 
 

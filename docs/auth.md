@@ -377,7 +377,7 @@ It asks for an administrator's email and password (prompted, `--password-stdin`,
 | `reset-admin <email>` | Break-glass: makes the user an active administrator with a new password and restores the `superadmin` role. Asks for no login, so only use it when no administrator can sign in. |
 | `export` | Developer toolchain only: the live roles as a `RoleSeed`. |
 | `publish-roles [--provider NAME]` | Send this module's roles to its central tuvl IAM (the federation files with `provider: tuvl`, [sso](sso.md)). |
-| `clients list` | The project's `OIDCClient` applications and how many roles each published. |
+| `clients list` | The `OIDCClient` applications (files, and those an administrator registered through the API, marked in `Source`) and how many roles each published. |
 | `app-roles list [--client]` · `show <email>` · `assign` · `revoke` · `grant` · `ungrant` | The roles client applications published: who holds them (`assign` / `revoke <email> <client> <role>`), and which role here carries one (`grant` / `ungrant <role> <client> <app_role>`). |
 
 The service refuses a change that would leave no active administrator (a user holding an active role with `iam:admin`): disabling or deleting the last such role, revoking `iam:admin` from it, removing its last member, or disabling or deleting the last such user. A database that never had an administrator is not locked. `tuvl iam` changes appear in the logs as `auth.iam.cli` events with the acting administrator.

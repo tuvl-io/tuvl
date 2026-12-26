@@ -591,7 +591,9 @@ async def oauth_callback(
             raise
         from tuvl.core.oidc.router import federated_sign_in_refused
 
-        refused = federated_sign_in_refused(str(resume), str(exc.detail), exc.status_code)
+        refused = await federated_sign_in_refused(
+            session, str(resume), str(exc.detail), exc.status_code
+        )
         refused.delete_cookie(STATE_COOKIE, path=_state_cookie_path())
         return refused
     if resume:

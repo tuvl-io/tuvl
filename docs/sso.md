@@ -114,6 +114,73 @@ use and live while the session does (at most `TUVL_OIDC_REFRESH_TOKEN_DAYS`, 14)
 revokes everything issued from it, also when the two requests arrive together. Only hashes of codes, tokens and
 session cookies are stored.
 
+### Applications added while it runs
+
+An administrator can also register an application while the provider runs: no file, no restart. The provider
+makes its client secret, shows it once and keeps only a hash. These calls need `iam:admin`, as the other
+routes under `/auth/admin/oidc` do. A stored application is the same `OIDCClient` as a file's (same
+`client_id` rules, same redirect checks, same endpoints), with three differences:
+
+- It has **plain sign-in only**. It cannot create people or give roles (`/oidc/users` answers 403): there is no
+  `directory` for a stored application in this version.
+- **No `${VAR}` is read** in it. A value that holds `${` is refused.
+- **A file wins.** When a file declares the same `client_id`, the file's application is served, the stored one
+  is listed with `shadowed: true` and nobody can sign in through it. A file's application is changed in its
+  file: `PATCH`, rotating its secret and `DELETE` answer 409.
+
+```bash
+IAM=https://iam.corp.example/auth/admin/oidc/clients
+AUTH="Authorization: Bearer $ADMIN_TOKEN"
+
+# register: 201 with "client_secret", shown this once (Cache-Control: no-store)
+curl -X POST "$IAM" -H "$AUTH" -H 'Content-Type: application/json' -d '{
+  "client_id": "crm",
+  "description": "Customer relations",
+  "redirect_uris": ["https://crm.corp.example/auth/oauth/central/callback"],
+  "post_logout_redirect_uris": ["https://crm.corp.example/"]
+}'
+
+# the fields: description, redirect_uris (at least one), post_logout_redirect_uris, sign_in_page,
+# id_token_alg, refresh_tokens, require_role and enabled, with the meaning they have in a file
+
+curl "$IAM/crm" -H "$AUTH"                                   # one application, no secret
+curl -X PATCH "$IAM/crm" -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"require_role": true}'                                # the whole result is checked again
+curl -X POST "$IAM/crm/secret" -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"keep_old_hours": 24}'                                # a new secret, shown once
+curl -X DELETE "$IAM/crm/old-secret" -H "$AUTH"              # end the old secret now (204)
+curl -X PATCH "$IAM/crm" -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"enabled": false}'                                    # switch off
+curl -X DELETE "$IAM/crm" -H "$AUTH"                         # remove (204)
+```
+
+A body with a field the call does not know, including `client_secret`, is refused with 422: a secret is never
+taken from the caller. A refusal of the values (an `http://` address that is not `localhost`, a fragment, no
+`redirect_uris`) is a 422 whose `detail` lists the same sentences a broken file gets in the log; a wrong type
+(a number for `require_role`) is the framework's own 422. An id a file or another stored application holds is a
+409.
+
+**The secret** is 256 random bits (`secrets.token_urlsafe(32)`) and appears twice in the provider's life: in the
+answers to the register call and to a rotation. A listing or a read never holds it, nor does a log line or an
+error. What is stored is its SHA-256, compared in constant time.
+
+**Rotation.** `POST …/secret` makes a new secret. The one it replaces keeps working for `keep_old_hours` (0 to
+168, default 24; 0 ends it at once), so the application can switch to the new one without a gap. A second
+rotation ends the secret that was still waiting. `DELETE …/old-secret` ends it now. The listing says
+`has_old_secret` and until when (`old_secret_expires_at`).
+
+**Switching off against deleting.** `enabled: false` makes the application answer as one that does not exist:
+`/oidc/authorize` says it is not registered, `/oidc/token` (a code or a refresh token) and the roles and users
+endpoints refuse its credentials, `/oidc/userinfo` refuses its tokens and `/oidc/logout` sends nobody back to
+it. Nothing is deleted: switched on again, a refresh token that is still alive works, and its roles and
+holders are as they were. `DELETE` removes the registration and what was issued to it or published by it: its
+codes and tokens, and its published roles with the assignments and grants of them. The users it made stay,
+with `created_by_client` as history. Registering the same id again starts empty and with a new secret.
+
+Every change is logged with the administrator's id and the application's (`oidc.client.created`,
+`oidc.client.updated`, `oidc.client.secret_rotated`, `oidc.client.old_secret_ended`, `oidc.client.deleted`).
+The table is `tuvl_system_oidc_clients`; a database made by an earlier version gets it at the next start.
+
 ### Roles the applications publish
 
 Each application sends its role catalogue (name, description, scopes) at startup and with
@@ -393,8 +460,12 @@ too: a reset).
 These routes are in the `iam` API group (`iam:admin`), which production mounts only where you expose it
 ([Authentication](auth.md#production-iam)).
 
-`GET /auth/admin/oidc/clients` lists each client with `people` (how many users hold one of its roles),
-`require_role`, `sign_in_page` and its `directory` block. `GET /auth/admin/users?client=hr` lists those users
+`GET /auth/admin/oidc/clients` lists each client, declared by a file or [added while it runs](#applications-added-while-it-runs),
+with `source` (`file` or `stored`), `enabled`, `people` (how many users hold one of its roles), `require_role`,
+`sign_in_page` and its `directory` block. A stored application also shows `created_at`, `updated_at`,
+`has_old_secret` and `old_secret_expires_at`, and `shadowed: true` when a file declares its id. A stored
+application that is switched off is listed. `GET /auth/admin/oidc/clients/{client_id}` reads one.
+`GET /auth/admin/users?client=hr` lists those users
 ([Authentication](auth.md#6-the-iam-model) has the other filters and what a user carries: how they sign in,
 when they last did, which client created them).
 
@@ -490,7 +561,9 @@ to get a catalogue to assign from, it can `POST /oidc/roles` with its client cre
 
 - One directory: the central IAM runs as a `single_tenant` application (a `multi_tenant` one refuses to start
   with `TUVL_OIDC_ISSUER` set).
-- No consent screen and no dynamic client registration: every client is first-party, declared in YAML.
+- No consent screen and no self-registration by applications (RFC 7591): every client is first-party, declared
+  in a file or registered by an administrator. A stored application has plain sign-in only; it cannot create
+  people yet.
 - No back-channel logout: applications learn about a sign-out at their next refresh.
 - `TUVL_OIDC_RSA_KEY` has no rotation list yet; a new key invalidates outstanding RS256 ID tokens (they are
   short-lived).
