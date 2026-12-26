@@ -239,8 +239,11 @@ def _stored_problems(data: dict[str, Any]) -> list[str]:
         values += listed if isinstance(listed, list) else []
     if any(isinstance(v, str) and "${" in v for v in values):
         problems.append("a value must not contain '${': variables are read in files only")
-    if spec.get("directory") is not None:
-        problems.append("a stored application cannot have spec.directory")
+    block = spec.get("directory")
+    if isinstance(block, dict) and set(block) - {"roles", "max_invitations_per_hour"}:
+        problems.append(
+            "a stored application's directory holds only roles and max_invitations_per_hour"
+        )
     return problems
 
 

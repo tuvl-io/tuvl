@@ -7,10 +7,11 @@ secret is made here, handed out once, and kept as its SHA-256 only.
 from __future__ import annotations
 
 import datetime
+import hashlib
 import secrets
 from typing import Any
 
-from sqlalchemy import delete
+from sqlalchemy import delete, text
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -18,13 +19,16 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from tuvl.core.oidc.clients import (
     CLIENT_ID_RE,
     CLIENT_REGISTRY,
+    DEFAULT_INVITATIONS_PER_HOUR,
     KIND,
+    Directory,
     OIDCClient,
     client_problems,
     secret_digest,
 )
 from tuvl.core.oidc.models import (
     OIDCAppRole,
+    OIDCClientDirectory,
     OIDCCode,
     OIDCRoleGrant,
     OIDCStoredClient,
@@ -44,6 +48,8 @@ FIELDS: dict[str, Any] = {
     "id_token_alg": "RS256",
     "refresh_tokens": True,
     "require_role": False,
+    "assignable_roles": [],
+    "max_invitations_per_hour": DEFAULT_INVITATIONS_PER_HOUR,
     "enabled": True,
 }
 
@@ -67,6 +73,10 @@ def to_client(row: OIDCStoredClient) -> OIDCClient:
         description=row.description,
         require_role=row.require_role,
         sign_in_page=row.sign_in_page,
+        directory=Directory(
+            roles=frozenset(row.assignable_roles),
+            max_invitations_per_hour=row.max_invitations_per_hour,
+        ),
         stored=True,
         secret_hash=row.secret_hash,
         old_secret_hash=row.old_secret_hash,
@@ -86,11 +96,35 @@ async def find_client(db: AsyncSession, client_id: str) -> OIDCClient | None:
     return to_client(row) if row is not None and row.enabled else None
 
 
+async def _advisory(db: AsyncSession, client_id: str, *, shared: bool) -> None:
+    connection = await db.connection()
+    if connection.dialect.name != "postgresql":
+        return
+    key = int.from_bytes(hashlib.sha256(f"oidc-client:{client_id}".encode()).digest()[:8], "big")
+    function = "pg_advisory_xact_lock_shared" if shared else "pg_advisory_xact_lock"
+    await connection.execute(text(f"SELECT {function}(:k)"), {"k": key - (1 << 63)})
+
+
+async def lock_for_change(db: AsyncSession, client: OIDCClient) -> None:
+    """Hold *client* until the transaction ends against codes and tokens being issued, so that a change
+    of its access is seen by every issue that starts after it and waits for those under way."""
+    if client.stored:
+        await db.exec(
+            select(OIDCStoredClient.client_id)
+            .where(OIDCStoredClient.client_id == client.client_id)
+            .with_for_update()
+        )
+    else:
+        await _advisory(db, client.client_id, shared=False)
+
+
 async def hold_enabled(db: AsyncSession, client: OIDCClient) -> bool:
     """Whether *client* may be given a code or tokens now. A stored application's row is read with a
     shared lock that lasts until the caller's commit: switching it off or deleting it waits for the
-    codes and tokens being issued, and what it then removes includes them."""
+    codes and tokens being issued, and what it then removes includes them. The same for the access an
+    administrator changes, of a file's application too, which has no row: see :func:`lock_for_change`."""
     if not client.stored:
+        await _advisory(db, client.client_id, shared=True)
         return True
     found = await db.exec(
         select(OIDCStoredClient.enabled)
@@ -139,7 +173,11 @@ def problems_of(client_id: str, fields: dict[str, Any]) -> list[str]:
         if key in fields
     }
     document = {"kind": KIND, "version": "v1", "metadata": metadata, "enabled": fields["enabled"]}
-    return client_problems({**document, "spec": spec}, stored=True)
+    directory = {
+        "roles": fields["assignable_roles"],
+        "max_invitations_per_hour": fields["max_invitations_per_hour"],
+    }
+    return client_problems({**document, "spec": {**spec, "directory": directory}}, stored=True)
 
 
 class ClientExistsError(Exception):
@@ -147,9 +185,14 @@ class ClientExistsError(Exception):
 
 
 async def create(
-    db: AsyncSession, client_id: str, fields: dict[str, Any], admin: str
+    db: AsyncSession,
+    client_id: str,
+    fields: dict[str, Any],
+    admin: str,
+    access: dict[str, str] | None = None,
 ) -> tuple[OIDCStoredClient, str]:
-    """Store a new application and the secret it is given (shown once, never kept)."""
+    """Store a new application, with its access to directories, and the secret it is given (shown once,
+    never kept)."""
     if client_id in CLIENT_REGISTRY or await get_row(db, client_id) is not None:
         raise ClientExistsError(client_id)
     secret = new_client_secret()
@@ -164,6 +207,8 @@ async def create(
         updated_by=admin,
     )
     db.add(row)
+    for directory, level in (access or {}).items():
+        db.add(OIDCClientDirectory(client_id=client_id, directory=directory, access=level))
     try:
         await db.commit()
     except IntegrityError as exc:
@@ -228,6 +273,7 @@ async def remove(db: AsyncSession, row: OIDCStoredClient) -> dict[str, int]:
         ("user_roles", OIDCUserAppRole),
         ("role_grants", OIDCRoleGrant),
         ("roles", OIDCAppRole),
+        ("directories", OIDCClientDirectory),
     ):
         done = await db.exec(delete(table).where(col(table.client_id) == client_id))
         counts[label] = done.rowcount

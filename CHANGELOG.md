@@ -14,12 +14,25 @@ release below is the current one.
 
 ### Added
 
+- **Directories of people, and each application's access to them** (ISS-0384). The provider holds one or more
+  directories; a person is in exactly one and an address stays unique across them. `default` is built in, holds
+  everyone who existed before and cannot be removed. An application has no access, `read` or `write` to each
+  directory: people of a directory it cannot reach get no code and no refresh (a refusal like a missing role), `read`
+  lets it read and give roles to its people, `write` also creates and invites into the directory and removes people it
+  made. A file's application keeps what its file says (`write` on `default` with `directory.create_users`, else
+  `read`); a stored application has the entries an administrator sets. New: `GET/POST/PATCH/DELETE
+  /auth/admin/directories`, `PUT/DELETE /auth/admin/oidc/clients/{client_id}/directories/{directory}`, `directory`
+  on `/auth/admin/users` (create, move, `?directory=`), on `POST /oidc/users`, and in the ID token and `userinfo`
+  with the scope `profile`; `assignable_roles` and `max_invitations_per_hour` on a stored application; `tuvl iam
+  directories` and `tuvl iam users create --directory`. The tables `tuvl_system_iam_directories` and
+  `tuvl_system_oidc_client_directories` and the column `tuvl_system_iam_users.directory` are added to an existing
+  database at start. See [Single sign-on](docs/sso.md#directories).
+
 - **An administrator registers applications while the central IAM runs** (ISS-0384). `POST /auth/admin/oidc/clients`
   adds an application, `PATCH …/{client_id}` changes it or switches it off, `POST …/{client_id}/secret` rotates its
   secret (the old one keeps working for `keep_old_hours`, 0 to 168) and `DELETE` removes it with its codes, tokens and
   published roles: no file and no restart. The provider makes the client secret, shows it once and keeps only its
-  SHA-256. A file that declares the same id wins (the stored copy it shadows can be removed with `DELETE`), and a stored application has plain sign-in only (it cannot create
-  people yet). `GET /auth/admin/oidc/clients` lists both kinds with `source`, `enabled` and `shadowed`; `tuvl iam
+  SHA-256. A file that declares the same id wins (the stored copy it shadows can be removed with `DELETE`), and a stored application gets only the access an administrator gives it. `GET /auth/admin/oidc/clients` lists both kinds with `source`, `enabled` and `shadowed`; `tuvl iam
   clients list` marks the stored ones. The table `tuvl_system_oidc_clients` is created at start in an existing
   database. See [Single sign-on](docs/sso.md#applications-added-while-it-runs).
 

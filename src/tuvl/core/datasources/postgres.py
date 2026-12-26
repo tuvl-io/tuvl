@@ -711,6 +711,9 @@ async def ensure_iam_indexes(engine: AsyncEngine) -> None:
     from tuvl.core.auth.models import IAMUser
 
     users = table_of(IAMUser).name
+    await ensure_indexes(
+        engine, ((f"ix_{users}_directory", f'ON "{users}" (directory)'),), unique=False
+    )
     async with engine.connect() as conn:
         groups = (
             await conn.execute(
@@ -735,11 +738,31 @@ async def ensure_iam_indexes(engine: AsyncEngine) -> None:
     )
 
 
+async def _ensure_default_directory(conn: AsyncConnection) -> None:
+    """The built-in directory ``default`` exists after every start (a request also makes it when it is
+    missing)."""
+    from tuvl.core.auth.models import DEFAULT_DIRECTORY, IAMDirectory
+
+    table = table_of(IAMDirectory).name
+    if (await conn.execute(text("SELECT to_regclass(:t)"), {"t": table})).scalar_one() is None:
+        return
+    await conn.execute(
+        text(
+            f'INSERT INTO "{table}" (id, name, description, created_at, updated_at, created_by) '
+            "VALUES (:id, 'Default', 'Everyone who existed before directories did.', "
+            "now() AT TIME ZONE 'utc', now() AT TIME ZONE 'utc', 'system') "
+            "ON CONFLICT (id) DO NOTHING"
+        ),
+        {"id": DEFAULT_DIRECTORY},
+    )
+
+
 async def ensure_iam_columns(conn: AsyncConnection) -> None:
     """Add the columns IAM tables gained after a database was first booted (``create_all`` never alters).
 
     Idempotent. Roles can be disabled since 2.1; an older database has no ``is_active`` on its roles.
-    Users carry ``email_verified`` since 2.2, ``last_sign_in_at`` and ``created_by_client`` since 2.3.
+    Users carry ``email_verified`` since 2.2, ``last_sign_in_at``, ``created_by_client`` and ``directory``
+    since 2.3; everyone already there is in the built-in directory ``default``.
     """
     from tuvl.core.auth.models import IAMRole, IAMUser
 
@@ -766,6 +789,14 @@ async def ensure_iam_columns(conn: AsyncConnection) -> None:
                 await conn.execute(
                     text(f'ALTER TABLE "{users}" ADD COLUMN IF NOT EXISTS {column} {kind}')
                 )
+        if not await _has_column(conn, users, "directory"):
+            await conn.execute(
+                text(
+                    f'ALTER TABLE "{users}" ADD COLUMN IF NOT EXISTS '
+                    "directory VARCHAR NOT NULL DEFAULT 'default'"
+                )
+            )
+    await _ensure_default_directory(conn)
     roles = table_of(IAMRole).name
     if not await _has_column(conn, roles, "is_active"):
         await conn.execute(
@@ -825,6 +856,7 @@ async def init_db() -> None:
     # Always create IAM tables on the primary datasource when it exists.
     if _PRIMARY_DS in _engines_rw:
         from tuvl.core.auth.models import (
+            IAMDirectory,
             IAMLoginAttempt,
             IAMOAuthState,
             IAMPasswordToken,
@@ -838,6 +870,7 @@ async def init_db() -> None:
         from tuvl.core.oidc.models import CLIENT_TABLES, PROVIDER_TABLES
 
         iam_tables = [
+            table_of(IAMDirectory),
             table_of(IAMUser),
             table_of(IAMRole),
             table_of(IAMUserRole),

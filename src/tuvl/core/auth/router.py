@@ -61,6 +61,9 @@ class CreateUserRequest(BaseModel):
         description="Plaintext password (will be hashed). Omit for federated-only accounts.",
     )
     is_active: bool = True
+    directory: str = Field(
+        default="default", max_length=64, description="The directory of people the user is put in."
+    )
 
 
 class InviteRequest(BaseModel):
@@ -102,6 +105,11 @@ class UpdateUserRequest(BaseModel):
     email_verified: bool | None = Field(
         default=None,
         description="Vouch for the address (true) or not: an OpenID provider sends it as email_verified.",
+    )
+    directory: str | None = Field(
+        default=None,
+        max_length=64,
+        description="Move the user to this directory of people. Omit to leave unchanged.",
     )
 
 
@@ -147,6 +155,8 @@ class UserResponse(BaseModel):
     last_sign_in_at: datetime.datetime | None = None
     #: The OpenID client that made the account, when one did.
     created_by_client: str | None = None
+    #: The directory of people the user is in.
+    directory: str = "default"
     #: Until when an unused set-password link works.
     password_link_expires_at: datetime.datetime | None = None
 
@@ -172,6 +182,7 @@ def _user_response(
         created_at=user.created_at,
         last_sign_in_at=user.last_sign_in_at,
         created_by_client=user.created_by_client,
+        directory=user.directory,
         password_link_expires_at=link_ends,
     )
 
@@ -510,6 +521,7 @@ async def create_user(
             first_name=req.first_name,
             last_name=req.last_name,
             is_active=req.is_active,
+            directory=req.directory,
         )
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -576,14 +588,25 @@ async def list_users(
         str | None,
         Query(max_length=64, description="Only users who hold a role of this OpenID client."),
     ] = None,
+    directory: Annotated[
+        str | None, Query(max_length=64, description="Only the people of this directory.")
+    ] = None,
 ) -> list[UserResponse]:
     """With ``limit`` the ``X-Total-Count`` header carries how many users match in all."""
     try:
         pairs = await iam_service.list_users(
-            session, limit=limit, offset=offset, q=q, state=state, client=client
+            session,
+            limit=limit,
+            offset=offset,
+            q=q,
+            state=state,
+            client=client,
+            directory=directory,
         )
         if limit is not None:
-            total = await iam_service.count_users(session, q=q, state=state, client=client)
+            total = await iam_service.count_users(
+                session, q=q, state=state, client=client, directory=directory
+            )
             response.headers["X-Total-Count"] = str(total)
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -653,6 +676,7 @@ async def update_user(
             last_name=req.last_name,
             phone_number=req.phone_number,
             email_verified=req.email_verified,
+            directory=req.directory,
         )
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

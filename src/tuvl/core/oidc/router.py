@@ -26,7 +26,7 @@ from tuvl.core.auth.iam_service import AuthenticationError, ThrottledError
 from tuvl.core.auth.router import IamSession
 from tuvl.core.auth.schemas import SCOPE_NAME_RE
 from tuvl.core.logger import logger
-from tuvl.core.oidc import directory, pages, service
+from tuvl.core.oidc import access, directory, pages, service
 from tuvl.core.oidc.clients import OIDCClient, origin_of
 from tuvl.core.oidc.directory import DirectoryError
 from tuvl.core.oidc.service import OAuthError
@@ -101,6 +101,7 @@ async def discovery() -> JSONResponse:
                 "name",
                 "given_name",
                 "family_name",
+                "directory",
                 "email",
                 "email_verified",
                 "roles",
@@ -254,10 +255,10 @@ def _login_form(
     return response
 
 
-_NO_ROLE = OAuthError("access_denied", "the user holds no role of this application")
+_NO_ACCESS = OAuthError("access_denied", "the user has no access to this application")
 
 
-async def _no_role(
+async def _no_access(
     db: AsyncSession, client: OIDCClient, session: Any, params: dict[str, str]
 ) -> Response:
     """The answer to a signed-in user a ``require_role`` client turns away: no code is issued."""
@@ -265,7 +266,7 @@ async def _no_role(
         "oidc.authorize.no_role", client_id=client.client_id, user_id=str(session.user_id)
     )
     if "none" in (params.get("prompt") or "").split():
-        return _error_redirect(params["redirect_uri"], params.get("state"), _NO_ROLE)
+        return _error_redirect(params["redirect_uri"], params.get("state"), _NO_ACCESS)
     if client.sign_in_page:
         # prompt=login: the page's links ask for a sign-in, or the session this browser holds would
         # answer in its place
@@ -293,8 +294,13 @@ async def _no_role(
 async def _finish(
     db: AsyncSession, client: OIDCClient, session: Any, params: dict[str, str], scope: str
 ) -> Response:
+    try:
+        # before the check: a change of the application's access waits for this issue, or is seen by it
+        await service.hold(db, client)
+    except OAuthError:
+        return _not_registered()
     if await service.turned_away(db, client, session.user_id):
-        return await _no_role(db, client, session, params)
+        return await _no_access(db, client, session, params)
     try:
         code = await service.issue_code(
             db,
@@ -502,6 +508,7 @@ async def token(request: Request, db: IamSession) -> JSONResponse:
             )
         else:
             raise OAuthError("unsupported_grant_type", "use authorization_code or refresh_token")
+        await service.hold(db, client)
         if await service.turned_away(db, client, grant.user.id):
             # the answer an ended session gets: the application signs the user out
             if grant.family:
@@ -509,7 +516,7 @@ async def token(request: Request, db: IamSession) -> JSONResponse:
             logger.warning(
                 "oidc.token.no_role", client_id=client.client_id, user_id=str(grant.user.id)
             )
-            raise OAuthError("invalid_grant", _NO_ROLE.description)
+            raise OAuthError("invalid_grant", _NO_ACCESS.description)
         body = await service.issue_tokens(db, grant)
     except OAuthError as exc:
         return _oauth_error(exc)
@@ -525,7 +532,8 @@ async def _userinfo(request: Request, db: AsyncSession) -> JSONResponse:
     token_value = header[7:].strip() if header.lower().startswith("bearer ") else ""
     found = await service.access_grant(db, token_value) if token_value else None
     # the tokens of an application that is switched off or gone are not honoured
-    if found is None or await find_client(db, found[0].client_id) is None:
+    client = await find_client(db, found[0].client_id) if found is not None else None
+    if found is None or client is None or not await access.signs_in(db, client, found[1].id):
         return JSONResponse(
             {"error": "invalid_token"},
             status_code=401,
@@ -671,6 +679,8 @@ class NewUserRequest(BaseModel):
     last_name: str | None = Field(default=None, max_length=directory.NAME_MAX)
     roles: list[Annotated[str, Field(max_length=128)]] = Field(default_factory=list, max_length=50)
     invite_ttl_hours: int = _TTL
+    #: the directory of people the new person goes into; left out: the one it may write to
+    directory: str | None = Field(default=None, max_length=64)
 
 
 class InviteAgainRequest(BaseModel):
@@ -745,6 +755,7 @@ async def create_client_user(request: Request, db: IamSession) -> Response:
             last_name=body.last_name,
             roles=body.roles,
             ttl_hours=body.invite_ttl_hours,
+            directory_id=body.directory,
         )
         return _person(await directory.describe(db, client, user), 201 if created else 200)
     except DirectoryError as exc:

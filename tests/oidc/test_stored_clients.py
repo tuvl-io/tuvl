@@ -42,6 +42,7 @@ async def create(world: World, client_id: str = "crm", **fields: Any) -> httpx.R
         "description": "CRM",
         "redirect_uris": [REDIRECT],
         "post_logout_redirect_uris": [LOGOUT],
+        "directories": {"default": "read"},
         **fields,
     }
     return await world.hub.post(CLIENTS, json=body, headers=admin())

@@ -69,6 +69,8 @@ async def test_the_table_is_made_in_a_database_an_earlier_version_made(hub: Asyn
         "id_token_alg",
         "refresh_tokens",
         "require_role",
+        "assignable_roles",
+        "max_invitations_per_hour",
         "secret_hash",
         "old_secret_hash",
         "old_secret_expires_at",
