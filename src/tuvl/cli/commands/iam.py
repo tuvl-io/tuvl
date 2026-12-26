@@ -58,7 +58,13 @@ app_roles_app = typer.Typer(
     help="Roles client applications published here, and who holds them (OpenID provider).",
     no_args_is_help=True,
 )
+directories_app = typer.Typer(
+    name="directories",
+    help="Directories of people (OpenID provider): every user is in exactly one.",
+    no_args_is_help=True,
+)
 iam_app.add_typer(clients_app, name="clients")
+iam_app.add_typer(directories_app, name="directories")
 iam_app.add_typer(app_roles_app, name="app-roles")
 
 
@@ -436,18 +442,19 @@ def roles_remove_user(
 
 @users_app.command("list")
 def users_list(ctx: typer.Context) -> None:
-    """List users with their roles."""
+    """List users with their directory and roles."""
 
     async def op(session: Any, _actor: str | None) -> list[tuple[IAMUser, list[str]]]:
         users: list[tuple[IAMUser, list[str]]] = await _svc().list_users(session)
         return users
 
-    table = Table("Email", "Name", "Active", "Roles")
+    table = Table("Email", "Name", "Directory", "Active", "Roles")
     for user, roles in sorted(_execute(ctx, op), key=lambda p: p[0].email):
         name = " ".join(p for p in (user.first_name, user.last_name) if p)
         table.add_row(
             user.email,
             name,
+            user.directory,
             "yes" if user.is_active else "[yellow]disabled[/yellow]",
             ", ".join(sorted(roles)) or "[dim]none[/dim]",
         )
@@ -470,6 +477,9 @@ def users_create(
             "--no-password", help="Create the user with no password; give them `users invite`."
         ),
     ] = False,
+    directory: Annotated[
+        str, typer.Option("--directory", help="The directory of people to put the user in.")
+    ] = "default",
 ) -> None:
     """Create a user. The password is prompted (or TUVL_IAM_NEW_PASSWORD) unless --no-password."""
     password = None if no_password else _new_password(email)
@@ -483,6 +493,7 @@ def users_create(
             first_name=first_name,
             last_name=last_name,
             phone_number=phone,
+            directory=directory,
         )
         for held in roles:
             await _svc().assign_role(session, user.id, held.id)
@@ -490,6 +501,50 @@ def users_create(
 
     _execute(ctx, op)
     _done(f"Created {email}.")
+
+
+@directories_app.command("list")
+def directories_list(ctx: typer.Context) -> None:
+    """List the directories of people and how many people each holds."""
+    from tuvl.core.auth import directories
+
+    async def op(session: Any, _actor: str | None) -> list[Any]:
+        return await directories.list_all(session)
+
+    table = Table("Id", "Name", "People", "Description")
+    for row, people in _execute(ctx, op):
+        table.add_row(row.id, row.name, str(people), row.description or "")
+    console.print(table)
+
+
+@directories_app.command("create")
+def directories_create(
+    ctx: typer.Context,
+    directory_id: Annotated[
+        str, typer.Argument(metavar="ID", help="Lowercase letters, digits, - and _.")
+    ],
+    name: Annotated[str, typer.Option("--name", help="The name people see.")],
+    description: Annotated[str | None, typer.Option("--description")] = None,
+) -> None:
+    """Add a directory of people."""
+    from tuvl.core.auth import directories
+
+    problems = [
+        directories.id_problem(directory_id),
+        *directories.problems(name=name, description=description),
+    ]
+    if any(problems):
+        raise _fail("; ".join(p for p in problems if p))
+
+    async def op(session: Any, actor: str | None) -> None:
+        try:
+            await directories.create(session, directory_id, name, description, actor or "cli")
+        except directories.DirectoryExistsError:
+            raise _fail(f"A directory '{directory_id}' exists.") from None
+        _audit(actor, "directories create", directory_id)
+
+    _execute(ctx, op)
+    _done(f"Created directory {directory_id}.")
 
 
 @users_app.command("invite")

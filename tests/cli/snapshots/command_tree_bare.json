@@ -116,6 +116,14 @@
   "hidden": false
  },
  {
+  "command": "iam directories create",
+  "hidden": false
+ },
+ {
+  "command": "iam directories list",
+  "hidden": false
+ },
+ {
   "command": "iam export",
   "hidden": true
  },

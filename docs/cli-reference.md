@@ -1102,6 +1102,23 @@ Is every scope this project enforces granted by an active role? Exits 1 if not.
 List the OIDCClient applications (files, and the ones an administrator registered) and how many roles each published.
 
 
+### `tuvl iam directories create`
+
+Add a directory of people.
+
+Arguments: `<directory_id>`
+
+| Option | Value | Default | What it does |
+|---|---|---|---|
+| `--name` | TEXT |  | The name people see. |
+| `--description` | TEXT |  |  |
+
+
+### `tuvl iam directories list`
+
+List the directories of people and how many people each holds.
+
+
 ### `tuvl iam export` *(toolchain)*
 
 Write the live roles as a RoleSeed document for the next fresh database.
@@ -1216,6 +1233,7 @@ Arguments: `<email>`
 | `--phone` | TEXT |  |  |
 | `--role`, `-r` | TEXT (repeatable) |  | A role to give (repeatable). |
 | `--no-password` |  |  | Create the user with no password; give them `users invite`. |
+| `--directory` | TEXT | `default` | The directory of people to put the user in. |
 
 
 ### `tuvl iam users disable`
@@ -1246,7 +1264,7 @@ Arguments: `<email>`
 
 ### `tuvl iam users list`
 
-List users with their roles.
+List users with their directory and roles.
 
 
 ### `tuvl iam users unlock`

@@ -43,10 +43,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, or_, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from tuvl.core.auth import directories
 from tuvl.core.auth.blacklist import token_blacklist
 from tuvl.core.auth.crypto import aget_password_hash, averify_password, get_password_hash
 from tuvl.core.auth.federation_loader import load_all_federation_providers
 from tuvl.core.auth.models import (
+    DEFAULT_DIRECTORY,
     IAMLoginAttempt,
     IAMPasswordToken,
     IAMRole,
@@ -668,6 +670,7 @@ async def create_user(
     first_name: str | None = None,
     last_name: str | None = None,
     is_active: bool = True,
+    directory: str = DEFAULT_DIRECTORY,
 ) -> tuple[IAMUser, list[str]]:
     email = normalize_email(email)
     if not email:
@@ -678,8 +681,10 @@ async def create_user(
     if existing is not None:
         raise ConflictError(f"User '{email}' already exists.")
 
+    await _in_directory(session, directory)
     hashed = await aget_password_hash(password) if password else None
     user = IAMUser(
+        directory=directory,
         email=email,
         phone_number=phone_number,
         first_name=first_name,
@@ -702,6 +707,15 @@ async def create_user(
     await session.refresh(user)
 
     return user, []
+
+
+async def _in_directory(session: AsyncSession, directory: str) -> None:
+    """Refuse an unknown directory. The directory's row is held until the commit, so one being removed
+    waits for this person."""
+    try:
+        await directories.require(session, directory)
+    except directories.DirectoryNotFoundError:
+        raise ValidationError(f"Unknown directory '{directory[:64]}'.") from None
 
 
 _IN_CHUNK = 5000  # ids per IN (...) list
@@ -743,7 +757,13 @@ async def _scopes_by_role(
 USER_STATES = ("invited", "active", "off")
 
 
-def _matching(stmt: Any, q: str | None, state: str | None, client: str | None) -> Any:
+def _matching(
+    stmt: Any,
+    q: str | None,
+    state: str | None,
+    client: str | None,
+    directory: str | None = None,
+) -> Any:
     """*stmt* narrowed to the users whose address or name holds *q*, who are in *state* (``invited``: no
     password and no outside provider yet; ``off``: disabled) and who hold a role of the OpenID *client*."""
     if q:
@@ -767,6 +787,8 @@ def _matching(stmt: Any, q: str | None, state: str | None, client: str | None) -
                 col(IAMUser.is_active).is_(True),
                 never_signed_in if state == "invited" else ~never_signed_in,
             )
+    if directory is not None:
+        stmt = stmt.where(col(IAMUser.directory) == directory)
     if client is not None:
         from tuvl.core.oidc.service import holders_of
 
@@ -782,10 +804,15 @@ async def list_users(
     q: str | None = None,
     state: str | None = None,
     client: str | None = None,
+    directory: str | None = None,
 ) -> list[tuple[IAMUser, list[str]]]:
     """Users by email with their role names: two queries however many there are. No *limit*: all of them.
-    *q*, *state* and *client* narrow the list (:func:`_matching`)."""
-    stmt = _matching(select(IAMUser), q, state, client).order_by(col(IAMUser.email)).offset(offset)
+    *q*, *state*, *client* and *directory* narrow the list (:func:`_matching`)."""
+    stmt = (
+        _matching(select(IAMUser), q, state, client, directory)
+        .order_by(col(IAMUser.email))
+        .offset(offset)
+    )
     if limit is not None:
         stmt = stmt.limit(limit)
     users = list((await session.exec(stmt)).all())
@@ -799,9 +826,10 @@ async def count_users(
     q: str | None = None,
     state: str | None = None,
     client: str | None = None,
+    directory: str | None = None,
 ) -> int:
     """How many users :func:`list_users` would give without *limit* and *offset*."""
-    found = _matching(select(IAMUser.id), q, state, client).subquery()
+    found = _matching(select(IAMUser.id), q, state, client, directory).subquery()
     return int((await session.exec(select(func.count()).select_from(found))).one())
 
 
@@ -884,6 +912,7 @@ async def update_user(
     last_name: Any = UNSET,
     phone_number: Any = UNSET,
     email_verified: Any = UNSET,
+    directory: Any = UNSET,
 ) -> tuple[IAMUser, list[str]]:
     """Update only the fields whose caller-supplied value is not :data:`UNSET`
     and not ``None`` — matching the original REST ``is not None`` semantics
@@ -911,6 +940,10 @@ async def update_user(
         user.phone_number = phone_number
     if email_verified is not UNSET and email_verified is not None:
         user.email_verified = email_verified
+    if directory is not UNSET and directory is not None and directory != user.directory:
+        # a move ends no session: each application checks the person's directory at its next refresh
+        await _in_directory(session, directory)
+        user.directory = directory
 
     await session.flush()
     await _keep_an_admin(session, before)

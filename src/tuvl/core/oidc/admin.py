@@ -10,15 +10,17 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Body, HTTPException, Response, status
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
-from tuvl.core.auth import iam_service
+from tuvl.core.auth import directories, iam_service
+from tuvl.core.auth.models import DEFAULT_DIRECTORY
 from tuvl.core.auth.router import AdminUser, IamSession
 from tuvl.core.logger import logger
-from tuvl.core.oidc import service
+from tuvl.core.oidc import access, service
 from tuvl.core.oidc import stored_clients as stored
 from tuvl.core.oidc.clients import CLIENT_REGISTRY, OIDCClient
 from tuvl.core.oidc.models import OIDCStoredClient
 
 admin_router = APIRouter(prefix="/auth/admin/oidc", tags=["iam"])
+directories_router = APIRouter(prefix="/auth/admin/directories", tags=["iam"])
 
 
 class ClientDirectory(BaseModel):
@@ -28,6 +30,13 @@ class ClientDirectory(BaseModel):
     roles: list[str]
     denied_email_domains: list[str]
     max_invitations_per_hour: int
+
+
+class DirectoryAccess(BaseModel):
+    directory: str
+    access: Literal["read", "write"]
+    #: ``file``: the entry a file gives (``default`` only); ``stored``: set through this API
+    source: Literal["file", "stored"]
 
 
 class ClientSummary(BaseModel):
@@ -54,6 +63,11 @@ class ClientSummary(BaseModel):
     updated_at: datetime.datetime | None = None
     has_old_secret: bool = False
     old_secret_expires_at: datetime.datetime | None = None
+    #: what the application may do with the people of each directory; a directory not listed: nothing
+    directories: list[DirectoryAccess] = []
+    #: the roles of its own the application may give and take (a file's ``directory.roles``)
+    assignable_roles: list[str] = []
+    max_invitations_per_hour: int = 60
 
 
 class ClientCreated(ClientSummary):
@@ -70,6 +84,8 @@ class ClientSecret(BaseModel):
 
 _Address = Annotated[str, Field(max_length=2048)]
 _Addresses = Annotated[list[_Address], Field(max_length=50)]
+_Roles = Annotated[list[Annotated[str, Field(max_length=128)]], Field(max_length=200)]
+_Invitations = Annotated[int, Field(strict=True)]
 
 
 class NewClient(BaseModel):
@@ -85,7 +101,11 @@ class NewClient(BaseModel):
     id_token_alg: str = "RS256"  # noqa: S105 — an algorithm name
     refresh_tokens: StrictBool = True
     require_role: StrictBool = False
+    assignable_roles: _Roles = Field(default_factory=list)
+    max_invitations_per_hour: _Invitations = stored.DEFAULT_INVITATIONS_PER_HOUR
     enabled: StrictBool = True
+    #: access to directories, ``{"<directory id>": "read" | "write"}``
+    directories: dict[str, Literal["read", "write"]] = Field(default_factory=dict)
 
 
 class ClientChange(BaseModel):
@@ -100,7 +120,15 @@ class ClientChange(BaseModel):
     id_token_alg: str = "RS256"  # noqa: S105 — an algorithm name
     refresh_tokens: StrictBool = True
     require_role: StrictBool = False
+    assignable_roles: _Roles = Field(default_factory=list)
+    max_invitations_per_hour: _Invitations = stored.DEFAULT_INVITATIONS_PER_HOUR
     enabled: StrictBool = True
+
+
+class AccessBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    access: Literal["read", "write"]
 
 
 class SecretRotation(BaseModel):
@@ -160,8 +188,14 @@ async def _summary(
             denied_email_domains=list(c.directory.denied_email_domains),
             max_invitations_per_hour=c.directory.max_invitations_per_hour,
         )
-        if c.directory.create_users or c.directory.roles
+        if row is None and (c.directory.create_users or c.directory.roles)
         else None,
+        directories=[
+            DirectoryAccess(directory=e.directory, access=e.access, source=e.source)  # type: ignore[arg-type]
+            for e in await access.entries_of(db, c)
+        ],
+        assignable_roles=sorted(c.directory.roles),
+        max_invitations_per_hour=c.directory.max_invitations_per_hour,
         post_logout_redirect_uris=list(c.post_logout_redirect_uris),
         refresh_tokens=c.refresh_tokens,
         source="stored" if row is not None else "file",
@@ -235,13 +269,21 @@ async def create_client(
     response.headers.update(_NO_STORE)
     fields = {name: getattr(body, name) for name in stored.FIELDS}
     problems = _unknown(body) + stored.problems_of(body.client_id, fields)
+    for directory in body.directories:
+        # held until the commit below: a directory being removed waits for this entry
+        if not await directories.usable(db, directory):
+            problems.append(f"unknown directory '{directory[:64]}'")
     if problems:
         raise _unprocessable(problems)
     try:
-        row, secret = await stored.create(db, body.client_id, fields, admin.user_id)
+        row, secret = await stored.create(
+            db, body.client_id, fields, admin.user_id, dict(body.directories)
+        )
     except stored.ClientExistsError:
         raise HTTPException(status_code=409, detail="An application with this id exists.") from None
     logger.info("oidc.client.created", client_id=row.client_id, admin=admin.user_id)
+    if "write" in body.directories.values():
+        _warn_without_delivery(row.client_id)
     summary = await _summary(db, stored.to_client(row), [], row)
     return ClientCreated(**summary.model_dump(), client_secret=secret)
 
@@ -250,6 +292,20 @@ async def create_client(
     "/clients/{client_id}", response_model=ClientSummary, summary="One registered OpenID client"
 )
 async def get_client(client_id: str, db: IamSession, _admin: AdminUser) -> ClientSummary:
+    return await _application(db, client_id)
+
+
+def _warn_without_delivery(client_id: str) -> None:
+    """An application that may write somewhere creates people only where invitations can be delivered:
+    say now, as the start-time check knows files only."""
+    from tuvl.core.oidc.directory import delivery_problem
+
+    problem = delivery_problem()
+    if problem:
+        logger.warning("oidc.invitation.no_delivery", client_id=client_id, reason=problem)
+
+
+async def _application(db: IamSession, client_id: str) -> ClientSummary:
     published = await service.catalogue(db, client_id)
     declared = CLIENT_REGISTRY.get(client_id)
     if declared is not None:
@@ -318,6 +374,70 @@ async def end_old_client_secret(client_id: str, db: IamSession, admin: AdminUser
     row = await _stored_row(db, client_id)
     await stored.end_old_secret(db, row, admin.user_id)
     logger.info("oidc.client.old_secret_ended", client_id=client_id, admin=admin.user_id)
+
+
+@admin_router.put(
+    "/clients/{client_id}/directories/{directory}",
+    response_model=ClientSummary,
+    summary="Give an application access to a directory of people",
+)
+async def set_directory_access(
+    client_id: str, directory: str, body: AccessBody, db: IamSession, admin: AdminUser
+) -> ClientSummary:
+    await _lock_access(db, client_id, directory)
+    await access.set_access(db, client_id, directory, body.access)
+    await db.commit()
+    logger.info(
+        "oidc.client.access_set",
+        client_id=client_id,
+        directory=directory,
+        access=body.access,
+        admin=admin.user_id,
+    )
+    if body.access == access.WRITE:
+        _warn_without_delivery(client_id)
+    return await _application(db, client_id)
+
+
+@admin_router.delete(
+    "/clients/{client_id}/directories/{directory}",
+    response_model=ClientSummary,
+    summary="Take an application's access to a directory away",
+)
+async def remove_directory_access(
+    client_id: str, directory: str, db: IamSession, admin: AdminUser
+) -> ClientSummary:
+    await _lock_access(db, client_id, directory)
+    removed = await access.remove_access(db, client_id, directory)
+    await db.commit()
+    logger.info(
+        "oidc.client.access_removed",
+        client_id=client_id,
+        directory=directory,
+        held=removed,
+        admin=admin.user_id,
+    )
+    return await _application(db, client_id)
+
+
+async def _lock_access(db: IamSession, client_id: str, directory: str) -> None:
+    """Check the call may change this entry and hold the application against codes and tokens being
+    issued until the change commits: 404 for an unknown application or directory, 409 for the entry a
+    file gives."""
+    declared = CLIENT_REGISTRY.get(client_id)
+    if declared is not None:
+        if directory == DEFAULT_DIRECTORY:
+            raise HTTPException(
+                status_code=409,
+                detail="This entry is given by the application's file: change the file.",
+            )
+        await stored.lock_for_change(db, declared)
+    else:
+        row = await stored.get_row(db, client_id, lock=True)
+        if row is None:
+            raise HTTPException(status_code=404, detail="Application not found.")
+    if not await directories.usable(db, directory):
+        raise HTTPException(status_code=404, detail="Directory not found.")
 
 
 @admin_router.delete(
@@ -483,3 +603,121 @@ async def remove_role_grant(
 ) -> None:
     if not await service.ungrant_from_role(db, await _role_id(db, role_name), client_id, role):
         raise HTTPException(status_code=404, detail="The role does not carry this client role.")
+
+
+# ── Directories of people ─────────────────────────────────────────────────────
+
+
+class DirectoryView(BaseModel):
+    id: str
+    name: str
+    description: str | None
+    #: the built-in directory, which cannot be removed
+    built_in: bool
+    #: people in it
+    people: int
+    created_at: datetime.datetime
+
+
+class NewDirectory(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    id: str = Field(max_length=64)
+    name: str = Field(max_length=200)
+    description: str | None = Field(default=None, max_length=1000)
+
+
+class DirectoryChange(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    name: str = Field(default="", max_length=200)
+    description: str | None = Field(default=None, max_length=1000)
+
+
+def _directory_view(row: Any, people: int) -> DirectoryView:
+    return DirectoryView(
+        id=row.id,
+        name=row.name,
+        description=row.description,
+        built_in=row.id == DEFAULT_DIRECTORY,
+        people=people,
+        created_at=row.created_at,
+    )
+
+
+async def _directory(db: IamSession, directory_id: str) -> Any:
+    row = await directories.get(db, directory_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Directory not found.")
+    return row
+
+
+@directories_router.get("", response_model=list[DirectoryView], summary="The directories of people")
+async def list_directories(db: IamSession, _admin: AdminUser) -> list[DirectoryView]:
+    return [_directory_view(row, people) for row, people in await directories.list_all(db)]
+
+
+@directories_router.get(
+    "/{directory_id}", response_model=DirectoryView, summary="One directory of people"
+)
+async def get_directory(directory_id: str, db: IamSession, _admin: AdminUser) -> DirectoryView:
+    row = await _directory(db, directory_id)
+    return _directory_view(row, await directories.count_people(db, directory_id))
+
+
+@directories_router.post(
+    "",
+    response_model=DirectoryView,
+    status_code=status.HTTP_201_CREATED,
+    summary="Add a directory of people",
+)
+async def create_directory(body: NewDirectory, db: IamSession, admin: AdminUser) -> DirectoryView:
+    problems = _unknown(body)
+    if (problem := directories.id_problem(body.id)) is not None:
+        problems.append(problem)
+    problems += directories.problems(name=body.name, description=body.description)
+    if problems:
+        raise _unprocessable(problems)
+    try:
+        row = await directories.create(db, body.id, body.name, body.description, admin.user_id)
+    except directories.DirectoryExistsError:
+        raise HTTPException(status_code=409, detail="A directory with this id exists.") from None
+    logger.info("oidc.directory.created", directory=row.id, admin=admin.user_id)
+    return _directory_view(row, 0)
+
+
+@directories_router.patch(
+    "/{directory_id}", response_model=DirectoryView, summary="Rename a directory of people"
+)
+async def change_directory(
+    directory_id: str, body: DirectoryChange, db: IamSession, admin: AdminUser
+) -> DirectoryView:
+    row = await _directory(db, directory_id)
+    given = {k: getattr(body, k) for k in body.model_fields_set if k in ("name", "description")}
+    problems = _unknown(body) + directories.problems(
+        name=given.get("name"), description=given.get("description")
+    )
+    if not given and not problems:
+        problems = ["nothing to change"]
+    if problems:
+        raise _unprocessable(problems)
+    await directories.update(db, row, given)
+    logger.info(
+        "oidc.directory.updated", directory=directory_id, admin=admin.user_id, fields=sorted(given)
+    )
+    return _directory_view(row, await directories.count_people(db, directory_id))
+
+
+@directories_router.delete(
+    "/{directory_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Remove a directory that holds nobody",
+)
+async def delete_directory(directory_id: str, db: IamSession, admin: AdminUser) -> None:
+    try:
+        await directories.remove(db, directory_id)
+    except directories.DirectoryNotFoundError:
+        raise HTTPException(status_code=404, detail="Directory not found.") from None
+    except directories.DirectoryInUseError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    logger.info("oidc.directory.deleted", directory=directory_id, admin=admin.user_id)

@@ -39,6 +39,11 @@ class OIDCStoredClient(SQLModel, table=True):
     id_token_alg: str = Field(default="RS256")
     refresh_tokens: bool = Field(default=True)
     require_role: bool = Field(default=False)
+    #: the roles of its own the application may give and take through ``/oidc/users``
+    assignable_roles: list[str] = Field(
+        default_factory=list, sa_column=sa.Column(_JSON, nullable=False)
+    )
+    max_invitations_per_hour: int = Field(default=60)
     secret_hash: str = Field()
     old_secret_hash: str | None = Field(default=None)
     old_secret_expires_at: datetime.datetime | None = Field(
@@ -52,6 +57,17 @@ class OIDCStoredClient(SQLModel, table=True):
     )
     created_by: str = Field()
     updated_by: str = Field()
+
+
+class OIDCClientDirectory(SQLModel, table=True):
+    """What an application may do with the people of one directory: ``read`` or ``write``. No row: nothing.
+    The entry a file gives an application for ``default`` is not a row."""
+
+    __tablename__ = "tuvl_system_oidc_client_directories"
+
+    client_id: str = Field(primary_key=True)
+    directory: str = Field(primary_key=True)
+    access: str = Field()
 
 
 class OIDCSession(SQLModel, table=True):
@@ -217,6 +233,7 @@ class OIDCManagedRole(SQLModel, table=True):
 
 PROVIDER_TABLES: tuple[Any, ...] = (
     OIDCStoredClient,
+    OIDCClientDirectory,
     OIDCSession,
     OIDCCode,
     OIDCToken,

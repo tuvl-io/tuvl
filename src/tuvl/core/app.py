@@ -397,10 +397,13 @@ def create_app(*, bundle: Any = None) -> FastAPI:
         logger.info("FastAPI OpenTelemetry instrumentation active")
 
     from tuvl.core.oidc.admin import admin_router as oidc_admin_router
+    from tuvl.core.oidc.admin import directories_router
     from tuvl.core.oidc.router import router as oidc_router
 
     oidc_routers = (
-        (("auth", oidc_router), ("iam", oidc_admin_router)) if settings.tuvl_oidc_issuer else ()
+        (("auth", oidc_router), ("iam", oidc_admin_router), ("iam", directories_router))
+        if settings.tuvl_oidc_issuer
+        else ()
     )
     for group, router in (
         ("system", system_router),

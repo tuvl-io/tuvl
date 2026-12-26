@@ -121,8 +121,9 @@ makes its client secret, shows it once and keeps only a hash. These calls need `
 routes under `/auth/admin/oidc` do. A stored application is the same `OIDCClient` as a file's (same
 `client_id` rules, same redirect checks, same endpoints), with three differences:
 
-- It has **plain sign-in only**. It cannot create people or give roles (`/oidc/users` answers 403): there is no
-  `directory` for a stored application in this version.
+- **Nobody signs in until it is given access** to a [directory](#directories). With `write` it can also create
+  people (its `assignable_roles` and `max_invitations_per_hour` are fields of the application); it has no
+  `denied_email_domains`.
 - **No `${VAR}` is read** in it. A value that holds `${` is refused.
 - **A file wins.** When a file declares the same `client_id`, the file's application is served, the stored one
   is listed with `shadowed: true` and nobody can sign in through it. A file's application is changed in its
@@ -181,6 +182,71 @@ with `created_by_client` as history. Registering the same id again starts empty 
 Every change is logged with the administrator's id and the application's (`oidc.client.created`,
 `oidc.client.updated`, `oidc.client.secret_rotated`, `oidc.client.old_secret_ended`, `oidc.client.deleted`).
 The table is `tuvl_system_oidc_clients`; a database made by an earlier version gets it at the next start.
+
+### Directories
+
+The provider holds one or more **directories** of people. A person is in exactly one, and an address stays
+unique across all of them. One directory is built in, `default`: it holds everyone who existed before, it cannot
+be removed, and every person lands in it unless something names another (the bootstrap and seeded
+administrators, `tuvl iam`, `/auth/admin/users`, a first sign-in through the provider's own federation
+providers). Directories split the provider's people. They have nothing to do with `multi_tenant` (the provider
+stays `single_tenant`) and do not split an application's data.
+
+Each application has, per directory, no access, `read` or `write`:
+
+| Access | Their people sign in | Through `/oidc/users…` the application |
+|---|---|---|
+| none (no entry) | no: the same refusal as a missing role, and no code | sees nobody of it, creates nobody in it |
+| `read` | yes (a role is still needed when `require_role` is true) | reads those who hold one of its roles or whom it made; gives and takes roles |
+| `write` | yes | also creates and invites people into it and removes people it made |
+
+An application gives or takes only the roles named in its `assignable_roles`, whatever its access. Access is
+checked at every sign-in (the form, the application's own sign-in page, a return from a federation provider,
+`prompt=none`, a single sign-on session that already exists) and at every refresh, as roles are; `userinfo`
+asks too.
+
+**A file's application** has its access to `default` from its file: `write` when `directory.create_users` is
+true, `read` otherwise, and `assignable_roles` are its `directory.roles`. That entry cannot be changed through
+the API (`409`). Entries for other directories can be set for it. **A stored application** has only the entries
+set through the API (with none, nobody signs in to it) and `assignable_roles` and `max_invitations_per_hour` of
+its own.
+
+```bash
+BASE=https://iam.corp.example/auth/admin
+AUTH="Authorization: Bearer $ADMIN_TOKEN"
+
+# a directory: id, name, optional description (409 when the id exists)
+curl -X POST "$BASE/directories" -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"id": "partners", "name": "Partners"}'
+curl "$BASE/directories" -H "$AUTH"                  # id, name, description, built_in, people, created_at
+curl -X PATCH "$BASE/directories/partners" -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"name": "Partner staff"}'                      # the id cannot change
+curl -X DELETE "$BASE/directories/partners" -H "$AUTH"   # 204; 409 while people are in it, or when built in
+
+# access of an application: read or write (409 for the entry a file gives)
+curl -X PUT "$BASE/oidc/clients/crm/directories/partners" -H "$AUTH" \
+  -H 'Content-Type: application/json' -d '{"access": "write"}'
+curl -X DELETE "$BASE/oidc/clients/crm/directories/partners" -H "$AUTH"
+
+# people: put one in a directory when making them, list a directory, move a person
+curl -X POST "$BASE/users" -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"email": "sam@partner.example", "password": "…", "directory": "partners"}'
+curl "$BASE/users?directory=partners" -H "$AUTH"
+curl -X PATCH "$BASE/users/$USER_ID" -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"directory": "default"}'
+```
+
+A stored application can be given its entries and roles when it is added:
+`{"client_id": "crm", …, "assignable_roles": ["editor"], "directories": {"partners": "write"}}`. Deleting a
+stored application removes its entries; deleting a directory removes the entries to it. `tuvl iam
+directories list` and `create`, `tuvl iam users create --directory` and the user listing do the same from the
+command line.
+
+**Moving a person** (`PATCH /auth/admin/users/{id}` with `directory`) ends no session. Each application asks
+about the person's directory again at its next refresh and at `userinfo`, so an application that has no access
+to the new one loses the person within an access token's life (`TUVL_OIDC_ACCESS_TOKEN_SECONDS`, 600), and one
+that has access to both keeps them signed in. The ID token and `userinfo` carry `directory` with the scope
+`profile`.
 
 ### Roles the applications publish
 
@@ -288,13 +354,15 @@ the central IAM's page while customers sign in on the page of the application th
 ### Users an application creates
 
 An application that manages its own people (a customer's administrator adds colleagues) can create them at the
-central IAM itself. Its client document says what it may do. Without the block it may do nothing:
+central IAM itself. What it may do is its access to each [directory](#directories) (a file's `create_users`
+gives it `write` on `default`; an application [added through the API](#applications-added-while-it-runs) is given
+entries) and its `assignable_roles`. Without that it may do nothing. A file says it like this:
 
 ```yaml
 spec:
   require_role: true
   directory:
-    create_users: true                     # default false
+    create_users: true                     # default false: `write` on default, else `read`
     roles: [employee, manager]             # the roles of this client it may give and take; default none
     denied_email_domains: [corp.example]   # addresses it may not create, subdomains included
     max_invitations_per_hour: 60           # default 60; 1 to 10000
@@ -305,7 +373,7 @@ credentials, and a body as `application/json`:
 
 | Route | Does | Answers |
 |---|---|---|
-| `POST /oidc/users` | Creates a user without a password, gives the roles and has the invitation sent. Body: `email`, and optionally `first_name`, `last_name`, `roles`, `invite_ttl_hours` (1 to 720, default 72) | `201` and the user. `200` and the user as stored, with nothing sent and nothing changed, when this client made that address before and the person has not signed in yet |
+| `POST /oidc/users` | Creates a user without a password, gives the roles and has the invitation sent. Body: `email`, and optionally `first_name`, `last_name`, `roles`, `invite_ttl_hours` (1 to 720, default 72), `directory` (the one to create in; left out: the only directory it has `write` on, `422` when it has several, `403` when none) | `201` and the user. `200` and the user as stored, with nothing sent and nothing changed, when this client made that address before and the person has not signed in yet |
 | `GET /oidc/users/{id}` | The user, as this client may see them | `200` |
 | `POST /oidc/users/{id}/invite` | A new invitation (optional `invite_ttl_hours`), or the one an earlier call stored and could not queue. The earlier link stops working when the new one is sent | `200` `{id, state, invite_expires_at}` |
 | `DELETE /oidc/users/{id}` | Removes a user who has not signed in yet (a wrong address) | `204` |
@@ -323,14 +391,15 @@ administrator disabled the account). `invite_expires_at` (UTC) is there while a 
 
 **What the client reaches, and what it does not.**
 
-- It creates only an address nobody holds. An address that exists answers `409 this address is taken`, with
-  nothing about the account: the client cannot adopt, change or look at it. An administrator of the central
-  IAM gives that user the role instead.
-- It sees a user, and gives and takes roles, when it created the user or the user holds one of its roles.
-  Anyone else answers `404`, the same as a user who does not exist.
-- It invites again and removes only users it created, and only until they sign in. A user who was given
+- It creates only an address nobody holds, in a directory it has `write` access to. An address that exists
+  answers `409 this address is taken`, whichever directory holds it, with nothing about the account: the client
+  cannot adopt, change or look at it. An administrator of the central IAM gives that user the role instead.
+- It sees a user, and gives and takes roles, when it created the user or the user holds one of its roles, and
+  the user's directory is one it has access to. Anyone else answers `404`, the same as a user who does not exist.
+- It invites again and removes only users it created, in a directory it has `write` access to, and only
+  until they sign in. A user who was given
   roles by an administrator or by another client in the meantime is no longer its to remove.
-- It gives and takes only the roles in `directory.roles`, and only published ones. A role the user holds
+- It gives and takes only its `assignable_roles` (a file's `directory.roles`), and only published ones. A role the user holds
   through a role of the central IAM is an administrator's to take.
 - It never gets or sets a password, a set-password link or its token, and it cannot list users, switch one
   off, change an existing user's name or address, or touch another client's roles or the roles of the
@@ -342,11 +411,11 @@ user and no role:
 | Status | `error` | When |
 |---|---|---|
 | `401` | `invalid_client` | wrong or missing credentials |
-| `403` | `forbidden` | no `create_users`, a role outside `directory.roles`, a denied domain |
+| `403` | `forbidden` | no `write` access to the directory, a role outside `assignable_roles`, a denied domain |
 | `404` | `not_found` | a user this client may not see |
 | `409` | `conflict` | the address is taken; a role that is not published; the user has signed in already; no delivery is set up |
 | `415` | `unsupported_media_type` | a body that is not sent as `application/json` |
-| `422` | `invalid_request` | an unknown field, an address the provider does not invite, a name over 100 characters |
+| `422` | `invalid_request` | an unknown field, an address the provider does not invite, a name over 100 characters, no `directory` named when it may write to several |
 | `429` | `too_many_requests` | the hour's invitations are used; `Retry-After` says when to try again |
 | `503` | `temporarily_unavailable` | the user and the invitation are stored but the run could not be queued: repeat the same call, and it is queued then |
 
@@ -463,12 +532,14 @@ These routes are in the `iam` API group (`iam:admin`), which production mounts o
 
 `GET /auth/admin/oidc/clients` lists each client, declared by a file or [added while it runs](#applications-added-while-it-runs),
 with `source` (`file` or `stored`), `enabled`, `people` (how many users hold one of its roles), `require_role`,
-`sign_in_page` and its `directory` block. A stored application also shows `created_at`, `updated_at`,
+`sign_in_page`, its `directory` block, `directories` (its access to each [directory](#directories) and where
+the entry comes from), `assignable_roles` and `max_invitations_per_hour`. A stored application also shows `created_at`, `updated_at`,
 `has_old_secret` and `old_secret_expires_at`, and `shadowed: true` when a file declares its id. A stored
 application that is switched off is listed. `GET /auth/admin/oidc/clients/{client_id}` reads one.
-`GET /auth/admin/users?client=hr` lists those users
+`GET /auth/admin/users?client=hr` lists those users, and `?directory=partners` the people of one directory
 ([Authentication](auth.md#6-the-iam-model) has the other filters and what a user carries: how they sign in,
-when they last did, which client created them).
+when they last did, which client created them, their directory). `GET /auth/admin/directories` lists the
+directories with how many people each holds.
 
 `GET /auth/admin/oidc/users/{id}/sessions` lists a user's live single sign-on sessions (`started_at`,
 `last_seen_at`, `expires_at` and the `clients` signed in under each; never a cookie or a token).
@@ -560,11 +631,10 @@ to get a catalogue to assign from, it can `POST /oidc/roles` with its client cre
 
 ## Limits in this version
 
-- One directory: the central IAM runs as a `single_tenant` application (a `multi_tenant` one refuses to start
-  with `TUVL_OIDC_ISSUER` set).
+- Directories split the provider's people, not an application's data: the central IAM runs as a `single_tenant`
+  application (a `multi_tenant` one refuses to start with `TUVL_OIDC_ISSUER` set).
 - No consent screen and no self-registration by applications (RFC 7591): every client is first-party, declared
-  in a file or registered by an administrator. A stored application has plain sign-in only; it cannot create
-  people yet.
+  in a file or registered by an administrator.
 - No back-channel logout: applications learn about a sign-out at their next refresh.
 - `TUVL_OIDC_RSA_KEY` has no rotation list yet; a new key invalidates outstanding RS256 ID tokens (they are
   short-lived).
