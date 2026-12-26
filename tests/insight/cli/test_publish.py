@@ -9,6 +9,7 @@ import httpx
 import pytest
 from typer.testing import CliRunner
 
+from tests.insight.cli import gitrepo
 from tuvl.bundle import collector, crypto, packer, verifier
 from tuvl.cli import app
 from tuvl_insight.cli import cloud
@@ -264,6 +265,159 @@ def test_a_bundle_file_is_checked_before_it_is_sent(host, sign_key, tmp_path, ne
     res = run("--bundle", str(good), "--url", URL, "--sign-key", "k", env=env)
     assert res.exit_code == 1 and "usage" in res.output
     assert not host.requests
+
+
+def build_args(tmp_path, host, key_file):
+    (tmp_path / "host.pub").write_text(host.public)
+    return [
+        "--url", URL, "--sign-key", str(key_file),
+        "--encrypt-to", str(tmp_path / "host.pub"), "--recipient-key-id", "host-2026-12",
+    ]  # fmt: skip
+
+
+def test_project_version_sets_the_version_of_the_bundle_that_is_sent(
+    host, demo, sign_key, tmp_path
+):
+    key_file, _, public = sign_key
+    res = run(
+        "-d", str(demo), *build_args(tmp_path, host, key_file), "--project-version", "4.2.0+build.7",
+        env={publish.TOKEN_ENV: TOKEN},
+    )  # fmt: skip
+    assert res.exit_code == 0, res.output
+    name, data = host.form()["bundle"]
+    opened = verifier.verify(data, verify_key=public, decrypt_key=host.private)
+    assert name == "demo-4.2.0+build.7.tuvlpkg"
+    assert opened.envelope["project_version"] == "4.2.0+build.7"
+    assert opened.manifest["project"]["version"] == "4.2.0+build.7"  # type: ignore[index]
+    assert "Sending demo 4.2.0+build.7" in res.output
+
+
+def test_version_from_tag_takes_the_version_from_the_github_tag(host, demo, sign_key, tmp_path):
+    key_file, _, public = sign_key
+    github = {"GITHUB_REF_TYPE": "tag", "GITHUB_REF_NAME": "v7.1.0", "GITHUB_SHA": "ab" * 20}
+    res = run(
+        "-d", str(demo), *build_args(tmp_path, host, key_file), "--version-from-tag",
+        env={publish.TOKEN_ENV: TOKEN, **github},
+    )  # fmt: skip
+    assert res.exit_code == 0, res.output
+    fields = host.form()
+    assert fields["tag"][1] == b"v7.1.0" and fields["bundle"][0] == "demo-7.1.0.tuvlpkg"
+    opened = verifier.verify(fields["bundle"][1], verify_key=public, decrypt_key=host.private)
+    assert opened.envelope["project_version"] == "7.1.0"
+    assert opened.manifest["source"] == {"tag": "v7.1.0"}  # type: ignore[index]
+
+
+def test_version_from_tag_with_tag_given(host, demo, sign_key, tmp_path):
+    key_file, _, _ = sign_key
+    res = run(
+        "-d", str(demo), *build_args(tmp_path, host, key_file), "--version-from-tag", "--tag", "v1.0.1",
+        env={publish.TOKEN_ENV: TOKEN},
+    )  # fmt: skip
+    assert res.exit_code == 0, res.output
+    assert host.form()["bundle"][0] == "demo-1.0.1.tuvlpkg"
+
+
+@pytest.mark.parametrize(
+    ("args", "env", "code"),
+    [
+        (["--version-from-tag"], {}, "no_tag"),
+        (
+            ["--version-from-tag"],
+            {"GITHUB_REF_TYPE": "branch", "GITHUB_REF_NAME": "v1.0"},
+            "no_tag",
+        ),
+        (["--version-from-tag", "--tag", "1.0"], {}, "bad_tag"),
+        (["--version-from-tag", "--tag", "v1 0"], {}, "bad_version"),
+        (["--project-version", "v1.0"], {}, "bad_version"),
+        (["--project-version", "1." * 21], {}, "bad_version"),
+        (
+            ["--project-version", "1.0", "--version-from-tag", "--tag", "v1.0"],
+            {},
+            "version_conflict",
+        ),
+        (["--project-version", "1.0", "--tag", "v0.1.0"], {}, "tag-not-version"),
+    ],
+)
+def test_a_version_that_cannot_be_used_is_refused_before_anything_is_built_or_sent(
+    host, demo, never_built, args, env, code
+):
+    res = run("-d", str(demo), "--url", URL, *args, env={publish.TOKEN_ENV: TOKEN, **env})
+    assert res.exit_code == 1 and not host.requests
+    assert f"({code})" in res.output, res.output
+
+
+def test_a_tag_that_does_not_match_a_version_from_an_option_says_so(host, demo, never_built):
+    res = run(
+        "-d", str(demo), "--url", URL, "--project-version", "5.0.0", "--tag", "v0.1.0",
+        env={publish.TOKEN_ENV: TOKEN},
+    )  # fmt: skip
+    flat = " ".join(res.output.split())
+    assert "The tag v0.1.0 is not v5.0.0, the version given with --project-version" in flat
+    assert "pyproject.toml" not in flat
+
+
+def test_the_manifest_commit_is_sent_when_nothing_else_names_one(host, demo, sign_key, tmp_path):
+    key_file, _, _ = sign_key
+    head = gitrepo.init(demo)
+    res = run(
+        "-d", str(demo), *build_args(tmp_path, host, key_file), env={publish.TOKEN_ENV: TOKEN}
+    )
+    assert res.exit_code == 0, res.output
+    assert host.form()["commit"][1].decode() == head
+
+
+def test_a_commit_that_is_given_or_in_the_environment_is_not_replaced(
+    host, demo, sign_key, tmp_path
+):
+    key_file, _, _ = sign_key
+    gitrepo.init(demo)
+    args = ["-d", str(demo), *build_args(tmp_path, host, key_file)]
+    res = run(*args, "--commit", "given", env={publish.TOKEN_ENV: TOKEN})
+    assert res.exit_code == 0, res.output
+    assert host.form()["commit"][1] == b"given"
+    host.requests.clear()
+    res = run(*args, env={publish.TOKEN_ENV: TOKEN, "GITHUB_SHA": "cd" * 20})
+    assert res.exit_code == 0, res.output
+    assert host.form()["commit"][1] == b"cd" * 20
+
+
+def test_no_commit_is_sent_outside_git(host, demo, sign_key, tmp_path):
+    key_file, _, _ = sign_key
+    res = run(
+        "-d", str(demo), *build_args(tmp_path, host, key_file), env={publish.TOKEN_ENV: TOKEN}
+    )
+    assert res.exit_code == 0, res.output
+    assert "commit" not in host.form()
+
+
+def test_a_bundle_file_cannot_be_given_a_version(host, sign_key, tmp_path, never_built):
+    _, private, _ = sign_key
+    bundle = made_bundle(
+        tmp_path, private, crypto.b64d(host.public, size=crypto.KEY_BYTES, what="key")
+    )
+    res = run(
+        "--bundle", str(bundle), "--url", URL, "--project-version", "9.9.9",
+        env={publish.TOKEN_ENV: TOKEN},
+    )  # fmt: skip
+    assert res.exit_code == 1 and "(usage)" in res.output and not host.requests
+
+
+def test_version_from_tag_with_a_bundle_file_only_checks_the_tag(host, sign_key, tmp_path):
+    _, private, _ = sign_key
+    bundle = made_bundle(
+        tmp_path, private, crypto.b64d(host.public, size=crypto.KEY_BYTES, what="key"), "0.3.0"
+    )
+    env = {publish.TOKEN_ENV: TOKEN}
+    args = ["--bundle", str(bundle), "--url", URL, "--version-from-tag"]
+    none = run(*args, env=env)
+    assert none.exit_code == 1 and "(no_tag)" in none.output
+    wrong = run(*args, "--tag", "v0.4.0", env=env)
+    flat = " ".join(wrong.output.split())
+    assert wrong.exit_code == 1 and "(tag-not-version)" in flat
+    assert "v0.3.0, the version of the bundle" in flat and not host.requests
+    ok = run(*args, "--tag", "v0.3.0", env=env)
+    assert ok.exit_code == 0, ok.output
+    assert host.form()["bundle"] == ("shop-0.3.0.tuvlpkg", bundle.read_bytes())
 
 
 def test_building_needs_the_hosts_key_and_its_id(host, demo, sign_key, tmp_path):

@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -35,6 +36,8 @@ from tuvl.bundle import (
 
 _BLOCK = 512
 _GCM_TAG = 16
+_COMMIT = re.compile(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")
+MAX_TAG_CHARS = 100
 MAX_PAYLOAD_BYTES = MAX_UNCOMPRESSED_BYTES + _GCM_TAG
 MAX_BUNDLE_BYTES = MAX_ENVELOPE_BYTES + MAX_PAYLOAD_BYTES + 64 * _BLOCK
 
@@ -54,6 +57,7 @@ class Verified:
         """The stable fields ``tuvl verify bundle --json`` reports."""
         env = self.envelope
         checked = self.manifest is not None
+        source = self.manifest.get("source") if self.manifest else None
         return {
             "format": env["format"],
             "project_name": env.get("project_name"),
@@ -66,6 +70,8 @@ class Verified:
             "payload_checked": checked,
             "content_sha256": self.content_sha256,
             "file_count": len(self.files) + 1 if checked else None,
+            # like the manifest's: only when the bundle records one
+            **({"source": source} if source is not None else {}),
         }
 
 
@@ -268,8 +274,28 @@ def read_payload(content: bytes) -> tuple[dict[str, Any], dict[str, bytes]]:
     for name, data in files.items():
         if hashes[name] != hashlib.sha256(data).hexdigest():
             raise BundleError("file_hash_mismatch", f"{name} does not match its file hash")
+    check_source(manifest)
     ui.from_manifest(manifest)
     return manifest, files
+
+
+def check_source(manifest: dict[str, Any]) -> None:
+    """The manifest's ``source``, when present, is an object with a hex ``commit`` and a short ``tag``; other keys are ignored."""
+    if "source" not in manifest:
+        return
+    source = manifest["source"]
+    if not isinstance(source, dict):
+        raise BundleError("bad_manifest", f"{MANIFEST_NAME}: source must be an object")
+    commit, tag = source.get("commit"), source.get("tag")
+    if "commit" in source and not (isinstance(commit, str) and _COMMIT.fullmatch(commit)):
+        raise BundleError(
+            "bad_manifest", f"{MANIFEST_NAME}: source.commit must be 40 or 64 hex characters"
+        )
+    if "tag" in source and not (isinstance(tag, str) and len(tag) <= MAX_TAG_CHARS):
+        raise BundleError(
+            "bad_manifest",
+            f"{MANIFEST_NAME}: source.tag must be a string of at most {MAX_TAG_CHARS} characters",
+        )
 
 
 def read_bundle(path: Path) -> bytes:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -11,6 +12,9 @@ from rich.console import Console
 from rich.markup import escape
 
 from tuvl.bundle import BundleError
+
+VERSION_RE = re.compile(r"[0-9][A-Za-z0-9.+_-]{0,39}")
+PYPROJECT_VERSION = "the version in pyproject.toml"
 
 
 @dataclass(frozen=True)
@@ -67,6 +71,60 @@ def resolve_ui(ui: Path | None, no_ui: bool) -> Path | Literal[False] | None:
     return False if no_ui else ui
 
 
+def default_tag(tag: str | None) -> str:
+    """The release tag: the one given, else ``GITHUB_REF_NAME`` on a GitHub Actions tag build, else none."""
+    if tag is not None:
+        return tag
+    env = os.environ
+    return env.get("GITHUB_REF_NAME", "") if env.get("GITHUB_REF_TYPE") == "tag" else ""
+
+
+def check_version(version: str, *, what: str) -> str:
+    if not VERSION_RE.fullmatch(version):
+        raise BundleError(
+            "bad_version",
+            f"{what} {version!r} is not a bundle version: it starts with a digit, then letters, "
+            "digits and . + _ - only, at most 40 characters",
+        )
+    return version
+
+
+def resolve_version(project_version: str | None, from_tag: bool, tag: str) -> str | None:
+    """The version that replaces pyproject.toml's: ``--project-version``, the tag without its ``v``, or ``None``."""
+    if project_version is not None and from_tag:
+        raise BundleError(
+            "version_conflict", "--project-version and --version-from-tag exclude each other"
+        )
+    if project_version is not None:
+        return check_version(project_version, what="--project-version")
+    if not from_tag:
+        return None
+    if not tag:
+        raise BundleError(
+            "no_tag",
+            "--version-from-tag needs a tag: pass --tag, or run on a GitHub Actions tag build",
+        )
+    if not tag.startswith("v"):
+        raise BundleError("bad_tag", f"--version-from-tag: the tag {tag!r} does not start with v")
+    return check_version(tag[1:], what=f"--version-from-tag: the version of the tag {tag!r},")
+
+
+def check_tag(tag: str, version: str, *, origin: str = PYPROJECT_VERSION) -> None:
+    """A tag, when there is one, is ``v<version>`` and fits the manifest."""
+    from tuvl.bundle.verifier import MAX_TAG_CHARS
+
+    if len(tag) > MAX_TAG_CHARS or not tag.isprintable() or tag != tag.strip():
+        raise BundleError(
+            "bad_tag",
+            f"the tag must be at most {MAX_TAG_CHARS} printable characters, no spaces around",
+        )
+    if tag and tag != f"v{version}":
+        raise BundleError(
+            "tag-not-version",
+            f"The tag {tag} is not v{version}, {origin}: bump the version or tag v{version}.",
+        )
+
+
 def build(
     console: Console,
     project_dir: Path,
@@ -77,8 +135,14 @@ def build(
     output: Path | None,
     allow_unlocked_deps: bool,
     ui_dir: Path | Literal[False] | None = None,
+    version: str | None = None,
+    source: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Collect, pack and write the bundle; returns the stable ``--json`` result."""
+    """Collect, pack and write the bundle; returns the stable ``--json`` result.
+
+    ``version`` replaces pyproject.toml's in the manifest, the envelope and the file name;
+    ``source`` is what the manifest records of where the bundle came from.
+    """
     from tuvl.bundle import collector, packer
 
     collection = collector.collect(
@@ -101,6 +165,8 @@ def build(
             f"[dim]{escape(left)}[/dim]"
         )
     info = collector.project_info(project_dir)
+    if version is not None:
+        info["version"] = version
     packed = packer.pack(
         collection,
         project=info,
@@ -109,6 +175,7 @@ def build(
         sign_key=keys.sign,
         encrypt_to=keys.encrypt_to,
         recipient_key_id=keys.recipient_key_id,
+        source=source,
     )
     target = output or Path("dist") / f"{info['name']}-{info['version']}.tuvlpkg"
     target = target if target.is_absolute() else project_dir / target
@@ -129,6 +196,13 @@ def build(
         f"{len(summary['workflows'])} · env vars: {len(summary['declared_env_vars'])} · "
         f"egress hosts: {', '.join(summary['declared_egress_hosts']) or 'none'}[/dim]"
     )
+    recorded = packed.manifest.get("source")
+    if recorded:
+        console.print(
+            "    [dim]source: "
+            + " · ".join(f"{k} {escape(v)}" for k, v in recorded.items())
+            + "[/dim]"
+        )
     return {
         "output_path": str(target),
         "format": env["format"],
@@ -141,4 +215,5 @@ def build(
         "extras": env["extras"],
         "has_code_agents": summary["has_code_agents"],
         "file_count": packed.file_count,
+        **({"source": recorded} if recorded else {}),
     }
