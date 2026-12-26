@@ -10,7 +10,24 @@ release below is the current one.
 
 ---
 
-## [Unreleased]
+## [2.3.0-beta.7] — 2026-12-26
+
+**The seventh beta of 2.3.0: a release's version can come from its git tag, and a bundle records the commit and tag it
+was built from.** `tuvl` and `tuvl-insight` release together as `2.3.0b7`. Install it by pinning both packages (a plain
+`pip install tuvl` keeps 2.2.0). Everything in [2.3.0-beta.6](#230-beta6--2026-12-26),
+[2.3.0-beta.5](#230-beta5--2026-12-24), [2.3.0-beta.4](#230-beta4--2026-12-24),
+[2.3.0-beta.3](#230-beta3--2026-12-21), [2.3.0-beta.2](#230-beta2--2026-12-21) and
+[2.3.0-beta.1](#230-beta1--2026-12-11) still applies, and the notes on upgrading from 2.2.0 hold unchanged.
+
+```bash
+uv tool install "tuvl[standard]==2.3.0b7"         # the CLI and Insight
+pip install "tuvl[standard]==2.3.0b7"             # or into an environment
+pip install "tuvl==2.3.0b7"                       # the production engine only
+```
+
+**Upgrading from 2.3.0b6** needs no step, and no table changes. One thing to know: a bundle built in a clean git
+checkout now carries a `source` (its commit, and its tag when one is given) in its signed manifest. Older engines
+read such a bundle as they read any other.
 
 ### Added
 
