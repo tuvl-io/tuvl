@@ -10,7 +10,28 @@ release below is the current one.
 
 ---
 
-## [Unreleased]
+## [2.3.0-beta.6] — 2026-12-26
+
+**The sixth beta of 2.3.0: the central IAM's applications are added while it runs, and its people are split into
+directories.** `tuvl` and `tuvl-insight` release together as `2.3.0b6`. Install it by pinning both packages (a plain
+`pip install tuvl` keeps 2.2.0). Everything in [2.3.0-beta.5](#230-beta5--2026-12-24),
+[2.3.0-beta.4](#230-beta4--2026-12-24), [2.3.0-beta.3](#230-beta3--2026-12-21),
+[2.3.0-beta.2](#230-beta2--2026-12-21) and [2.3.0-beta.1](#230-beta1--2026-12-11) still applies, and the notes on
+upgrading from 2.2.0 hold unchanged.
+
+```bash
+uv tool install "tuvl[standard]==2.3.0b6"         # the CLI and Insight
+pip install "tuvl[standard]==2.3.0b6"             # or into an environment
+pip install "tuvl==2.3.0b6"                       # the production engine only
+```
+
+**Upgrading from 2.3.0b5** needs no step. At its first start the engine adds three tables
+(`tuvl_system_oidc_clients`, `tuvl_system_iam_directories`, `tuvl_system_oidc_client_directories`) and the column
+`tuvl_system_iam_users.directory` to an existing database. Everyone already there is in the built-in directory
+`default`, and an application declared in a file keeps the access it had, so sign-in is unchanged. Two things a client
+may notice: the refusal for a person an application does not let in now reads "the user has no access to this
+application" (it read "the user holds no role of this application"), and the ID token and `userinfo` carry
+`directory` with the scope `profile`.
 
 ### Added
 
