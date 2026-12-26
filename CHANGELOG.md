@@ -30,14 +30,14 @@ release below is the current one.
   tag and is checked (it was ignored for bundles); `tuvl ship` reads the build's own tag from the environment only with
   `--version-from-tag`, so a plain ship on a tag build is what it was.
 
----
-
 ### Fixed
 
 - **The terminal UI's status check no longer leaves its process behind.** `tuvl dev` asks the CLI for the task
   statuses in the background. When that call ran into its 120-second limit, or the UI closed while it ran, the process
   kept running and the closed event loop later reported "Event loop is closed". The process is now stopped and
   collected as soon as the call ends. (ISS-0384)
+
+---
 
 ## [2.3.0-beta.6] — 2026-12-26
 
