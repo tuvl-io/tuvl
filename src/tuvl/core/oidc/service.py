@@ -153,10 +153,11 @@ async def end_session(db: AsyncSession, session_id: str) -> None:
     row = await db.get(OIDCSession, session_id)
     if row is not None and row.ended_at is None:
         row.ended_at = now()
+    # codes before tokens, the order removing an application takes them in
+    await db.exec(delete(OIDCCode).where(col(OIDCCode.session_id) == session_id))
     await db.exec(
         update(OIDCToken).where(col(OIDCToken.session_id) == session_id).values(revoked=True)
     )
-    await db.exec(delete(OIDCCode).where(col(OIDCCode.session_id) == session_id))
     await db.commit()
     logger.info("oidc.session.ended")
 
@@ -196,8 +197,9 @@ async def end_user_sessions(db: AsyncSession, user_id: uuid.UUID) -> None:
         .where(col(OIDCSession.user_id) == user_id, col(OIDCSession.ended_at).is_(None))
         .values(ended_at=now())
     )
-    await db.exec(update(OIDCToken).where(col(OIDCToken.user_id) == user_id).values(revoked=True))
+    # codes before tokens, as in end_session
     await db.exec(delete(OIDCCode).where(col(OIDCCode.user_id) == user_id))
+    await db.exec(update(OIDCToken).where(col(OIDCToken.user_id) == user_id).values(revoked=True))
     logger.info("oidc.session.ended_for_user", user_id=str(user_id))
 
 
@@ -392,6 +394,15 @@ async def _hold_family(db: AsyncSession, family: str) -> None:
     await connection.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": key - (1 << 63)})
 
 
+async def _hold_sign_in(db: AsyncSession, user_id: uuid.UUID, session_id: str) -> None:
+    """Take the person's row and the session's row, the order a sign-out or the removal of the person takes
+    them in, before the refresh claims a token: otherwise it holds that token while it waits for them."""
+    await db.exec(
+        select(IAMUser.id).where(IAMUser.id == user_id).with_for_update(read=True, key_share=True)
+    )
+    await db.exec(select(OIDCSession.id).where(OIDCSession.id == session_id).with_for_update())
+
+
 async def _revoke_family(db: AsyncSession, family: str) -> None:
     await db.exec(update(OIDCToken).where(col(OIDCToken.family) == family).values(revoked=True))
     await db.commit()
@@ -407,10 +418,16 @@ async def refresh_grant(db: AsyncSession, *, client: OIDCClient, refresh_token: 
     await hold(db, client)
     invalid = OAuthError("invalid_grant", "the refresh token is not valid")
     token_hash = digest(refresh_token)
-    named = await db.exec(select(OIDCToken.family).where(col(OIDCToken.token_hash) == token_hash))
-    family_named = named.first()
-    if family_named is not None:
+    named = await db.exec(
+        select(OIDCToken.family, OIDCToken.user_id, OIDCToken.session_id).where(
+            col(OIDCToken.token_hash) == token_hash
+        )
+    )
+    found = named.first()
+    if found is not None:
+        family_named, user_named, session_named = found
         await _hold_family(db, family_named)
+        await _hold_sign_in(db, user_named, session_named)
     row = await db.get(OIDCToken, token_hash, populate_existing=True)
     at = now()
     if row is None or row.kind != "refresh" or row.client_id != client.client_id:
