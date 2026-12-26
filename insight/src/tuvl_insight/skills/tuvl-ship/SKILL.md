@@ -98,5 +98,5 @@ runs the same gate and writes `dist/<name>-<version>.tuvlpkg`: the runtime contr
   `.tuvl/agent.yaml`: only the person hands the deploy approval to an agent, and then `tuvl deploy` goes straight through.
 - `tuvl publish` (from 2.3) sends a signed bundle to a host's version store and deploys nothing, for a release tag's CI:
   a publish key in `TUVL_PUBLISH_TOKEN`, the host in `TUVL_CLOUD_URL`, the host's bundle key in `--encrypt-to` and
-  `--recipient-key-id`. The tag must be `v<version>` of `pyproject.toml`. Bump the version and let the person tag it;
-  never make or ask for a publish key yourself.
+  `--recipient-key-id`. A tag must be `v<version>` of `pyproject.toml`, or with `--version-from-tag` the tag is the version
+  (no version commit); let the person tag it; never make or ask for a publish key yourself.

@@ -60,7 +60,7 @@ Package the project for production — validate, containerize, and emit a Helm c
 | Option | Value | Default | What it does |
 |---|---|---|---|
 | `--project-dir`, `-d` | DIRECTORY | `.` | Path to the tuvl project directory (contains config.yaml, models/, workflows/, etc.). |
-| `--tag`, `-t` | TEXT |  | Image reference to build. Defaults to <project>:<version>. |
+| `--tag`, `-t` | TEXT |  | Image reference to build. Defaults to <project>:<version>. bundle: the release tag, recorded in the bundle; it must be v<version>. |
 | `--no-build`, `--no-image` |  |  | Write the Dockerfile and Helm chart but skip the docker build. |
 | `--format` | TEXT | `image` | image (a docker image and a Helm chart), archive (the runtime files as a project you run with uv), both, or bundle (a signed, encrypted .tuvlpkg plugin bundle). |
 | `--archive-format` | TEXT | `tar.gz` | tar.gz or zip. |
@@ -78,6 +78,8 @@ Package the project for production — validate, containerize, and emit a Helm c
 | `--recipient-key-id` | TEXT |  | bundle: the recipient key's name in the envelope (default: its fingerprint). |
 | `--no-encrypt` |  |  | bundle: write the payload unencrypted, on purpose. |
 | `--allow-unlocked-deps` |  |  | bundle: ship although uv.lock is missing or stale. |
+| `--project-version` | TEXT |  | bundle: the version the bundle carries, in place of the one in pyproject.toml (a digit first, then letters, digits and . + _ -, at most 40 characters). |
+| `--version-from-tag` |  |  | bundle: the version the bundle carries is the tag without its leading v (--tag, or GITHUB_REF_NAME on a GitHub Actions tag build). |
 | `--ui` | PATH |  | bundle: carry this web UI folder (in the project, relative to it) under ui/. Default: spec.ui.dir in config.yaml. |
 | `--no-ui` |  |  | bundle: leave the web UI out, whatever config.yaml says. |
 | `--json` |  |  | bundle: print the result as JSON on stdout (logs go to stderr). |
@@ -1288,6 +1290,8 @@ Send a signed bundle to a host's version store with a publish key, without deplo
 | `--encrypt-to` | TEXT |  | The host's bundle key (X25519, a file holding base64, or base64). Default: TUVL_BUNDLE_ENCRYPT_TO. |
 | `--recipient-key-id` | TEXT |  | The host's bundle key id, as its console shows it. |
 | `--tag` | TEXT |  | The release tag; refused unless it is v<version>. Default: GITHUB_REF_NAME on a tag build, else none. |
+| `--project-version` | TEXT |  | The version the bundle carries, in place of the one in pyproject.toml (a digit first, then letters, digits and . + _ -, at most 40 characters). Not with --bundle. |
+| `--version-from-tag` |  |  | The version the bundle carries is the tag without its leading v. With --bundle: only checks that the tag is v<the bundle's version>. |
 | `--commit` | TEXT |  | The commit, for the host to show. Default: GITHUB_SHA. |
 | `--repository` | TEXT |  | The repository, for the host to show. Default: from GitHub Actions. |
 | `--ci-run` | TEXT |  | A link to the CI run. Default: from GitHub Actions. |

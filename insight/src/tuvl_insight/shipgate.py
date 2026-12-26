@@ -146,15 +146,19 @@ def codegen_current(project: Path) -> list[str]:
     return [str(c["path"]) for c in result["would_change"]]
 
 
+def _dirty(project: Path) -> list[str]:
+    """Uncommitted changes, apart from what `tuvl ship` itself writes."""
+    status = gitutil.out(project, "status", "--porcelain", "-uall").splitlines()
+    return [ln for ln in status if ln.strip() and not ln[3:].startswith(_SHIP_OUTPUT)]
+
+
 def git_state(project: Path, *, allow_dirty: bool) -> tuple[str, list[str]]:
     """``(commit, errors)``: the commit being shipped; an uncommitted change is an error unless allowed."""
     if not gitutil.available() or not gitutil.inside_work_tree(project):
         return "", []
     try:
         commit = gitutil.out(project, "rev-parse", "--short", "HEAD")
-        status = gitutil.out(project, "status", "--porcelain", "-uall").splitlines()
-        # what `tuvl ship` itself writes is not a change to the project
-        dirty = [ln for ln in status if ln.strip() and not ln[3:].startswith(_SHIP_OUTPUT)]
+        dirty = _dirty(project)
     except (AttributeError, TypeError):  # a git that does not answer is no git
         return "", []
     if dirty and not allow_dirty:
@@ -163,6 +167,18 @@ def git_state(project: Path, *, allow_dirty: bool) -> tuple[str, list[str]]:
             f"{len(dirty)} uncommitted change(s) ({shown}): commit them, or --allow-dirty"
         ]
     return commit, []
+
+
+def head_state(project: Path) -> tuple[str, bool]:
+    """``(commit, clean)``: the full commit HEAD names and whether the working tree is clean at it; ``("", False)`` outside git."""
+    if not gitutil.available() or not gitutil.inside_work_tree(project):
+        return "", False
+    return gitutil.out(project, "rev-parse", "HEAD"), not _dirty(project)
+
+
+def tag_commit(project: Path, tag: str) -> str:
+    """The commit the local tag *tag* points at; ``""`` when there is no such tag."""
+    return gitutil.out(project, "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}^{{commit}}")
 
 
 def runtime_hash(project: Path, files: list[str]) -> str:

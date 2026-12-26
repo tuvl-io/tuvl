@@ -83,6 +83,10 @@ def verify_cmd(
         f"[bold]{escape(str(out['project_name']))}[/bold] {escape(str(out['project_version']))} "
         f"(tuvl {escape(str(out['tuvl_version']))})"
     )
+    if out.get("source"):
+        console.print(
+            "source: " + " · ".join(f"{k} {escape(str(v))}" for k, v in out["source"].items())
+        )
 
 
 def reseal_cmd(

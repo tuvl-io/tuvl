@@ -144,9 +144,14 @@ async def test_the_sweep_removes_old_rows_and_a_finished_runs_after_the_grace(
 
 
 async def test_a_draft_that_cannot_be_stored_never_fails_the_agent() -> None:
+    import sqlite3
+
     from sqlalchemy.ext.asyncio import create_async_engine
 
-    broken = create_async_engine("sqlite+aiosqlite:///no/such/dir/x.db")
+    async def refuse():
+        raise sqlite3.OperationalError("unable to open database file")
+
+    broken = create_async_engine("sqlite+aiosqlite://", async_creator=refuse)
     stream = deltas.DeltaStream(broken, uuid.uuid4(), "draft")
     await stream.write("lost")
     await stream.close()  # logs and moves on

@@ -29,7 +29,7 @@ from tuvl.bundle import (
     ui,
 )
 from tuvl.bundle.collector import Collection, sha256_hex
-from tuvl.bundle.verifier import Verified, read_payload
+from tuvl.bundle.verifier import Verified, check_source, read_payload
 
 
 def canonical_json(value: Any) -> bytes:
@@ -90,6 +90,7 @@ def manifest(
     project: dict[str, str],
     tuvl_version: str,
     extras: list[str],
+    source: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     def lock_hash(rel: str) -> str:
         return sha256_hex(contents[rel]) if rel in contents else ""
@@ -98,6 +99,7 @@ def manifest(
         {"name": rel.rsplit("/", 1)[-1], "sha256": sha256_hex(contents[rel])}
         for rel in collection.migrations
     ]
+    recorded = {k: v for k, v in (source or {}).items() if v}
     body: dict[str, Any] = {
         "manifest_version": MANIFEST_VERSION,
         "project": {
@@ -114,6 +116,8 @@ def manifest(
         },
         # only when there are some: a bundle without them stays what older engines wrote, byte for byte
         **({"migrations": migrations} if migrations else {}),
+        # the same: only the keys that have a value, and no key when there is none
+        **({"source": recorded} if recorded else {}),
         "runtime_summary": {
             "has_code_agents": bool(collection.code_agents),
             "code_agents": collection.code_agents,
@@ -129,6 +133,7 @@ def manifest(
     }
     if collection.ui is not None:
         body["ui"] = ui.manifest_entry(body["file_hashes"])
+    check_source(body)
     return body
 
 
@@ -162,14 +167,25 @@ def pack(
     encrypt_to: bytes | None,
     recipient_key_id: str | None = None,
     timestamp: str | None = None,
+    source: dict[str, str] | None = None,
     _ephemeral: bytes | None = None,
     _nonce: bytes | None = None,
 ) -> Packed:
-    """Build the bundle bytes. ``encrypt_to`` is the recipient's raw X25519 public key, or ``None``."""
+    """Build the bundle bytes. ``encrypt_to`` is the recipient's raw X25519 public key, or ``None``.
+
+    ``source`` (``commit``, ``tag``) is recorded in the manifest when it has a value.
+    """
     contents = {rel: collection.read(rel) for rel in collection.files}
     if MANIFEST_NAME in contents:
         raise BundleError("bad_path", f"{MANIFEST_NAME} is reserved for the bundle manifest")
-    body = manifest(collection, contents, project=project, tuvl_version=tuvl_version, extras=extras)
+    body = manifest(
+        collection,
+        contents,
+        project=project,
+        tuvl_version=tuvl_version,
+        extras=extras,
+        source=source,
+    )
     check_limits({**contents, MANIFEST_NAME: canonical_json(body)})
     inner = payload({**contents, MANIFEST_NAME: canonical_json(body)})
     data, envelope = _seal(

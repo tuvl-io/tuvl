@@ -10,6 +10,59 @@ release below is the current one.
 
 ---
 
+## [2.3.0-beta.7] — 2026-12-26
+
+**The seventh beta of 2.3.0: a release's version can come from its git tag, and a bundle records the commit and tag it
+was built from.** `tuvl` and `tuvl-insight` release together as `2.3.0b7`. Install it by pinning both packages (a plain
+`pip install tuvl` keeps 2.2.0). Everything in [2.3.0-beta.6](#230-beta6--2026-12-26),
+[2.3.0-beta.5](#230-beta5--2026-12-24), [2.3.0-beta.4](#230-beta4--2026-12-24),
+[2.3.0-beta.3](#230-beta3--2026-12-21), [2.3.0-beta.2](#230-beta2--2026-12-21) and
+[2.3.0-beta.1](#230-beta1--2026-12-11) still applies, and the notes on upgrading from 2.2.0 hold unchanged.
+
+```bash
+uv tool install "tuvl[standard]==2.3.0b7"         # the CLI and Insight
+pip install "tuvl[standard]==2.3.0b7"             # or into an environment
+pip install "tuvl==2.3.0b7"                       # the production engine only
+```
+
+**Upgrading from 2.3.0b6** needs no step, and no table changes. One thing to know: a bundle built in a clean git
+checkout now carries a `source` (its commit, and its tag when one is given) in its signed manifest. Older engines
+read such a bundle as they read any other.
+
+### Added
+
+- **A release's version can come from its git tag, and a bundle records where it was built from** (ISS-0360).
+  `tuvl ship --format bundle` and `tuvl publish` take `--version-from-tag` (the bundle's version is the tag without its
+  leading `v`: `--tag`, or `GITHUB_REF_NAME` on a GitHub Actions tag build) or `--project-version TEXT` (a version of
+  your own, a digit first, then letters, digits and `. + _ -`, at most 40 characters; anything else is refused with
+  `bad_version`). The two exclude each other. The version goes into the manifest, the envelope, the file name and the
+  audit entry; `pyproject.toml` and the lock files in the payload stay as they are, so tagging `v1.5.0` is the whole
+  release and no version commit comes first. Without either option everything works as before, and a tag that is given
+  must still be `v<version>`. The manifest has a new `source` with the full `commit` (only when the working tree is
+  clean at `HEAD`) and the `tag`; a tag that exists in the repository but points at another commit stops the ship
+  (`tag-not-commit`). A bundle built outside git and without a tag has no `source` and stays byte for byte what it was.
+  `tuvl verify bundle` shows it, a reader refuses a `source` of the wrong shape (`bad_manifest`), and older engines read
+  such a bundle as they read any other. With `--bundle FILE`, `tuvl publish` cannot change the version: `--project-version`
+  is refused and `--version-from-tag` only checks the tag. For a bundle, `--tag` of `tuvl ship` now names the release
+  tag and is checked (it was ignored for bundles); `tuvl ship` reads the build's own tag from the environment only with
+  `--version-from-tag`, so a plain ship on a tag build is what it was.
+
+### Fixed
+
+- **The terminal UI's status check no longer leaves its process behind.** `tuvl dev` asks the CLI for the task
+  statuses in the background. When that call ran into its 120-second limit, or the UI closed while it ran, the process
+  kept running and the closed event loop later reported "Event loop is closed". The process is now stopped and
+  collected as soon as the call ends. (ISS-0384)
+
+- **A refresh token presented by several requests at once no longer ends in a server error.** The provider's refresh
+  grant lets one request rotate the token and answers the others with `invalid_grant`, revoking the whole family. When
+  two of the losing requests revoked the family at the same moment they could wait for each other's rows, and the
+  database ended the wait with a deadlock, so one request got an error 500 instead of `invalid_grant`. A request with a
+  family's token now waits until the one before it has finished, so they run one after the other. A rotation that
+  meets a family a concurrent request has just revoked is now refused as well. (ISS-0384)
+
+---
+
 ## [2.3.0-beta.6] — 2026-12-26
 
 **The sixth beta of 2.3.0: the central IAM's applications are added while it runs, and its people are split into

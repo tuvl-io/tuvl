@@ -82,6 +82,7 @@ async def session():
         await book.add({"id": "b2", "author_id": "a1", "title": "Engines"})
         await book.add({"id": "b3", "author_id": None, "title": "Anonymous"})
         yield s
+    await engine.dispose()
     for registry in (MODEL_REGISTRY, MODEL_VERSION_REGISTRY, SCHEMA_REGISTRY, MODEL_RELATIONS):
         registry.clear()
 

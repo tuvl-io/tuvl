@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import sys
@@ -15,6 +16,7 @@ from tuvl_insight.audit import ledger, live
 from tuvl_insight.coding_agents import Settings, write_settings
 from tuvl_insight.spec import lifecycle
 from tuvl_insight.spec.ideas import import_idea, plan_import
+from tuvl_insight.tui import app as app_module
 from tuvl_insight.tui import clipboard, commands
 from tuvl_insight.tui.app import ConfirmScreen, PromptScreen, TuvlDevApp
 from tuvl_insight.tui.engine import Engine
@@ -531,3 +533,43 @@ async def test_a_task_can_be_shown_in_full(project: Path) -> None:
         shown = next(a for a in seen if a[:2] == ["show", "task"])
         assert shown == ["show", "task", "TASK-SK-0001-01-002", "--spec", "SPEC-SK-0001-01"]
         assert "the task" in log_text(app, "command")
+
+
+def sleeping_status_check(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[TuvlDevApp, list[asyncio.subprocess.Process]]:
+    started: list[asyncio.subprocess.Process] = []
+    create = asyncio.create_subprocess_exec
+
+    async def recording(*args, **kwargs):
+        proc = await create(*args, **kwargs)
+        started.append(proc)
+        return proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", recording)
+    app = TuvlDevApp(
+        project, argv_for=lambda *_: [sys.executable, "-c", "import time; time.sleep(60)"], poll=60
+    )
+    return app, started
+
+
+async def test_the_status_check_ends_its_process_when_cancelled(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, started = sleeping_status_check(project, monkeypatch)
+    task = asyncio.create_task(app.refresh_status())
+    while not started:
+        await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert started[0].returncode is not None
+
+
+async def test_the_status_check_ends_its_process_on_timeout(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, started = sleeping_status_check(project, monkeypatch)
+    monkeypatch.setattr(app_module, "_STATUS_TIMEOUT", 0.2)
+    await app.refresh_status()
+    assert started[0].returncode is not None

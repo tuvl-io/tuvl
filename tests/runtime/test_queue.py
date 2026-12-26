@@ -477,7 +477,9 @@ async def test_the_worker_reports_its_polling(pg_engine: AsyncEngine) -> None:
     worker = Worker(pg_engine, idle, owner="w1", poll_seconds=0.05)
     assert worker.last_poll is None
     loop = asyncio.create_task(worker.run_forever())
-    await asyncio.sleep(0.4)
-    assert worker.last_poll is not None and time.monotonic() - worker.last_poll < 1
+    async with asyncio.timeout(5):
+        while worker.last_poll is None:
+            await asyncio.sleep(0.01)
+    assert time.monotonic() - worker.last_poll < 1
     await worker.stop()
     await asyncio.wait_for(loop, 5)

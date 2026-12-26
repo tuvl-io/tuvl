@@ -5,7 +5,8 @@ It builds the bundle as ``tuvl ship --format bundle`` does (or takes one you mad
 anything, so this needs no approval and runs in CI. The key comes from ``TUVL_PUBLISH_TOKEN`` or standard input, never from an argument.
 
 A publish key cannot read the host's bundle key, so the bundle is encrypted to the key given with ``--encrypt-to`` and
-``--recipient-key-id``, as the host's console shows them. On a tag build the tag must be ``v<version>`` of pyproject.toml.
+``--recipient-key-id``, as the host's console shows them. On a tag build the tag must be ``v<version>``, the version of
+pyproject.toml unless ``--project-version`` or ``--version-from-tag`` sets it.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from rich.markup import escape
 
 from tuvl.bundle import BundleError
 from tuvl_insight.cli import cloud
+from tuvl_insight.cli.commands import ship_bundle
 
 out = Console(soft_wrap=True)
 err = Console(stderr=True, soft_wrap=True)
@@ -77,14 +79,13 @@ def source_of(
 ) -> dict[str, str]:
     """Where the version comes from, as the host shows it; on GitHub Actions read from the run when not given."""
     env = os.environ
-    on_tag = env.get("GITHUB_REF_TYPE") == "tag"
     server, repo, run = (
         env.get("GITHUB_SERVER_URL", ""),
         env.get("GITHUB_REPOSITORY", ""),
         env.get("GITHUB_RUN_ID", ""),
     )
     return {
-        "tag": tag if tag is not None else (env.get("GITHUB_REF_NAME", "") if on_tag else ""),
+        "tag": ship_bundle.default_tag(tag),
         "commit": commit if commit is not None else env.get("GITHUB_SHA", ""),
         "repository": repository
         if repository is not None
@@ -99,12 +100,18 @@ def source_of(
     }
 
 
-def check_tag(tag: str, version: str) -> None:
-    if tag and tag != f"v{version}":
-        raise PublishError(
-            f"The tag {tag} is not v{version}, the version in pyproject.toml: bump the version or tag v{version}.",
-            code="tag-not-version",
-        )
+def check_tag(tag: str, version: str, *, origin: str = ship_bundle.PYPROJECT_VERSION) -> None:
+    try:
+        ship_bundle.check_tag(tag, version, origin=origin)
+    except BundleError as exc:
+        raise PublishError(exc.message, code=exc.code) from None
+
+
+def resolve_version(project_version: str | None, from_tag: bool, tag: str) -> str | None:
+    try:
+        return ship_bundle.resolve_version(project_version, from_tag, tag)
+    except BundleError as exc:
+        raise PublishError(exc.message, code=exc.code) from None
 
 
 def envelope(blob: bytes) -> dict[str, Any]:
@@ -199,8 +206,10 @@ def _build(
     allow_dirty: bool,
     allow_incomplete: bool,
     strict: bool,
-) -> None:
-    """``tuvl ship --format bundle``, with its log on stderr so stdout carries only the result."""
+    version: str | None,
+    tag: str,
+) -> dict[str, Any]:
+    """``tuvl ship --format bundle``, with its log on stderr so stdout carries only the result; its result."""
     from tuvl_insight.cli.commands import ship, ship_bundle
     from tuvl_insight.cli.commands import validate as validate_cmd
 
@@ -219,7 +228,7 @@ def _build(
             recipient_key_id=recipient_key_id,
             no_encrypt=False,
         )
-        ship._bundle_steps(
+        return ship._bundle_steps(
             project_dir,
             strict=strict,
             extra=(),
@@ -229,6 +238,8 @@ def _build(
             keys=keys,
             allow_unlocked_deps=False,
             ui_dir=ship_bundle.resolve_ui(ui.absolute() if ui else None, no_ui),
+            version=version,
+            tag=tag,
         )
     except BundleError as exc:
         raise PublishError(
@@ -282,6 +293,18 @@ def publish_cmd(
         "--tag",
         help="The release tag; refused unless it is v<version>. Default: GITHUB_REF_NAME on a tag build, else none.",
     ),
+    project_version: str | None = typer.Option(
+        None,
+        "--project-version",
+        help="The version the bundle carries, in place of the one in pyproject.toml "
+        "(a digit first, then letters, digits and . + _ -, at most 40 characters). Not with --bundle.",
+    ),
+    version_from_tag: bool = typer.Option(
+        False,
+        "--version-from-tag",
+        help="The version the bundle carries is the tag without its leading v. With --bundle: only checks that "
+        "the tag is v<the bundle's version>.",
+    ),
     commit: str | None = typer.Option(
         None, "--commit", help="The commit, for the host to show. Default: GITHUB_SHA."
     ),
@@ -319,6 +342,8 @@ def publish_cmd(
             encrypt_to=encrypt_to,
             recipient_key_id=recipient_key_id,
             source=source_of(tag, commit, repository, ci_run),
+            project_version=project_version,
+            version_from_tag=version_from_tag,
             ui=ui,
             no_ui=no_ui,
             allow_dirty=allow_dirty,
@@ -343,6 +368,8 @@ def _publish(
     encrypt_to: str | None,
     recipient_key_id: str | None,
     source: dict[str, str],
+    project_version: str | None,
+    version_from_tag: bool,
     ui: Path | None,
     no_ui: bool,
     allow_dirty: bool,
@@ -350,10 +377,16 @@ def _publish(
     strict: bool,
     as_json: bool,
 ) -> None:
-    if bundle and (sign_key or encrypt_to or recipient_key_id or ui or no_ui):
+    if bundle and (
+        sign_key or encrypt_to or recipient_key_id or ui or no_ui or project_version is not None
+    ):
         raise PublishError(
-            "--bundle sends that file as it is; --sign-key, --encrypt-to, --recipient-key-id, --ui and --no-ui build one.",
+            "--bundle sends that file as it is; --sign-key, --encrypt-to, --recipient-key-id, --project-version, --ui and --no-ui build one.",
             code="usage",
+        )
+    if project_version is not None and version_from_tag:
+        raise PublishError(
+            "--project-version and --version-from-tag exclude each other", code="version_conflict"
         )
     base = host_url(url)
     piped = sys.stdin.read().strip() if token_stdin else ""
@@ -363,9 +396,13 @@ def _publish(
         )
     token = check_token(piped or os.environ[TOKEN_ENV])
 
+    origin = ship_bundle.PYPROJECT_VERSION
     with tempfile.TemporaryDirectory(prefix="tuvl-publish-") as tmp:
         if bundle:
             path = bundle
+            origin = "the version of the bundle"
+            if version_from_tag and not source["tag"]:
+                resolve_version(None, True, "")
         else:
             from tuvl_insight.cli.commands.ship import _project_meta
 
@@ -375,9 +412,13 @@ def _publish(
                     f"{project} has no pyproject.toml: is it a tuvl project?", code="not-a-project"
                 )
             slug, version = _project_meta(project)
-            check_tag(source["tag"], version)
+            override = resolve_version(project_version, version_from_tag, source["tag"])
+            version = override or version
+            if project_version is not None:
+                origin = "the version given with --project-version"
+            check_tag(source["tag"], version, origin=origin)
             path = Path(tmp) / f"{slug}-{version}.tuvlpkg"
-            _build(
+            built = _build(
                 project,
                 path,
                 sign_key=sign_key,
@@ -388,11 +429,16 @@ def _publish(
                 allow_dirty=allow_dirty,
                 allow_incomplete=allow_incomplete,
                 strict=strict,
+                version=override,
+                tag=source["tag"],
             )
+            # the host shows the commit the bundle was built from when nothing else says
+            if not source["commit"]:
+                source = {**source, "commit": (built.get("source") or {}).get("commit", "")}
         blob = path.read_bytes()
         meta = envelope(blob)
         name, version = str(meta.get("project_name") or ""), str(meta.get("project_version") or "")
-        check_tag(source["tag"], version)
+        check_tag(source["tag"], version, origin=origin)
         err.print(f"[bold]Sending[/bold] {escape(name)} {escape(version)} to {escape(base)}...")
         answer = send(base, token, name, blob, filename=path.name, source=source)
 

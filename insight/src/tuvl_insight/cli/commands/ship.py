@@ -444,7 +444,11 @@ def ship_cmd(
         file_okay=False,
     ),
     tag: str = typer.Option(
-        None, "--tag", "-t", help="Image reference to build. Defaults to <project>:<version>."
+        None,
+        "--tag",
+        "-t",
+        help="Image reference to build. Defaults to <project>:<version>. "
+        "bundle: the release tag, recorded in the bundle; it must be v<version>.",
     ),
     no_image: bool = typer.Option(
         False,
@@ -514,6 +518,18 @@ def ship_cmd(
         "--allow-unlocked-deps",
         help="bundle: ship although uv.lock is missing or stale.",
     ),
+    project_version: str | None = typer.Option(
+        None,
+        "--project-version",
+        help="bundle: the version the bundle carries, in place of the one in pyproject.toml "
+        "(a digit first, then letters, digits and . + _ -, at most 40 characters).",
+    ),
+    version_from_tag: bool = typer.Option(
+        False,
+        "--version-from-tag",
+        help="bundle: the version the bundle carries is the tag without its leading v "
+        "(--tag, or GITHUB_REF_NAME on a GitHub Actions tag build).",
+    ),
     ui: Path | None = typer.Option(
         None,
         "--ui",
@@ -548,6 +564,9 @@ def ship_cmd(
             ui=ui,
             no_ui=no_ui,
             as_json=as_json,
+            project_version=project_version,
+            version_from_tag=version_from_tag,
+            tag=tag,
         )
         return
     if fmt not in ("image", "archive", "both") or archive_format not in ("tar.gz", "zip"):
@@ -563,6 +582,11 @@ def ship_cmd(
         raise typer.Exit(2)
     if ui is not None or no_ui:
         console.print("[red]--ui and --no-ui are for --format bundle.[/red]")
+        raise typer.Exit(2)
+    if project_version is not None or version_from_tag:
+        console.print(
+            "[red]--project-version and --version-from-tag are for --format bundle.[/red]"
+        )
         raise typer.Exit(2)
     want_image, want_archive = fmt in ("image", "both"), fmt in ("archive", "both")
     if not (project_dir / "pyproject.toml").exists():
@@ -939,6 +963,9 @@ def _ship_bundle(
     ui: Path | None,
     no_ui: bool,
     as_json: bool,
+    project_version: str | None = None,
+    version_from_tag: bool = False,
+    tag: str | None = None,
 ) -> None:
     from tuvl.bundle import BundleError
     from tuvl_insight.cli.commands import ship_bundle
@@ -950,6 +977,8 @@ def _ship_bundle(
         console = validate_cmd.console = Console(stderr=True)
     error: BundleError | None = None
     try:
+        # a plain ship on a tag build stays what it was: the build's tag counts only as the version's source
+        release_tag = ship_bundle.default_tag(tag) if version_from_tag else (tag or "")
         out = _bundle_steps(
             project_dir,
             strict=strict,
@@ -965,6 +994,8 @@ def _ship_bundle(
             ),
             allow_unlocked_deps=allow_unlocked_deps,
             ui_dir=ship_bundle.resolve_ui(ui, no_ui),
+            version=ship_bundle.resolve_version(project_version, version_from_tag, release_tag),
+            tag=release_tag,
         )
     except BundleError as exc:
         error = exc
@@ -994,15 +1025,26 @@ def _bundle_steps(
     keys: Any,
     allow_unlocked_deps: bool,
     ui_dir: Path | Literal[False] | None = None,
+    version: str | None = None,
+    tag: str = "",
 ) -> dict[str, Any]:
+    """``version`` replaces pyproject.toml's; ``tag`` is the release tag to record and check."""
     from tuvl.bundle import BundleError
-    from tuvl_insight import audit
+    from tuvl_insight import audit, shipgate
     from tuvl_insight.cli.commands import ship_bundle
 
     if not (project_dir / "pyproject.toml").exists():
         raise BundleError("missing_file", "pyproject.toml is required")
-    slug, version = _project_meta(project_dir)
-    console.print(f"[bold]tuvl ship --format bundle[/bold] — {slug} v{version}")
+    slug, pyproject_version = _project_meta(project_dir)
+    shown = version or pyproject_version
+    ship_bundle.check_tag(
+        tag,
+        shown,
+        origin=ship_bundle.PYPROJECT_VERSION
+        if version is None
+        else "the version given with --project-version",
+    )
+    console.print(f"[bold]tuvl ship --format bundle[/bold] — {slug} v{shown}")
     console.print("\n[bold]Step 1/2 — validate[/bold]")
     result, known_models, known_agents, known_llms = run_validation(project_dir)
     for issue in result.issues:
@@ -1020,6 +1062,15 @@ def _bundle_steps(
         allow_dirty=allow_dirty,
         strict_lock=not allow_unlocked_deps,
     )
+    full_commit, clean = shipgate.head_state(project_dir) if commit else ("", False)
+    if tag and full_commit:
+        tagged = shipgate.tag_commit(project_dir, tag)
+        if tagged and tagged != full_commit:
+            raise BundleError(
+                "tag-not-commit",
+                f"the tag {tag} points at {tagged[:12]}, but HEAD is {full_commit[:12]}: "
+                "check out the tagged commit, or move the tag",
+            )
     console.print("\n[bold]Step 2/2 — bundle[/bold]")
     out = ship_bundle.build(
         console,
@@ -1030,13 +1081,15 @@ def _bundle_steps(
         output=output,
         allow_unlocked_deps=allow_unlocked_deps,
         ui_dir=ui_dir,
+        version=version,
+        source={"commit": full_commit if clean else "", "tag": tag},
     )
     audit.emit(
         project_dir,
         "ship.packaged",
         command="ship",
         entities=[slug],
-        detail=f"{slug} {version}",
+        detail=f"{slug} {shown}",
         refs={
             "git_commit": commit,
             "format": "bundle",

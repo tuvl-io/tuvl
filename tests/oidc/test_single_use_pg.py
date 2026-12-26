@@ -122,3 +122,72 @@ async def test_a_refresh_token_used_by_several_requests_at_once_ends_the_family(
         )
         # the one that got through is revoked with the rest: the token had been copied
         assert live.all() == []
+
+
+async def _a_request_waits_for_a_lock(engine: AsyncEngine) -> None:
+    async with engine.connect() as conn:
+        for _ in range(250):
+            waiting = await conn.scalar(
+                text(
+                    "SELECT count(*) FROM pg_stat_activity "
+                    "WHERE datname = current_database() AND wait_event_type = 'Lock'"
+                )
+            )
+            if waiting:
+                return
+            await asyncio.sleep(0.02)
+    raise AssertionError("no request is waiting for a lock")
+
+
+async def test_requests_that_lost_a_refresh_token_do_not_wait_for_each_other(
+    hub: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The request that lost the claim still holds the token's row, and a request that revokes the family
+    locks the family's rows from the first one on; with both under way each waits for the other's row
+    (a deadlock, which one request would see as a server error). The loser is held back just before it
+    revokes, so that the interleaving is the same on every run."""
+    user, sso = await _signed_in(hub)
+    async with AsyncSession(hub, expire_on_commit=False) as db:
+        first = await service.issue_tokens(
+            db,
+            service.Grant(
+                client=CLIENT, user=user, session_id=sso.id, scope="openid", auth_time=sso.auth_time
+            ),
+        )
+    winner, loser, late = (AsyncSession(hub, expire_on_commit=False) for _ in range(3))
+    at_the_gate, release = asyncio.Event(), asyncio.Event()
+    revoke_family = service._revoke_family
+
+    async def held_back(db: AsyncSession, family: str) -> None:
+        if db is loser:
+            at_the_gate.set()
+            await release.wait()
+        await revoke_family(db, family)
+
+    monkeypatch.setattr(service, "_revoke_family", held_back)
+
+    async def present(db: AsyncSession) -> str:
+        try:
+            await service.refresh_grant(db, client=CLIENT, refresh_token=first["refresh_token"])
+            return "rotated"
+        except service.OAuthError as exc:
+            return exc.error
+        finally:
+            await db.close()
+
+    grant = await service.refresh_grant(winner, client=CLIENT, refresh_token=first["refresh_token"])
+    losing = asyncio.create_task(present(loser))
+    await _a_request_waits_for_a_lock(hub)
+    await service.issue_tokens(winner, grant)
+    await winner.close()
+    await at_the_gate.wait()
+    reusing = asyncio.create_task(present(late))
+    await _a_request_waits_for_a_lock(hub)
+    release.set()
+
+    assert await asyncio.gather(losing, reusing) == ["invalid_grant", "invalid_grant"]
+    async with AsyncSession(hub) as db:
+        live = await db.exec(
+            select(OIDCToken).where(col(OIDCToken.revoked).is_(False), OIDCToken.kind == "refresh")
+        )
+        assert live.all() == []
