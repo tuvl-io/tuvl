@@ -31,6 +31,7 @@ from tuvl.core.auth.blacklist import token_blacklist
 from tuvl.core.auth.federation import router as federation_router
 from tuvl.core.auth.federation_loader import FEDERATION_FAILED, FEDERATION_REGISTRY
 from tuvl.core.auth.models import (
+    IAMDirectory,
     IAMLoginAttempt,
     IAMOAuthState,
     IAMPasswordToken,
@@ -45,6 +46,7 @@ from tuvl.core.config import settings
 from tuvl.core.oidc import connector
 from tuvl.core.oidc import keys as oidc_keys
 from tuvl.core.oidc.admin import admin_router as oidc_admin_router
+from tuvl.core.oidc.admin import directories_router
 from tuvl.core.oidc.clients import CLIENT_REGISTRY, register_client_from_dict
 from tuvl.core.oidc.models import CLIENT_TABLES, PROVIDER_TABLES
 from tuvl.core.oidc.router import router as oidc_router
@@ -56,6 +58,7 @@ CALLBACK = f"{MODULE}/auth/oauth/central/callback"
 SECRET = "hr-secret-0123456789abcdef"
 
 _TABLES = [
+    IAMDirectory,
     IAMUser,
     IAMRole,
     IAMUserRole,
@@ -278,7 +281,13 @@ async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[World]:
 
     hub_db, module_db = await _engine(), await _engine()
     hub_app = FastAPI()
-    for r in (oidc_router, auth_router.router, auth_router.iam_router, oidc_admin_router):
+    for r in (
+        oidc_router,
+        auth_router.router,
+        auth_router.iam_router,
+        oidc_admin_router,
+        directories_router,
+    ):
         hub_app.include_router(r)
     hub_app.dependency_overrides[auth_router._get_iam_session] = _session_dep(hub_db)
     module_app = FastAPI()

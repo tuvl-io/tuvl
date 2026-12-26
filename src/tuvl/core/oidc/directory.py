@@ -1,7 +1,9 @@
 """People a client makes at the provider, and the invitations the provider delivers itself.
 
-A client whose document has ``spec.directory`` may create a person, have them invited and give its own
-roles (the ``/oidc/users`` routes). The set-password link never reaches the client: the provider queues a
+A client with ``write`` access to a directory (see :mod:`tuvl.core.oidc.access`; a file gives it ``write``
+on ``default`` with ``spec.directory.create_users``) may create a person there, have them invited and
+remove people it made; with any access it reads the people it made or whose roles it gave, and gives and
+takes the roles named in ``assignable_roles`` (the ``/oidc/users`` routes). The set-password link never reaches the client: the provider queues a
 run of the workflow named by ``TUVL_OIDC_INVITE_WORKFLOW`` with the invitation's id, and that workflow's
 agent takes the link (``tuvl.iam.take_invitation``) and sends it. The run's stored input holds the id only.
 """
@@ -21,13 +23,14 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from tuvl.core.auth import iam_service
+from tuvl.core.auth import directories, iam_service
 from tuvl.core.auth.models import IAMPasswordToken, IAMUser, IAMUserRole
 from tuvl.core.config import settings
 from tuvl.core.logger import logger
-from tuvl.core.oidc import service
+from tuvl.core.oidc import access, service
 from tuvl.core.oidc.clients import CLIENT_REGISTRY, OIDCClient
 from tuvl.core.oidc.models import OIDCInvitation, OIDCUserAppRole
+from tuvl.core.oidc.stored_clients import find_client
 
 #: the ``trigger`` of a delivery run
 DELIVERY_TRIGGER = "invitation"
@@ -250,18 +253,32 @@ async def _made_by(
         user = found.first()
     else:
         user = await iam_service.get_user_by_id(db, user_id)
-    if user is None or user.created_by_client != client.client_id:
+    if (
+        user is None
+        or user.created_by_client != client.client_id
+        or await access.access_of(db, client, user.directory) is None
+    ):
         raise DirectoryError(404, "User not found.")
     return user
 
 
+async def _may_write(db: AsyncSession, client: OIDCClient, user: IAMUser) -> None:
+    """The person's directory is one *client* has ``write`` access to (the person is already visible)."""
+    if await access.access_of(db, client, user.directory) != access.WRITE:
+        raise DirectoryError(403, "this client may not create users")
+
+
 async def visible(db: AsyncSession, client: OIDCClient, user_id: uuid.UUID) -> IAMUser:
-    """The person, when *client* made them or they hold one of its roles; a 404 otherwise, the same
-    for a person who does not exist."""
+    """The person, when *client* made them or they hold one of its roles and is in a directory it has
+    access to; a 404 otherwise, the same for a person who does not exist."""
     user = await iam_service.get_user_by_id(db, user_id)
-    if user is not None and (
-        user.created_by_client == client.client_id
-        or await service.roles_for(db, user.id, client.client_id)
+    if (
+        user is not None
+        and await access.access_of(db, client, user.directory) is not None
+        and (
+            user.created_by_client == client.client_id
+            or await service.roles_for(db, user.id, client.client_id)
+        )
     ):
         return user
     raise DirectoryError(404, "User not found.")
@@ -282,6 +299,22 @@ async def describe(db: AsyncSession, client: OIDCClient, user: IAMUser) -> dict[
     }
 
 
+async def _target_directory(db: AsyncSession, client: OIDCClient, directory_id: str | None) -> str:
+    """The directory a new person goes into: the one named, or the only one *client* may write to."""
+    writable = await access.writable(db, client)
+    if directory_id is None:
+        if not writable:
+            raise DirectoryError(403, "this client may not create users")
+        if len(writable) > 1:
+            raise DirectoryError(
+                422, "this client may create users in several directories: name one in 'directory'"
+            )
+        return writable[0]
+    if directory_id not in writable:
+        raise DirectoryError(403, "this client may not create users in that directory")
+    return directory_id
+
+
 async def create_person(
     db: AsyncSession,
     client: OIDCClient,
@@ -291,13 +324,14 @@ async def create_person(
     last_name: str | None,
     roles: list[str],
     ttl_hours: int,
+    directory_id: str | None = None,
 ) -> tuple[IAMUser, bool]:
-    """Create a person without a password, give them *roles* and have them invited. The second value is
-    false when the same client had already made this address and the person has not signed in yet:
-    nothing is sent then, unless the earlier call never reached delivery."""
+    """Create a person without a password in a directory *client* may write to, give them *roles* and
+    have them invited. The second value is false when the same client had already made this address in
+    that directory and the person has not signed in yet: nothing is sent then, unless the earlier call
+    never reached delivery."""
     directory = client.directory
-    if not directory.create_users:
-        raise DirectoryError(403, "this client may not create users")
+    target = await _target_directory(db, client, directory_id)
     email = iam_service.normalize_email(email)
     if not _EMAIL_RE.fullmatch(email):
         raise DirectoryError(422, "email is not an address this provider can invite")
@@ -322,7 +356,11 @@ async def create_person(
     if existing is None:
         await _check_limit(db, client)
         await _forget_old(db)
+        # held until the commit: a directory being removed waits for this person
+        if not await directories.usable(db, target):
+            raise DirectoryError(403, "this client may not create users")
         user = IAMUser(
+            directory=target,
             email=email,
             first_name=first_name,
             last_name=last_name,
@@ -353,8 +391,13 @@ async def create_person(
             await _hand_over(db, invitation)
             return user, True
 
-    if existing.created_by_client != client.client_id or not pending(existing):
-        # counted, and refused as any call when the hour is used: no asking without end
+    if (
+        existing.created_by_client != client.client_id
+        or not pending(existing)
+        or existing.directory != target
+    ):
+        # counted, and refused as any call when the hour is used: no asking without end; the same
+        # answer whatever directory the person is in
         await _check_limit(db, client)
         at = service.now()
         db.add(OIDCInvitation(client_id=client.client_id, created_at=at, expires_at=at))
@@ -389,8 +432,7 @@ async def invite_again(
     """A new invitation for a person *client* made who has not signed in yet. One that an earlier
     call stored and could not hand to delivery is handed over in its place."""
     user = await _made_by(db, client, user_id)
-    if not client.directory.create_users:
-        raise DirectoryError(403, "this client may not create users")
+    await _may_write(db, client, user)
     if not pending(user):
         raise DirectoryError(409, "this person has signed in already")
     if not user.is_active:
@@ -419,8 +461,7 @@ async def invite_again(
 async def remove_person(db: AsyncSession, client: OIDCClient, user_id: uuid.UUID) -> None:
     """Remove a person *client* made who has not signed in yet (a wrong address)."""
     user = await _made_by(db, client, user_id, lock=True)
-    if not client.directory.create_users:
-        raise DirectoryError(403, "this client may not create users")
+    await _may_write(db, client, user)
     if not pending(user):
         raise DirectoryError(409, "this person has signed in: an administrator removes them")
     if await _has_roles_elsewhere(db, client, user.id):
@@ -533,7 +574,7 @@ async def take_link(db: AsyncSession, invitation_id: uuid.UUID) -> InvitationLin
         token, _ = await iam_service.issue_password_token(db, user.id, until=invitation.expires_at)
     except (iam_service.ValidationError, iam_service.NotFoundError):
         return None  # it ended, or the person went, in this very moment
-    client = CLIENT_REGISTRY.get(invitation.client_id or "")
+    client = await find_client(db, invitation.client_id or "")
     link = InvitationLink(
         email=user.email,
         first_name=user.first_name,

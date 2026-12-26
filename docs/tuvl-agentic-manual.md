@@ -42,7 +42,7 @@ my-project/
 ├── llms/                         # kind: AgentModel (type llm | decision)
 ├── datasources/                  # kind: DataSource
 ├── federation/                   # kind: FederationProvider
-├── clients/                      # kind: OIDCClient (a central IAM's applications)
+├── clients/                      # kind: OIDCClient (a central IAM's applications; an administrator can add more through the API)
 ├── artifacts/                    # prompt/steering/skill .md + kind: Artifact YAML
 ├── tests/                        # kind: Test; fixtures/ holds pinned run journals
 ├── fixtures/judge/               # labelled judge calibration subjects
@@ -66,7 +66,7 @@ store's `root` has to be under `./data/`, hidden, or outside the project.
 | `EmbeddingRegistry` / `EmbeddingConfig`, `CollectionRegistry` / `CollectionConfig` | Vector search |
 | `Storage` | A file store (`storage/`) for `tool.use: storage` and `ctx.storage(name)` ([storage](storage.md)) |
 | `FederationProvider` | OAuth/OIDC login; `provider: tuvl` signs in through a central tuvl IAM ([sso](sso.md)) |
-| `OIDCClient` | An application that signs in through this app as an OpenID provider ([sso](sso.md)) |
+| `OIDCClient` | An application that signs in through this app as an OpenID provider; an administrator can also register one while the app runs ([sso](sso.md#applications-added-while-it-runs)). A user is in one directory of people, and each application has `read` or `write` access to a directory, or none ([sso](sso.md#directories)) |
 | `RoleSeed` | Roles a fresh production database starts with, applied once on the first boot ([auth](auth.md#production-iam)) |
 | `EnvConfig` | The project's environment variables: description, `secret`, `required`, `default` ([environment](environment.md)) |
 | `Artifact` | Versioned assets (below) |

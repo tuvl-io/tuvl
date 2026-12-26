@@ -20,6 +20,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from tuvl.core.auth.models import IAMRole, IAMUser, IAMUserRole
 from tuvl.core.config import settings
 from tuvl.core.logger import logger
+from tuvl.core.oidc import access
 from tuvl.core.oidc.clients import OIDCClient
 from tuvl.core.oidc.models import (
     OIDCAppRole,
@@ -29,6 +30,7 @@ from tuvl.core.oidc.models import (
     OIDCToken,
     OIDCUserAppRole,
 )
+from tuvl.core.oidc.stored_clients import hold_enabled
 
 CODE_SECONDS = 60
 SUPPORTED_SCOPES = ("openid", "profile", "email", "roles", "offline_access")
@@ -199,6 +201,13 @@ async def end_user_sessions(db: AsyncSession, user_id: uuid.UUID) -> None:
     logger.info("oidc.session.ended_for_user", user_id=str(user_id))
 
 
+async def hold(db: AsyncSession, client: OIDCClient) -> None:
+    """Refuse a stored application that was switched off or deleted since the request named it; see
+    :func:`hold_enabled` for what holding its row does."""
+    if not await hold_enabled(db, client):
+        raise OAuthError("invalid_client", "client authentication failed", 401)
+
+
 # ── Authorization codes ───────────────────────────────────────────────────────
 
 
@@ -212,6 +221,7 @@ async def issue_code(
     nonce: str | None,
     code_challenge: str,
 ) -> str:
+    await hold(db, client)
     code = new_secret()
     db.add(
         OIDCCode(
@@ -283,7 +293,12 @@ async def user_claims(
     if "profile" in scopes:
         name = " ".join(p for p in (user.first_name, user.last_name) if p)
         claims.update(
-            {"name": name or None, "given_name": user.first_name, "family_name": user.last_name}
+            {
+                "name": name or None,
+                "given_name": user.first_name,
+                "family_name": user.last_name,
+                "directory": user.directory,
+            }
         )
     if "email" in scopes:
         claims.update({"email": user.email, "email_verified": bool(user.email_verified)})
@@ -306,6 +321,7 @@ def _sign_id_token(client: OIDCClient, claims: dict[str, Any]) -> str:
 
 async def issue_tokens(db: AsyncSession, grant: Grant) -> dict[str, Any]:
     """The token response: access token, ID token and (when the client takes them) a refresh token."""
+    await hold(db, grant.client)
     at = now()
     ttl = settings.tuvl_oidc_access_token_seconds
     family = grant.family or uuid.uuid4().hex
@@ -374,6 +390,9 @@ async def refresh_grant(db: AsyncSession, *, client: OIDCClient, refresh_token: 
 
     The token is marked used in the transaction that :func:`issue_tokens` commits, so a second request
     with the same token waits for the new tokens and then revokes them with the rest of the family."""
+    # the application's row first, as in every transaction that touches it, so that deleting it cannot
+    # wait for a token row this one holds while this one waits for the application's
+    await hold(db, client)
     invalid = OAuthError("invalid_grant", "the refresh token is not valid")
     row = await db.get(OIDCToken, digest(refresh_token), populate_existing=True)
     at = now()
@@ -539,8 +558,11 @@ async def holder_count(db: AsyncSession, client_id: str) -> int:
 
 
 async def turned_away(db: AsyncSession, client: OIDCClient, user_id: uuid.UUID) -> bool:
-    """Whether *client* refuses this user: it asks for a role (``require_role``) and they hold none."""
-    return client.require_role and not await roles_for(db, user_id, client.client_id)
+    """Whether *client* refuses this user: it asks for a role (``require_role``) and they hold none, or
+    they are in a directory it has no access to."""
+    if client.require_role and not await roles_for(db, user_id, client.client_id):
+        return True
+    return not await access.signs_in(db, client, user_id)
 
 
 async def _known_role(db: AsyncSession, client_id: str, role: str) -> None:

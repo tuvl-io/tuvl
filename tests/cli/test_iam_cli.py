@@ -22,6 +22,7 @@ from tuvl.cli.commands import iam as iam_cli
 from tuvl.core.auth import iam_service
 from tuvl.core.auth.blacklist import token_blacklist
 from tuvl.core.auth.models import (
+    IAMDirectory,
     IAMLoginAttempt,
     IAMPasswordToken,
     IAMRevokedToken,
@@ -56,6 +57,7 @@ def db(monkeypatch, tmp_path):
             await conn.run_sync(
                 SQLModel.metadata.create_all,
                 tables=[
+                    IAMDirectory.__table__,
                     IAMUser.__table__,
                     IAMRole.__table__,
                     IAMUserRole.__table__,
@@ -412,3 +414,37 @@ def test_ending_sessions_writes_under_the_redis_key_prefix(db, monkeypatch):
     assert iam("users", "create", "wes@example.com", "--no-password").exit_code == 0
     assert iam("users", "disable", "wes@example.com").exit_code == 0
     assert fake.keys and all(k.startswith("acme:tuvl:sessions-ended:") for k in fake.keys)
+
+
+def test_directories_are_added_listed_and_a_user_is_put_in_one(db):
+    assert iam("directories", "list").output.count("default") >= 1
+    assert iam("directories", "create", "staff", "--name", "Staff").exit_code == 0
+    again = iam("directories", "create", "staff", "--name", "Staff")
+    assert again.exit_code == 1 and "exists" in again.output
+    assert iam("directories", "create", "Bad Id", "--name", "x").exit_code == 1
+    listing = iam("directories", "list").output
+    assert "staff" in listing and "Staff" in listing
+
+    made = iam(
+        "users",
+        "create",
+        "sam@example.com",
+        "--directory",
+        "staff",
+        TUVL_IAM_NEW_PASSWORD="sam-pw-1234",
+    )
+    assert made.exit_code == 0, made.output
+    missing = iam(
+        "users",
+        "create",
+        "x@example.com",
+        "--directory",
+        "nope",
+        TUVL_IAM_NEW_PASSWORD="x-pw-12345",
+    )
+    assert missing.exit_code == 1 and "Unknown directory" in missing.output
+    users = iam("users", "list").output
+    sam = next(line for line in users.splitlines() if "sam@example.com" in line)
+    assert "staff" in sam
+    root = next(line for line in users.splitlines() if ADMIN in line)
+    assert "default" in root

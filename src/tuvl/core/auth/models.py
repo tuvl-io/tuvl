@@ -71,10 +71,36 @@ class IAMUser(SQLModel, table=True):
     )
     #: The OpenID client that made the account through ``POST /oidc/users``; ``None``: anyone else.
     created_by_client: str | None = Field(default=None)
+    #: The directory of people the user is in (``tuvl_system_iam_directories``); every user is in exactly one.
+    directory: str = Field(
+        default="default",
+        sa_column=sa.Column(sa.String, nullable=False, server_default="default", index=True),
+    )
 
     # Federation fields — set when the account was created via OAuth2.
     federated_provider: str | None = Field(default=None)
     federated_sub: str | None = Field(default=None)
+
+
+DEFAULT_DIRECTORY = "default"
+
+
+class IAMDirectory(SQLModel, table=True):
+    """A directory of people. The built-in one, ``default``, holds everyone who existed before it did and
+    cannot be removed. An address stays unique across all of them."""
+
+    __tablename__ = "tuvl_system_iam_directories"
+
+    id: str = Field(primary_key=True)
+    name: str = Field()
+    description: str | None = Field(default=None)
+    created_at: datetime.datetime = Field(
+        default_factory=datetime.datetime.utcnow, sa_column=sa.Column(sa.DateTime, nullable=False)
+    )
+    updated_at: datetime.datetime = Field(
+        default_factory=datetime.datetime.utcnow, sa_column=sa.Column(sa.DateTime, nullable=False)
+    )
+    created_by: str = Field(default="system")
 
 
 class IAMRole(SQLModel, table=True):

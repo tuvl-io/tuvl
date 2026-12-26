@@ -10,6 +10,55 @@ release below is the current one.
 
 ---
 
+## [2.3.0-beta.6] — 2026-12-26
+
+**The sixth beta of 2.3.0: the central IAM's applications are added while it runs, and its people are split into
+directories.** `tuvl` and `tuvl-insight` release together as `2.3.0b6`. Install it by pinning both packages (a plain
+`pip install tuvl` keeps 2.2.0). Everything in [2.3.0-beta.5](#230-beta5--2026-12-24),
+[2.3.0-beta.4](#230-beta4--2026-12-24), [2.3.0-beta.3](#230-beta3--2026-12-21),
+[2.3.0-beta.2](#230-beta2--2026-12-21) and [2.3.0-beta.1](#230-beta1--2026-12-11) still applies, and the notes on
+upgrading from 2.2.0 hold unchanged.
+
+```bash
+uv tool install "tuvl[standard]==2.3.0b6"         # the CLI and Insight
+pip install "tuvl[standard]==2.3.0b6"             # or into an environment
+pip install "tuvl==2.3.0b6"                       # the production engine only
+```
+
+**Upgrading from 2.3.0b5** needs no step. At its first start the engine adds three tables
+(`tuvl_system_oidc_clients`, `tuvl_system_iam_directories`, `tuvl_system_oidc_client_directories`) and the column
+`tuvl_system_iam_users.directory` to an existing database. Everyone already there is in the built-in directory
+`default`, and an application declared in a file keeps the access it had, so sign-in is unchanged. Two things a client
+may notice: the refusal for a person an application does not let in now reads "the user has no access to this
+application" (it read "the user holds no role of this application"), and the ID token and `userinfo` carry
+`directory` with the scope `profile`.
+
+### Added
+
+- **Directories of people, and each application's access to them** (ISS-0384). The provider holds one or more
+  directories; a person is in exactly one and an address stays unique across them. `default` is built in, holds
+  everyone who existed before and cannot be removed. An application has no access, `read` or `write` to each
+  directory: people of a directory it cannot reach get no code and no refresh (a refusal like a missing role), `read`
+  lets it read and give roles to its people, `write` also creates and invites into the directory and removes people it
+  made. A file's application keeps what its file says (`write` on `default` with `directory.create_users`, else
+  `read`); a stored application has the entries an administrator sets. New: `GET/POST/PATCH/DELETE
+  /auth/admin/directories`, `PUT/DELETE /auth/admin/oidc/clients/{client_id}/directories/{directory}`, `directory`
+  on `/auth/admin/users` (create, move, `?directory=`), on `POST /oidc/users`, and in the ID token and `userinfo`
+  with the scope `profile`; `assignable_roles` and `max_invitations_per_hour` on a stored application; `tuvl iam
+  directories` and `tuvl iam users create --directory`. The tables `tuvl_system_iam_directories` and
+  `tuvl_system_oidc_client_directories` and the column `tuvl_system_iam_users.directory` are added to an existing
+  database at start. See [Single sign-on](docs/sso.md#directories).
+
+- **An administrator registers applications while the central IAM runs** (ISS-0384). `POST /auth/admin/oidc/clients`
+  adds an application, `PATCH …/{client_id}` changes it or switches it off, `POST …/{client_id}/secret` rotates its
+  secret (the old one keeps working for `keep_old_hours`, 0 to 168) and `DELETE` removes it with its codes, tokens and
+  published roles: no file and no restart. The provider makes the client secret, shows it once and keeps only its
+  SHA-256. A file that declares the same id wins (the stored copy it shadows can be removed with `DELETE`), and a stored application gets only the access an administrator gives it. `GET /auth/admin/oidc/clients` lists both kinds with `source`, `enabled` and `shadowed`; `tuvl iam
+  clients list` marks the stored ones. The table `tuvl_system_oidc_clients` is created at start in an existing
+  database. See [Single sign-on](docs/sso.md#applications-added-while-it-runs).
+
+---
+
 ## [2.3.0-beta.5] — 2026-12-24
 
 **The fifth beta of 2.3.0: an application can show the central IAM's sign-in form on its own page.** `tuvl` and

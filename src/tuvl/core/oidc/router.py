@@ -26,10 +26,11 @@ from tuvl.core.auth.iam_service import AuthenticationError, ThrottledError
 from tuvl.core.auth.router import IamSession
 from tuvl.core.auth.schemas import SCOPE_NAME_RE
 from tuvl.core.logger import logger
-from tuvl.core.oidc import directory, pages, service
-from tuvl.core.oidc.clients import CLIENT_REGISTRY, OIDCClient, origin_of
+from tuvl.core.oidc import access, directory, pages, service
+from tuvl.core.oidc.clients import OIDCClient, origin_of
 from tuvl.core.oidc.directory import DirectoryError
 from tuvl.core.oidc.service import OAuthError
+from tuvl.core.oidc.stored_clients import find_client
 
 router = APIRouter(tags=["oidc"])
 
@@ -100,6 +101,7 @@ async def discovery() -> JSONResponse:
                 "name",
                 "given_name",
                 "family_name",
+                "directory",
                 "email",
                 "email_verified",
                 "roles",
@@ -116,14 +118,20 @@ async def discovery() -> JSONResponse:
 # ── Authorization ─────────────────────────────────────────────────────────────
 
 
-def _client_and_redirect(params: dict[str, str]) -> tuple[OIDCClient, str] | Response:
+def _not_registered() -> Response:
+    return pages.message_page(
+        "Sign-in request refused", "This application is not registered.", status=400
+    )
+
+
+async def _client_and_redirect(
+    db: AsyncSession, params: dict[str, str]
+) -> tuple[OIDCClient, str] | Response:
     """The client and its registered redirect URI, or the error page: these two are never redirected to
     before they are known to be the client's own."""
-    client = CLIENT_REGISTRY.get(params.get("client_id", ""))
+    client = await find_client(db, params.get("client_id", ""))
     if client is None:
-        return pages.message_page(
-            "Sign-in request refused", "This application is not registered.", status=400
-        )
+        return _not_registered()
     redirect_uri = params.get("redirect_uri", "")
     if redirect_uri not in client.redirect_uris:
         return pages.message_page(
@@ -247,10 +255,10 @@ def _login_form(
     return response
 
 
-_NO_ROLE = OAuthError("access_denied", "the user holds no role of this application")
+_NO_ACCESS = OAuthError("access_denied", "the user has no access to this application")
 
 
-async def _no_role(
+async def _no_access(
     db: AsyncSession, client: OIDCClient, session: Any, params: dict[str, str]
 ) -> Response:
     """The answer to a signed-in user a ``require_role`` client turns away: no code is issued."""
@@ -258,7 +266,7 @@ async def _no_role(
         "oidc.authorize.no_role", client_id=client.client_id, user_id=str(session.user_id)
     )
     if "none" in (params.get("prompt") or "").split():
-        return _error_redirect(params["redirect_uri"], params.get("state"), _NO_ROLE)
+        return _error_redirect(params["redirect_uri"], params.get("state"), _NO_ACCESS)
     if client.sign_in_page:
         # prompt=login: the page's links ask for a sign-in, or the session this browser holds would
         # answer in its place
@@ -286,17 +294,25 @@ async def _no_role(
 async def _finish(
     db: AsyncSession, client: OIDCClient, session: Any, params: dict[str, str], scope: str
 ) -> Response:
+    try:
+        # before the check: a change of the application's access waits for this issue, or is seen by it
+        await service.hold(db, client)
+    except OAuthError:
+        return _not_registered()
     if await service.turned_away(db, client, session.user_id):
-        return await _no_role(db, client, session, params)
-    code = await service.issue_code(
-        db,
-        client=client,
-        session=session,
-        redirect_uri=params["redirect_uri"],
-        scope=scope,
-        nonce=params.get("nonce") or None,
-        code_challenge=params["code_challenge"],
-    )
+        return await _no_access(db, client, session, params)
+    try:
+        code = await service.issue_code(
+            db,
+            client=client,
+            session=session,
+            redirect_uri=params["redirect_uri"],
+            scope=scope,
+            nonce=params.get("nonce") or None,
+            code_challenge=params["code_challenge"],
+        )
+    except OAuthError:
+        return _not_registered()
     logger.info(
         "oidc.authorize.code_issued", client_id=client.client_id, user_id=str(session.user_id)
     )
@@ -306,7 +322,7 @@ async def _finish(
 @router.get("/oidc/authorize", summary="Start an OpenID sign-in (authorization code flow)")
 async def authorize(request: Request, db: IamSession) -> Response:
     params = dict(request.query_params.items())
-    checked = _client_and_redirect(params)
+    checked = await _client_and_redirect(db, params)
     if isinstance(checked, Response):
         return checked
     client, redirect_uri = checked
@@ -341,7 +357,7 @@ async def authorize(request: Request, db: IamSession) -> Response:
 async def login(request: Request, db: IamSession) -> Response:
     form = await request.form()
     params = {k: str(form.get(k, "")) for k in REQUEST_FIELDS if form.get(k)}
-    checked = _client_and_redirect(params)
+    checked = await _client_and_redirect(db, params)
     if isinstance(checked, Response):
         return checked
     client, redirect_uri = checked
@@ -402,12 +418,14 @@ async def start_federated_session(user: Any, db: AsyncSession, resume: str) -> R
     return response
 
 
-def federated_sign_in_refused(resume: str, message: str, status: int) -> Response:
+async def federated_sign_in_refused(
+    db: AsyncSession, resume: str, message: str, status: int
+) -> Response:
     """The answer when a sign-in through one of this provider's own federation providers is refused: the
     browser left the sign-in page, so it gets a page. Its link asks for the sign-in page again
     (``prompt=login``), or a session the browser still holds would answer in its place."""
     fields = {k: v for k, v in parse_qsl(urlsplit(resume).query) if k in REQUEST_FIELDS}
-    client = CLIENT_REGISTRY.get(fields.get("client_id", ""))
+    client = await find_client(db, fields.get("client_id", ""))
     if (
         client is not None
         and client.sign_in_page
@@ -434,7 +452,9 @@ def _oauth_error(exc: OAuthError) -> JSONResponse:
     )
 
 
-def _authenticate_client(request: Request, form: dict[str, str]) -> OIDCClient:
+async def _authenticate_client(
+    db: AsyncSession, request: Request, form: dict[str, str]
+) -> OIDCClient:
     client_id = secret = None
     header = request.headers.get("authorization", "")
     if header.lower().startswith("basic "):
@@ -446,7 +466,7 @@ def _authenticate_client(request: Request, form: dict[str, str]) -> OIDCClient:
             raise OAuthError("invalid_client", "client authentication failed", 401) from exc
     elif form.get("client_secret"):
         client_id, secret = form.get("client_id"), form.get("client_secret")
-    client = CLIENT_REGISTRY.get(client_id or "")
+    client = await find_client(db, client_id or "")
     if client is None or not secret or not client.secret_matches(secret):
         logger.warning("oidc.client.auth_failed", client_id=(client_id or "")[:64])
         raise OAuthError("invalid_client", "client authentication failed", 401)
@@ -459,7 +479,7 @@ def _authenticate_client(request: Request, form: dict[str, str]) -> OIDCClient:
 async def token(request: Request, db: IamSession) -> JSONResponse:
     form = {k: str(v) for k, v in (await request.form()).items()}
     try:
-        client = _authenticate_client(request, form)
+        client = await _authenticate_client(db, request, form)
         grant_type = form.get("grant_type")
         if grant_type == "authorization_code":
             code = await service.redeem_code(
@@ -488,6 +508,7 @@ async def token(request: Request, db: IamSession) -> JSONResponse:
             )
         else:
             raise OAuthError("unsupported_grant_type", "use authorization_code or refresh_token")
+        await service.hold(db, client)
         if await service.turned_away(db, client, grant.user.id):
             # the answer an ended session gets: the application signs the user out
             if grant.family:
@@ -495,7 +516,7 @@ async def token(request: Request, db: IamSession) -> JSONResponse:
             logger.warning(
                 "oidc.token.no_role", client_id=client.client_id, user_id=str(grant.user.id)
             )
-            raise OAuthError("invalid_grant", _NO_ROLE.description)
+            raise OAuthError("invalid_grant", _NO_ACCESS.description)
         body = await service.issue_tokens(db, grant)
     except OAuthError as exc:
         return _oauth_error(exc)
@@ -510,7 +531,9 @@ async def _userinfo(request: Request, db: AsyncSession) -> JSONResponse:
     header = request.headers.get("authorization", "")
     token_value = header[7:].strip() if header.lower().startswith("bearer ") else ""
     found = await service.access_grant(db, token_value) if token_value else None
-    if found is None:
+    # the tokens of an application that is switched off or gone are not honoured
+    client = await find_client(db, found[0].client_id) if found is not None else None
+    if found is None or client is None or not await access.signs_in(db, client, found[1].id):
         return JSONResponse(
             {"error": "invalid_token"},
             status_code=401,
@@ -574,7 +597,7 @@ async def logout(
     cookie = request.cookies.get(SSO_COOKIE)
     if cookie:
         await service.end_session(db, service.digest(cookie))
-    client = CLIENT_REGISTRY.get(client_id or _hinted_client(id_token_hint) or "")
+    client = await find_client(db, client_id or _hinted_client(id_token_hint) or "")
     if client is not None and post_logout_redirect_uri in client.post_logout_redirect_uris:
         target = post_logout_redirect_uri
         if state:
@@ -606,7 +629,7 @@ class PublishRolesRequest(BaseModel):
 @router.post("/oidc/roles", summary="A client application publishes its role catalogue")
 async def publish_roles(request: Request, db: IamSession) -> JSONResponse:
     try:
-        client = _authenticate_client(request, {})
+        client = await _authenticate_client(db, request, {})
     except OAuthError as exc:
         return _oauth_error(exc)
     try:
@@ -656,6 +679,8 @@ class NewUserRequest(BaseModel):
     last_name: str | None = Field(default=None, max_length=directory.NAME_MAX)
     roles: list[Annotated[str, Field(max_length=128)]] = Field(default_factory=list, max_length=50)
     invite_ttl_hours: int = _TTL
+    #: the directory of people the new person goes into; left out: the one it may write to
+    directory: str | None = Field(default=None, max_length=64)
 
 
 class InviteAgainRequest(BaseModel):
@@ -717,7 +742,7 @@ def _done() -> Response:
 @router.post("/oidc/users", summary="A client application creates a user and has them invited")
 async def create_client_user(request: Request, db: IamSession) -> Response:
     try:
-        client = _authenticate_client(request, {})
+        client = await _authenticate_client(db, request, {})
     except OAuthError as exc:
         return _oauth_error(exc)
     try:
@@ -730,6 +755,7 @@ async def create_client_user(request: Request, db: IamSession) -> Response:
             last_name=body.last_name,
             roles=body.roles,
             ttl_hours=body.invite_ttl_hours,
+            directory_id=body.directory,
         )
         return _person(await directory.describe(db, client, user), 201 if created else 200)
     except DirectoryError as exc:
@@ -739,7 +765,7 @@ async def create_client_user(request: Request, db: IamSession) -> Response:
 @router.get("/oidc/users/{user_id}", summary="A user a client application made or gave a role")
 async def get_client_user(user_id: str, request: Request, db: IamSession) -> Response:
     try:
-        client = _authenticate_client(request, {})
+        client = await _authenticate_client(db, request, {})
     except OAuthError as exc:
         return _oauth_error(exc)
     try:
@@ -755,7 +781,7 @@ async def get_client_user(user_id: str, request: Request, db: IamSession) -> Res
 )
 async def invite_client_user(user_id: str, request: Request, db: IamSession) -> Response:
     try:
-        client = _authenticate_client(request, {})
+        client = await _authenticate_client(db, request, {})
     except OAuthError as exc:
         return _oauth_error(exc)
     try:
@@ -780,7 +806,7 @@ async def invite_client_user(user_id: str, request: Request, db: IamSession) -> 
 )
 async def remove_client_user(user_id: str, request: Request, db: IamSession) -> Response:
     try:
-        client = _authenticate_client(request, {})
+        client = await _authenticate_client(db, request, {})
     except OAuthError as exc:
         return _oauth_error(exc)
     try:
@@ -795,7 +821,7 @@ async def remove_client_user(user_id: str, request: Request, db: IamSession) -> 
 )
 async def give_client_role(user_id: str, role: str, request: Request, db: IamSession) -> Response:
     try:
-        client = _authenticate_client(request, {})
+        client = await _authenticate_client(db, request, {})
     except OAuthError as exc:
         return _oauth_error(exc)
     try:
@@ -810,7 +836,7 @@ async def give_client_role(user_id: str, role: str, request: Request, db: IamSes
 )
 async def take_client_role(user_id: str, role: str, request: Request, db: IamSession) -> Response:
     try:
-        client = _authenticate_client(request, {})
+        client = await _authenticate_client(db, request, {})
     except OAuthError as exc:
         return _oauth_error(exc)
     try:
