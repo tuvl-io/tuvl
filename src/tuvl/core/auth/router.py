@@ -597,6 +597,17 @@ async def list_users(
     directory: Annotated[
         str | None, Query(max_length=64, description="Only the people of this directory.")
     ] = None,
+    role: Annotated[
+        str | None,
+        Query(max_length=128, description="Only members of this role of the provider (staff)."),
+    ] = None,
+    made_by: Annotated[
+        str | None,
+        Query(
+            max_length=64,
+            description="Only people this OpenID client made; none: people no client made.",
+        ),
+    ] = None,
 ) -> list[UserResponse]:
     """With ``limit`` the ``X-Total-Count`` header carries how many users match in all."""
     try:
@@ -608,10 +619,18 @@ async def list_users(
             state=state,
             client=client,
             directory=directory,
+            role=role,
+            made_by=made_by,
         )
         if limit is not None:
             total = await iam_service.count_users(
-                session, q=q, state=state, client=client, directory=directory
+                session,
+                q=q,
+                state=state,
+                client=client,
+                directory=directory,
+                role=role,
+                made_by=made_by,
             )
             response.headers["X-Total-Count"] = str(total)
     except ValidationError as exc:

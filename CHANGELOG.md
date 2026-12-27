@@ -73,6 +73,13 @@ release below is the current one.
   and, when it sends one, the list of regions it offers. The region is part of what an agent's waiting deploy asks a
   person to approve. (TUVL-FR-0001)
 
+### Added
+
+- **The people list of an OpenID provider filters by the kind of person.** `GET /auth/admin/users` takes `role=<role
+  of the provider>` (the staff: members of that role, disabled or not) and `made_by=<client id>` (the people that client
+  made; `none`: the people no client made), next to `q`, `state`, `client` and `directory`, and `X-Total-Count` counts the
+  filtered list. A `role` that is not a valid role name is a `422`; the route stays behind `iam:admin`. (ISS-0398)
+
 ### Fixed
 
 - **Signing out, removing a person or removing an application no longer fails with a server error while the same

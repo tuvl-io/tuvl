@@ -755,6 +755,8 @@ async def _scopes_by_role(
 
 
 USER_STATES = ("invited", "active", "off")
+#: ``made_by`` value for the people no client made
+MADE_BY_NOBODY = "none"
 
 
 def _matching(
@@ -763,9 +765,13 @@ def _matching(
     state: str | None,
     client: str | None,
     directory: str | None = None,
+    role: str | None = None,
+    made_by: str | None = None,
 ) -> Any:
     """*stmt* narrowed to the users whose address or name holds *q*, who are in *state* (``invited``: no
-    password and no outside provider yet; ``off``: disabled) and who hold a role of the OpenID *client*."""
+    password and no outside provider yet; ``off``: disabled), who hold a role of the OpenID *client*, who are
+    members of the provider role *role* (disabled or not) and whom the client *made_by* made (``none``: nobody
+    but an administrator or a sign-in made them)."""
     if q:
         stmt = stmt.where(
             or_(
@@ -793,6 +799,21 @@ def _matching(
         from tuvl.core.oidc.service import holders_of
 
         stmt = stmt.where(col(IAMUser.id).in_(holders_of(client)))
+    if role is not None:
+        validate_role_name(role)
+        stmt = stmt.where(
+            col(IAMUser.id).in_(
+                select(IAMUserRole.user_id)
+                .join(IAMRole, col(IAMRole.id) == IAMUserRole.role_id)
+                .where(IAMRole.name == role)
+            )
+        )
+    if made_by is not None:
+        stmt = stmt.where(
+            col(IAMUser.created_by_client).is_(None)
+            if made_by == MADE_BY_NOBODY
+            else col(IAMUser.created_by_client) == made_by
+        )
     return stmt
 
 
@@ -805,11 +826,13 @@ async def list_users(
     state: str | None = None,
     client: str | None = None,
     directory: str | None = None,
+    role: str | None = None,
+    made_by: str | None = None,
 ) -> list[tuple[IAMUser, list[str]]]:
     """Users by email with their role names: two queries however many there are. No *limit*: all of them.
-    *q*, *state*, *client* and *directory* narrow the list (:func:`_matching`)."""
+    *q*, *state*, *client*, *directory*, *role* and *made_by* narrow the list (:func:`_matching`)."""
     stmt = (
-        _matching(select(IAMUser), q, state, client, directory)
+        _matching(select(IAMUser), q, state, client, directory, role, made_by)
         .order_by(col(IAMUser.email))
         .offset(offset)
     )
@@ -827,9 +850,11 @@ async def count_users(
     state: str | None = None,
     client: str | None = None,
     directory: str | None = None,
+    role: str | None = None,
+    made_by: str | None = None,
 ) -> int:
     """How many users :func:`list_users` would give without *limit* and *offset*."""
-    found = _matching(select(IAMUser.id), q, state, client, directory).subquery()
+    found = _matching(select(IAMUser.id), q, state, client, directory, role, made_by).subquery()
     return int((await session.exec(select(func.count()).select_from(found))).one())
 
 

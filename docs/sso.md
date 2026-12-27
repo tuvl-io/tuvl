@@ -536,7 +536,10 @@ with `source` (`file` or `stored`), `enabled`, `people` (how many users hold one
 the entry comes from), `assignable_roles` and `max_invitations_per_hour`. A stored application also shows `created_at`, `updated_at`,
 `has_old_secret` and `old_secret_expires_at`, and `shadowed: true` when a file declares its id. A stored
 application that is switched off is listed. `GET /auth/admin/oidc/clients/{client_id}` reads one.
-`GET /auth/admin/users?client=hr` lists those users, and `?directory=partners` the people of one directory
+`GET /auth/admin/users?client=hr` lists those users, `?directory=partners` the people of one directory,
+`?role=staff` the members of a role of the central IAM itself (the staff) and `?made_by=hr` the people the client
+`hr` made (`?made_by=none`: the people no client made; a client whose id is `none` cannot be filtered this way),
+each with `X-Total-Count` when `limit` is given
 ([Authentication](auth.md#6-the-iam-model) has the other filters and what a user carries: how they sign in,
 when they last did, which client created them, their directory). `GET /auth/admin/directories` lists the
 directories with how many people each holds.
