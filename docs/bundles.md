@@ -145,11 +145,23 @@ A bundle app serves the UI on the API's own origin, so the page calls the API wi
 - a path that is no file is `index.html` when the request asks for `text/html` (a page the browser opens), and the
   engine's 404 otherwise, always under the segments listed above;
 - each file goes out with the content type of its extension (an unknown one is `application/octet-stream`),
-  `X-Content-Type-Options: nosniff`, `Cache-Control: no-cache` and its sha256 as `ETag`, so a browser revalidates
-  and gets a 304 for a file it holds;
+  `X-Content-Type-Options: nosniff`, `Cache-Control: no-cache`, its sha256 as `ETag` (so a browser revalidates
+  and gets a 304 for a file it holds) and the framing headers below;
 - at start the engine logs `ui.file.shadowed` for each UI file a route answers instead.
 
 `TUVL_SERVE_UI=false` turns this off, for a host that serves the files itself (from `ui_dir`).
+
+**Framing.** Every file the engine serves from the UI, the 304 answers included, carries `X-Frame-Options: DENY` and
+`Content-Security-Policy: frame-ancestors 'none'`, so no other site can show the UI in a frame. An application that is
+meant to be embedded names the parents that may frame it in `TUVL_UI_FRAME_ANCESTORS`, comma-separated origins
+(`https://portal.example.com,https://admin.example.com:8443`). Then the files carry `Content-Security-Policy:
+frame-ancestors` followed by exactly those origins, and no `X-Frame-Options` (it cannot name several parents, and a
+browser that reads both obeys the policy). An origin is `http://` or `https://`, a host name or an IPv4 address and
+an optional port, nothing else: no path, wildcard, quote, semicolon, space or control character. A value that breaks
+this stops the start with a message naming the setting, and the values of the headers are built from the checked
+setting only: nothing a request sends changes them. The engine sends no other `Content-Security-Policy` with a UI
+file, so a policy of the application's own (a `<meta http-equiv>` tag in `index.html`, or the host's) still applies
+beside this one. The sign-in pages of an OpenID provider are never framed whatever the setting says.
 
 ## Wire format `tuvl.bundle/v1`
 

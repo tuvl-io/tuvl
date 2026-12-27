@@ -31,6 +31,41 @@ KNOWN_ENVS = ("production", "development", "test", "staging")
 
 _REDIS_KEY_PREFIX_RE = re.compile(r"[A-Za-z0-9_.:-]{0,63}:")
 
+# A DNS host name or an IPv4 address: letters, digits, hyphens and dots, so nothing that can end a header value or
+# add a source to a policy directive.
+_FRAME_ANCESTOR_RE = re.compile(
+    r"(?P<scheme>[Hh][Tt][Tt][Pp][Ss]?)://(?P<host>[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)(?::(?P<port>[0-9]{1,5}))?"
+)
+
+
+def frame_ancestors(value: str) -> tuple[str, ...]:
+    """The origins in *value* (comma-separated ``scheme://host[:port]``), validated; ``ValueError`` names the
+    first one that is not an origin. Nothing else may reach a response header: a wildcard, a path, a quote, a
+    semicolon, a space inside an origin and every control character are refused."""
+    if any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise ValueError(
+            "TUVL_UI_FRAME_ANCESTORS must not contain control characters or line breaks"
+        )
+    origins: list[str] = []
+    for item in value.split(","):
+        origin = item.strip(" ")
+        if not origin:
+            continue
+        found = _FRAME_ANCESTOR_RE.fullmatch(origin)
+        if found is None or (found["port"] is not None and not 0 < int(found["port"]) < 65536):
+            raise ValueError(
+                f"TUVL_UI_FRAME_ANCESTORS entry {origin[:60]!r} is not an origin: write "
+                "scheme://host[:port] (http or https), comma-separated, with no path, wildcard, quote, "
+                "semicolon or space"
+            )
+        normal = f"{found['scheme'].lower()}://{found['host'].lower()}" + (
+            f":{int(found['port'])}" if found["port"] else ""
+        )
+        if normal not in origins:
+            origins.append(normal)
+    return tuple(origins)
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -345,6 +380,9 @@ class Settings(BaseSettings):
     tuvl_api_docs: str | None = None
     #: Serve the web UI a bundle carries on the API's origin; off for a host that serves the files itself.
     tuvl_serve_ui: bool = True
+    #: Origins (``https://portal.example.com``, comma-separated) that may show the served web UI in a frame. Empty:
+    #: none may (``X-Frame-Options: DENY`` and ``frame-ancestors 'none'``).
+    tuvl_ui_frame_ancestors: str = ""
     # Browser origins allowed to call the API (comma-separated, e.g. "https://app.example.com").
     # Overrides spec.api.cors_origins; unset defers to the YAML, and none means no CORS headers.
     tuvl_cors_origins: str | None = None
@@ -396,6 +434,12 @@ class Settings(BaseSettings):
     tuvl_oauth_microsoft_client_secret: str = ""
     # Tenant: "common" (any MS account), "organizations", or a specific tenant UUID.
     tuvl_oauth_microsoft_tenant_id: str = "common"
+
+    @field_validator("tuvl_ui_frame_ancestors")
+    @classmethod
+    def _ui_frame_ancestors_ok(cls, value: str) -> str:
+        frame_ancestors(value)
+        return value
 
     @field_validator("tuvl_schedule_timezone")
     @classmethod

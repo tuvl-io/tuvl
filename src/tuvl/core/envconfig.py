@@ -192,6 +192,12 @@ ENGINE_CATALOG: dict[str, EnvVar] = dict(
             default="true",
         ),
         _v(
+            "TUVL_UI_FRAME_ANCESTORS",
+            "Comma-separated origins (`scheme://host[:port]`) that may show the served web UI in a frame; none: "
+            "no site may (`X-Frame-Options: DENY`, `frame-ancestors 'none'`).",
+            example="https://portal.example.com",
+        ),
+        _v(
             "TUVL_API_EXPOSE",
             "Comma-separated system route groups to mount: auth, iam, roles, admin, artifacts, system. Overrides `spec.api.expose`.",
         ),

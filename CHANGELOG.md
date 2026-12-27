@@ -96,6 +96,16 @@ release below is the current one.
   provider, directories, applications and client roles) with what each takes and answers, the scope they need
   (`iam:admin`) and what a user answer never holds; a test keeps the table equal to the routes there are. (ISS-0398)
 
+### Changed
+
+- **The web UI a bundle serves can no longer be shown in a frame of another site.** Every UI file now goes out with
+  `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`, 304 answers included. An application
+  that is meant to be embedded names the parents that may frame it in the new `TUVL_UI_FRAME_ANCESTORS`
+  (comma-separated origins, `scheme://host[:port]`): the files then carry a `frame-ancestors` directive listing exactly
+  those origins and no `X-Frame-Options`. A value that is not a list of plain origins (a path, a wildcard, a quote, a
+  semicolon, a space, a line break) stops the start. **Read before upgrading:** an application that another site shows
+  in a frame today stops being shown until its parents are named. (ISS-0393)
+
 ### Fixed
 
 - **Signing out, removing a person or removing an application no longer fails with a server error while the same

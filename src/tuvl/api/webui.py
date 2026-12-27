@@ -18,7 +18,7 @@ from starlette.routing import Match
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from tuvl.bundle import ui
-from tuvl.core.config import settings
+from tuvl.core.config import frame_ancestors, settings
 from tuvl.core.logger import logger
 
 # Fixed, not the host's mimetypes tables, which differ between machines.
@@ -65,6 +65,13 @@ class WebUI:
             if not any(p.startswith(".") for p in rel.split("/"))
         }
         self.fallback = fallback
+        # Built once from the validated setting; nothing in a request reaches these values.
+        parents = frame_ancestors(settings.tuvl_ui_frame_ancestors)
+        self.framing = (
+            {"Content-Security-Policy": "frame-ancestors " + " ".join(parents)}
+            if parents
+            else {"Content-Security-Policy": "frame-ancestors 'none'", "X-Frame-Options": "DENY"}
+        )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or scope["method"] not in ("GET", "HEAD"):
@@ -89,7 +96,12 @@ class WebUI:
 
     def file(self, rel: str, request: Request) -> Response:
         etag = f'"{self.files[rel]}"'
-        headers = {"ETag": etag, "Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"}
+        headers = {
+            "ETag": etag,
+            "Cache-Control": "no-cache",
+            "X-Content-Type-Options": "nosniff",
+            **self.framing,
+        }
         if _not_modified(request.headers.get("if-none-match"), etag):
             return Response(status_code=304, headers=headers)
         path = (self.root / rel).resolve()
