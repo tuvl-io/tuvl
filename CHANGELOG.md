@@ -65,6 +65,14 @@ release below is the current one.
   approved: an approval of a development deploy never starts a production deploy, and the other way round.
   (TUVL-FR-0001)
 
+- **`tuvl deploy --region NAME`, for both kinds of deploy.** The region of a platform that has several. The project can
+  keep it in `config.yaml` as `spec.deploy.region` (the flag wins over the setting, and `tuvl lint project` checks the
+  setting); with neither, no region is sent and the platform uses its default, so older platforms keep working. A name is
+  lower case letters, digits and hyphens, starts with a letter and has at most 40 characters; another name is refused
+  before anything is sent. A platform that does not know or does not offer the region refuses the deploy with its reason
+  and, when it sends one, the list of regions it offers. The region is part of what an agent's waiting deploy asks a
+  person to approve. (TUVL-FR-0001)
+
 ### Fixed
 
 - **Signing out, removing a person or removing an application no longer fails with a server error while the same

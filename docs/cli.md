@@ -149,11 +149,17 @@ model providers and blob storage (S3, Azure, GCS, local) are part of `tuvl` and 
   `dist`, `build` and `.tuvl`. Environment files (`.env`, `.env.*`) and key files (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `*signing_key*`, `id_*` keys) never go up, and no option adds
   them; one that nothing ignores stops the command and is named (`.env.example` and the other `.env` templates are left out without a stop). Symbolic links are neither followed nor sent and are listed as skipped.
   The platform's limits (size, file count, name length) are checked before the upload; over one, the command stops and prints the largest folders. The same folder gives the same archive bytes.
-  `--plan` and `--region` apply; `--no-follow` returns after the upload. The command prints the address, the state and the files the platform kept aside because they had changed there since the last upload
+  `--plan` applies; `--no-follow` returns after the upload. The command prints the address, the state and the files the platform kept aside because they had changed there since the last upload
   (their names come from a remote machine and are printed escaped). The address opens only through a link from the platform's administrator or the team's tool, and only the packages the engine image has are available in the sandbox.
   Options that only the production deploy reads (`--sign-key`, `--hostname`, `--set-hostname`, `--check-dns`, `--project`, `--ui`, `--no-ui`, `--ui-only`, `--admin-email`, `--no-admin`, `--allow-dirty`, `--allow-incomplete`, `--strict`) are refused with a message that says to add `--prod`.
   An agent's run (or a run with no terminal outside CI) waits for a person exactly as the production deploy does, with the kind `development` inside what is approved: an approval of a development deploy never starts a production deploy, and an approval of a production deploy never starts a development deploy.
   The waiting run keeps no archive; run the same command again after `tuvl approve deploy DIGEST` (the same folder gives the same digest, a changed one needs a new approval).
+- **`--region NAME`** (both kinds of deploy) names the region of a platform that has several. The name is lower case letters, digits and hyphens,
+  starts with a letter and has at most 40 characters; anything else is refused on your machine, before anything is sent. Without the flag the project's
+  own setting is used, `spec.deploy.region` in `config.yaml` (`kind: ProjectConfig`, `spec: {deploy: {region: north}}`; `tuvl lint project` checks it), and
+  without either nothing is sent and the platform uses its default region, so older platforms keep working. The flag wins over the setting; the region
+  is part of what `tuvl approve deploy` approves. A platform that does not know the region, or does not offer it, refuses the deploy with its own reason (and
+  the list of regions it offers, when it sends one), and nothing is deployed.
 - `tuvl deploy --prod` ships the project and deploys it to a tuvl cloud (`https://cloud.tuvl.io` by default, or `--url` / `TUVL_CLOUD_URL`).
   A cloud that takes bundles gets a [bundle](bundles.md#deploying-to-a-tuvl-cloud) signed with your key (`--sign-key` or `TUVL_BUNDLE_SIGN_KEY`) and
   encrypted to the cloud's key, with the web UI inside it; any other cloud gets an archive, as below. `--bundle FILE` deploys a bundle you have.

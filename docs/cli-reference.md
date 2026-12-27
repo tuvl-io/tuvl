@@ -93,7 +93,7 @@ Send this project to a tuvl cloud with a client token (cloud.tuvl.io by default)
 |---|---|---|---|
 | `--project-dir`, `-d` | DIRECTORY | `.` | Path to the tuvl project. |
 | `--prod` |  |  | Deploy the project to production: the signed bundle (or archive) the platform takes, as `tuvl deploy` did before development sandboxes. Without it, the working folder goes to the project's development sandbox. --archive and --bundle imply it. |
-| `--region` | TEXT |  | For a development deploy on a platform with several regions: the region of the sandbox. |
+| `--region` | TEXT |  | The region to deploy to, for a platform with several (lower case letters, digits and hyphens, starting with a letter, at most 40 characters). Default: spec.deploy.region in config.yaml, then the platform's own default; nothing is sent when neither names one. |
 | `--archive` | FILE |  | Deploy this archive (made by `tuvl ship --format archive`) to production instead of packaging the project. |
 | `--bundle` | FILE |  | Deploy this bundle (a .tuvlpkg encrypted to this cloud's key, such as the one a waiting deploy kept) instead of packaging the project. |
 | `--sign-key` | TEXT |  | For a cloud that takes bundles: sign the bundle with this Ed25519 private key (a file holding base64, or env:NAME). Default: TUVL_BUNDLE_SIGN_KEY. |

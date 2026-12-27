@@ -105,6 +105,8 @@ class Platform:
                 202, json={"id": "ab" * 16, "project": "shop", "state": "running", "steps": []}
             )
         if path == "/client/v1/deployments" and request.method == "POST":
+            if self.refusal:
+                return httpx.Response(self.refusal[0], json=self.refusal[1])
             return httpx.Response(
                 202, json={"id": "cd" * 16, "project": "shop", "state": "running", "steps": []}
             )
@@ -425,9 +427,12 @@ def test_an_administrator_email_from_the_environment_is_not_a_reason_to_refuse(
     assert b"boss@example.test" not in platform.uploads[0].content
 
 
-def test_region_belongs_to_a_development_deploy(platform: Platform, proj: Path) -> None:
-    done = run(proj, "--prod", "--region", "north")
-    assert done.exit_code == 2 and "--region belongs to a development deploy" in words(done.output)
+def test_region_cannot_be_combined_with_what_only_renames_or_checks(
+    platform: Platform, proj: Path
+) -> None:
+    for other in ("--check-dns", "--ui-only"):
+        done = run(proj, "--prod", other, "--region", "north")
+        assert done.exit_code == 2 and "--region names where a deploy goes" in words(done.output)
     assert platform.requests == []
 
 
@@ -639,3 +644,176 @@ def test_a_waiting_record_of_an_unknown_action_is_not_approved(
     done = runner.invoke(approve, [approvals.short(held["digest"]), "-d", str(proj)], input="y\n")
     assert done.exit_code == 1 and "does not know" in words(done.output)
     assert approvals.find(proj, "spec", held["digest"], URL) is None
+
+
+# ---- the region of a deploy (TUVL-FR-0001)
+
+
+def given_archive(tmp_path: Path) -> Path:
+    file = tmp_path / "given.tar.gz"
+    with tarfile.open(file, "w:gz") as tar:
+        data = json.dumps({"project": "shop"}).encode()
+        info = tarfile.TarInfo("shop-0.1.0/BUILD-INFO.json")
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+    return file
+
+
+def region_of(request: httpx.Request) -> bytes | None:
+    found = form(request).get("region")
+    return found[1] if found else None
+
+
+def production(platform: Platform, proj: Path, tmp_path: Path, *args: str, **kw):
+    platform.me = {k: v for k, v in platform.me.items() if k != "development"}
+    platform.me["accepts"] = ["archive", "ui-upload"]
+    return run(
+        proj,
+        "--prod",
+        "--archive",
+        str(given_archive(tmp_path)),
+        "--no-admin",
+        "--no-ui",
+        *args,
+        **kw,
+    )
+
+
+def set_region(proj: Path, name: str) -> None:
+    (proj / "config.yaml").write_text(
+        f"kind: ProjectConfig\nspec:\n  deploy:\n    region: {name}\n"
+    )
+
+
+def test_the_region_flag_is_sent_as_the_field_region_by_both_kinds(
+    platform: Platform, proj: Path, tmp_path: Path
+) -> None:
+    assert run(proj, "--region", "north").exit_code == 0
+    assert region_of(platform.uploads[0]) == b"north"
+    assert production(platform, proj, tmp_path, "--region", "north").exit_code == 0
+    assert region_of(platform.uploads[1]) == b"north"
+
+
+def test_the_projects_own_setting_is_used_when_there_is_no_flag(
+    platform: Platform, proj: Path, tmp_path: Path
+) -> None:
+    set_region(proj, "south-2")
+    platform.me["development"] = {**CAPS, "regions": ["south-2"]}
+    assert run(proj).exit_code == 0
+    assert region_of(platform.uploads[0]) == b"south-2"
+    assert production(platform, proj, tmp_path).exit_code == 0
+    assert region_of(platform.uploads[1]) == b"south-2"
+
+
+def test_the_flag_wins_over_the_projects_setting(
+    platform: Platform, proj: Path, tmp_path: Path
+) -> None:
+    set_region(proj, "south-2")
+    platform.me["development"] = {**CAPS, "regions": ["north", "south-2"]}
+    assert run(proj, "--region", "north").exit_code == 0
+    assert region_of(platform.uploads[0]) == b"north"
+    assert production(platform, proj, tmp_path, "--region", "north").exit_code == 0
+    assert region_of(platform.uploads[1]) == b"north"
+
+
+def test_without_a_region_no_field_is_sent_so_older_platforms_keep_working(
+    platform: Platform, proj: Path, tmp_path: Path
+) -> None:
+    (proj / "config.yaml").write_text("kind: ProjectConfig\nspec:\n  ui:\n    dir: ui\n")
+    assert run(proj).exit_code == 0
+    assert production(platform, proj, tmp_path).exit_code == 0
+    assert all(region_of(r) is None for r in platform.uploads) and len(platform.uploads) == 2
+
+
+@pytest.mark.parametrize("name", ["North", "1north", "no_rth", "no rth", "-north", "a" * 41, ""])
+def test_a_bad_region_name_is_refused_before_anything_is_sent(
+    platform: Platform, proj: Path, tmp_path: Path, name: str
+) -> None:
+    for extra in ((), ("--prod",)):
+        done = run(proj, *extra, "--region", name)
+        assert done.exit_code == 2, done.output
+        out = words(done.output)
+        assert "lower case letters, digits and hyphens" in out and "at most 40 characters" in out
+    assert platform.requests == []
+
+
+def test_the_longest_name_the_rule_allows_is_sent(platform: Platform, proj: Path) -> None:
+    name = "a" + "b" * 39
+    platform.me["development"] = {**CAPS, "regions": [name]}
+    assert run(proj, "--region", name).exit_code == 0
+    assert region_of(platform.uploads[0]) == name.encode()
+
+
+def test_a_bad_setting_in_config_yaml_is_refused_naming_the_setting(
+    platform: Platform, proj: Path
+) -> None:
+    set_region(proj, "Bad_Name")
+    done = run(proj)
+    assert done.exit_code == 2 and "spec.deploy.region in config.yaml" in words(done.output)
+    assert platform.requests == []
+    assert (
+        run(proj, "--region", "north").exit_code == 0
+    )  # the flag wins and the bad setting is not read
+
+
+def test_a_region_in_the_setting_does_not_touch_a_rename_or_a_name_check(
+    platform: Platform, proj: Path
+) -> None:
+    set_region(proj, "Bad_Name")
+    done = run(proj, "--prod", "--check-dns")
+    assert "region" not in words(done.output)
+
+
+@pytest.mark.parametrize("kind", ["development", "production"])
+def test_a_region_the_platform_refuses_stops_with_its_reason_and_its_list(
+    platform: Platform, proj: Path, tmp_path: Path, kind: str
+) -> None:
+    platform.refusal = (
+        422,
+        {
+            "detail": "no such region: moon",
+            "code": "unknown-region",
+            "regions": ["north", "south-2", "bad\x1b[31m"],
+        },
+    )
+    platform.me["development"] = {**CAPS, "regions": ["moon"]}
+    if kind == "development":
+        done = run(proj, "--region", "moon")
+    else:
+        done = production(platform, proj, tmp_path, "--region", "moon")
+    assert done.exit_code == 1, done.output
+    out = words(done.output)
+    assert "no such region: moon" in out
+    assert "Regions on offer: north, south-2, bad\\x1b[31m." in out and "\x1b" not in done.output
+    assert platform.polls == 0 and len(platform.uploads) == 1
+
+
+def test_a_refusal_without_a_list_prints_only_its_reason(platform: Platform, proj: Path) -> None:
+    platform.refusal = (422, {"detail": "this region is not offered", "code": "region-not-offered"})
+    platform.me["development"] = {**CAPS, "regions": ["moon"]}
+    done = run(proj, "--region", "moon")
+    assert done.exit_code == 1
+    assert "this region is not offered" in words(done.output) and "on offer" not in done.output
+
+
+def test_a_region_is_part_of_what_an_approval_covers(proj: Path) -> None:
+    base = deploy_mod.deploy_digest(b"a", None, plan="hobby", hostname="", admin_email="")
+    assert base == deploy_mod.deploy_digest(
+        b"a", None, plan="hobby", hostname="", admin_email="", region=""
+    )
+    assert base != deploy_mod.deploy_digest(
+        b"a", None, plan="hobby", hostname="", admin_email="", region="north"
+    )
+
+
+def test_tuvl_lint_project_reports_a_bad_region_setting(tmp_path: Path) -> None:
+    from tuvl_insight.cli.commands.validate import ValidateResult, _validate_project_config
+
+    set_region(tmp_path, "Bad_Name")
+    result = ValidateResult()
+    _validate_project_config(tmp_path, result)
+    assert any("spec.deploy.region" in str(issue) for issue in result.errors)
+    set_region(tmp_path, "north")
+    clean = ValidateResult()
+    _validate_project_config(tmp_path, clean)
+    assert not clean.errors

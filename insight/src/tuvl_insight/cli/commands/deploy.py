@@ -396,7 +396,7 @@ def deploy_cmd(
     region: str | None = typer.Option(
         None,
         "--region",
-        help="For a development deploy on a platform with several regions: the region of the sandbox.",
+        help="The region to deploy to, for a platform with several (lower case letters, digits and hyphens, starting with a letter, at most 40 characters). Default: spec.deploy.region in config.yaml, then the platform's own default; nothing is sent when neither names one.",
     ),
     archive: Path | None = typer.Option(
         None,
@@ -521,11 +521,14 @@ def deploy_cmd(
     if admin_email and no_admin:
         raise _fail("--admin-email and --no-admin cannot be used together.", 2)
     production = prod or archive is not None or bundle is not None
-    if region and production:
+    if region is not None and (check_dns or set_hostname or ui_only):
         raise _fail(
-            "--region belongs to a development deploy; it cannot be combined with --prod, --archive or --bundle.",
+            "--region names where a deploy goes; it cannot be combined with --check-dns, --set-hostname or --ui-only.",
             2,
         )
+    chosen = ""
+    if not (check_dns or set_hostname or ui_only):
+        chosen = _chosen_region(region, project_dir)
     if not production:
         source_of = ctx.get_parameter_source("admin_email")
         from_env = getattr(source_of, "name", "") != "COMMANDLINE"
@@ -552,7 +555,7 @@ def deploy_cmd(
             token=token,
             source=source,
             plan=plan,
-            region=(region or "").strip(),
+            region=chosen,
             no_follow=no_follow,
         )
         return
@@ -741,6 +744,7 @@ def deploy_cmd(
                 hostname=name,
                 admin_email=email,
                 kind=kind,
+                region=chosen,
             )
             _gate(
                 project_dir,
@@ -753,11 +757,13 @@ def deploy_cmd(
                     + (" with its web UI" if ui_pack else "")
                     + f"\nplan {plan}, host name {name or 'the default'}, "
                     + f"administrator {email or 'none'}"
+                    + (f", region {chosen}" if chosen else "")
                 ),
                 keep=blob,
                 kind=kind,
                 ui_dir=ui_pack[3] if ui_pack else None,
                 options=f" --plan {shlex.quote(plan)}"
+                + (f" --region {shlex.quote(chosen)}" if chosen else "")
                 + (f" --hostname {shlex.quote(name)}" if name else "")
                 + (f" --admin-email {shlex.quote(email)}" if email else " --no-admin"),
             )
@@ -776,6 +782,7 @@ def deploy_cmd(
                         hostname=name,
                         admin_email=email,
                         admin_envelope=envelope,
+                        region=chosen,
                     )
                 except cloud.CloudError as exc:
                     stop = _refused(
@@ -792,6 +799,7 @@ def deploy_cmd(
                     hostname=name,
                     admin_email=email,
                     admin_envelope=envelope,
+                    region=chosen,
                 )
         console.print(
             f"Deployment [bold]{started['id'][:8]}[/bold] for project [bold]{escape(started.get('project', ''))}[/bold] started."
@@ -809,7 +817,7 @@ def deploy_cmd(
         result = _finish(job, what="deployment")
         ui_result = _deploy_ui(api, result.get("project", ""), ui_pack) if ui_pack else None
     except cloud.CloudError as exc:
-        raise _fail(str(exc)) from None
+        raise _fail(_refusal_text(exc, str(exc))) from None
     except subprocess.SubprocessError as exc:
         raise _fail(f"could not run `tuvl ship`: {exc}") from None
     app_url = (ui_result or {}).get("url") or result.get("url") or result.get("hostname", "")
@@ -848,6 +856,25 @@ def deploy_cmd(
         ]
     lines += ["", "[dim]Check the name any time: tuvl deploy --prod --check-dns[/dim]"]
     console.print(Panel("\n".join(lines), title="[green]tuvl deploy[/green]", border_style="green"))
+
+
+def _chosen_region(flag: str | None, project_dir: Path) -> str:
+    """The region to ask for: ``--region``, else ``spec.deploy.region`` of ``config.yaml``, else ``""`` (send none)."""
+    try:
+        return cloud.check_region(flag) if flag is not None else cloud.project_region(project_dir)
+    except cloud.CloudError as exc:
+        raise _fail(str(exc), 2) from None
+
+
+def _refusal_text(exc: cloud.CloudError, text: str) -> str:
+    """The platform's reason, and the regions it offers when its answer lists them (printed escaped)."""
+    offered = exc.body.get("regions")
+    names = (
+        [deploy_pack.show(r, 40) for r in offered if isinstance(r, str)]
+        if isinstance(offered, list)
+        else []
+    )
+    return text + (f" Regions on offer: {', '.join(names[:50])}." if names else "")
 
 
 def _refuse_production_options(given: dict[str, Any]) -> None:
@@ -1003,7 +1030,7 @@ def _deploy_development(
             ),
         )
     except cloud.CloudError as exc:
-        raise _fail(deploy_pack.show(str(exc), 600)) from None
+        raise _fail(_refusal_text(exc, deploy_pack.show(str(exc), 600))) from None
     if job.get("state") != "succeeded":
         raise _fail(
             f"The development deploy failed: {deploy_pack.show(job.get('message') or 'no reason was given', 600)}"
@@ -1142,8 +1169,10 @@ def deploy_digest(
     hostname: str,
     admin_email: str,
     kind: str = "archive",
+    region: str = "",
 ) -> str:
-    """What a person approves: the archive or bundle (*kind*), the web UI, and the plan, host name and administrator it goes with."""
+    """What a person approves: the archive or bundle (*kind*), the web UI, and the plan, host name, administrator and
+    region (only when one is named, so a deploy without one keeps its digest) it goes with."""
     return approvals.digest_bytes(
         json.dumps(
             {
@@ -1152,6 +1181,7 @@ def deploy_digest(
                 "plan": plan,
                 "hostname": hostname,
                 "admin_email": admin_email,
+                **({"region": region} if region else {}),
             },
             sort_keys=True,
         ).encode()

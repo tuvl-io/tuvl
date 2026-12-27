@@ -282,6 +282,12 @@ def _validate_project_config(project_dir: Path, result: ValidateResult) -> None:
     if data.get("kind") != "ProjectConfig":
         result.error("config.yaml", f"Expected kind='ProjectConfig', got '{data.get('kind')}'")
         return
+    from tuvl_insight.cli import cloud
+
+    try:
+        cloud.project_region(project_dir)
+    except cloud.CloudError as exc:
+        result.error("config.yaml", str(exc))
     spec = data.get("spec")
     if isinstance(spec, dict) and "egress" in spec:
         from tuvl.bundle.collector import parse_egress

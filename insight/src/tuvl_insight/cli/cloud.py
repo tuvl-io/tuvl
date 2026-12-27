@@ -23,6 +23,7 @@ from typing import Any
 from urllib.parse import quote, urlparse
 
 import httpx
+import yaml
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -34,6 +35,45 @@ TOKEN_RE = re.compile(r"^tvc_[0-9a-f]{16}_[A-Za-z0-9_-]{43}$")
 ADMIN_SEAL_NAME = "ADMIN_PASSWORD"
 _LOOPBACK = ("localhost", "127.0.0.1", "::1")
 _PASSWORD_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789-_"
+
+
+REGION_RE = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
+REGION_RULE = (
+    "a region name is lower case letters, digits and hyphens, starts with a letter, "
+    "and has at most 40 characters"
+)
+
+
+def check_region(name: str) -> str:
+    """*name* as a region the platform can be asked for, or a :class:`CloudError` that states the rule."""
+    found = (name or "").strip()
+    if not REGION_RE.match(found):
+        raise CloudError(f"{found[:60]!r} is not a region name: {REGION_RULE}.")
+    return found
+
+
+def project_region(project_dir: Path) -> str:
+    """``spec.deploy.region`` of the project's ``config.yaml``, or ``""`` when it names none."""
+    path = project_dir / "config.yaml"
+    if not path.is_file():
+        return ""
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        raise CloudError(f"config.yaml cannot be read: {exc}") from None
+    if not isinstance(data, dict) or data.get("kind") != "ProjectConfig":
+        return ""
+    spec = data.get("spec")
+    block = spec.get("deploy") if isinstance(spec, dict) else None
+    if block is None or not isinstance(block, dict) or block.get("region") is None:
+        return ""
+    value = block["region"]
+    if not isinstance(value, str):
+        raise CloudError(f"spec.deploy.region in config.yaml must be text: {REGION_RULE}.")
+    try:
+        return check_region(value)
+    except CloudError as exc:
+        raise CloudError(f"spec.deploy.region in config.yaml: {exc}") from None
 
 
 class CloudError(RuntimeError):
@@ -226,9 +266,12 @@ class Cloud:
         return self._call("GET", "/bundle-key")
 
     @staticmethod
-    def _form(plan: str, hostname: str, admin_email: str, admin_envelope: str) -> dict[str, str]:
+    def _form(
+        plan: str, hostname: str, admin_email: str, admin_envelope: str, region: str = ""
+    ) -> dict[str, str]:
         return {
             "plan": plan,
+            **({"region": region} if region else {}),
             **({"hostname": hostname} if hostname else {}),
             **(
                 {"admin_email": admin_email, "admin_envelope": admin_envelope}
@@ -246,6 +289,7 @@ class Cloud:
         admin_email: str = "",
         admin_envelope: str = "",
         filename: str = "",
+        region: str = "",
     ) -> dict:
         """Upload an archive; given as bytes, exactly those bytes are sent (the ones that were approved)."""
         if isinstance(archive, Path):
@@ -253,7 +297,7 @@ class Cloud:
         return self._call(
             "POST",
             "/deployments",
-            data=self._form(plan, hostname, admin_email, admin_envelope),
+            data=self._form(plan, hostname, admin_email, admin_envelope, region),
             files={"archive": (filename or "archive.tar.gz", archive, "application/gzip")},
             timeout=600.0,
         )
@@ -267,12 +311,13 @@ class Cloud:
         hostname: str = "",
         admin_email: str = "",
         admin_envelope: str = "",
+        region: str = "",
     ) -> dict:
         """Upload a bundle (.tuvlpkg) in place of an archive: exactly these bytes, the ones that were approved."""
         return self._call(
             "POST",
             "/deployments",
-            data=self._form(plan, hostname, admin_email, admin_envelope),
+            data=self._form(plan, hostname, admin_email, admin_envelope, region),
             files={"bundle": (filename, bundle, "application/octet-stream")},
             timeout=600.0,
         )
