@@ -203,3 +203,133 @@ async def test_an_application_that_is_not_a_provider_answers_no_client_roles(
 
 async def test_me_needs_a_token(hub: World) -> None:
     assert (await hub.hub.get("/auth/me")).status_code == 401
+
+
+# ── who gave a client role, and since when ────────────────────────────────────
+
+
+async def details(world: World, user_id: Any, headers: dict[str, str] | None = None) -> Any:
+    return await world.hub.get(
+        f"/auth/admin/oidc/users/{user_id}/role-details", headers=headers or admin()
+    )
+
+
+def by_role(answer: Any) -> dict[str, dict[str, Any]]:
+    return {f"{r['client_id']}:{r['role']}": r for r in answer.json()}
+
+
+async def test_a_role_an_administrator_gives_names_them_and_the_time(hub: World) -> None:
+    some = await people(hub)
+    boss = "11111111-1111-1111-1111-111111111111"
+    headers = bearer(boss, ["iam:admin"])
+    given = await hub.hub.post(
+        f"/auth/admin/oidc/users/{some['cy'].id}/roles",
+        json={"client_id": "hr", "role": "employee"},
+        headers=headers,
+    )
+    assert given.status_code == 204
+    held = by_role(await details(hub, some["cy"].id))["hr:employee"]
+    assert held["direct"] is True and held["carried_by"] == []
+    assert held["given_by"] == boss and held["given_by_kind"] == "administrator"
+    assert held["given_at"]
+    # giving it again changes nothing, not even who gave it first
+    other = bearer("22222222-2222-2222-2222-222222222222", ["iam:admin"])
+    await hub.hub.post(
+        f"/auth/admin/oidc/users/{some['cy'].id}/roles",
+        json={"client_id": "hr", "role": "employee"},
+        headers=other,
+    )
+    again = by_role(await details(hub, some["cy"].id))["hr:employee"]
+    assert again["given_by"] == boss and again["given_at"] == held["given_at"]
+
+
+async def test_a_role_a_client_gives_names_the_client(hub: World) -> None:
+    some = await people(hub)
+    # bo was made by hr with the role employee
+    made = by_role(await details(hub, some["bo"].id))["hr:employee"]
+    assert (made["given_by"], made["given_by_kind"]) == ("hr", "client")
+    assert made["given_at"]
+    put = await hub.hub.put(f"/oidc/users/{some['bo'].id}/roles/employee", auth=HR)
+    assert put.status_code == 204
+    async with await hub.hub_session() as db:
+        await service.revoke_app_role(db, some["bo"].id, "hr", "employee")
+    await hub.hub.put(f"/oidc/users/{some['bo'].id}/roles/employee", auth=HR)
+    again = by_role(await details(hub, some["bo"].id))["hr:employee"]
+    assert (again["given_by"], again["given_by_kind"]) == ("hr", "client")
+
+
+async def test_a_carried_role_is_marked_and_has_no_giver(hub: World) -> None:
+    some = await people(hub)
+    held = by_role(await details(hub, some["ada"].id))
+    assert held["hr:manager"]["direct"] is False
+    assert held["hr:manager"]["carried_by"] == ["staff"]
+    assert held["hr:manager"]["given_by"] is None and held["hr:manager"]["given_at"] is None
+    assert held["pay:clerk"]["direct"] is True and held["pay:clerk"]["carried_by"] == []
+    assert held["pay:clerk"]["given_by"] is None  # given in the test setup without a giver
+
+
+async def test_a_role_held_both_ways_says_so_and_a_disabled_role_carries_nothing(
+    hub: World,
+) -> None:
+    some = await people(hub)
+    async with await hub.hub_session() as db:
+        await service.assign_app_role(
+            db,
+            some["ada"].id,
+            "hr",
+            "manager",
+            given_by=service.giver("command_line", "root@x.test"),
+        )
+    held = by_role(await details(hub, some["ada"].id))["hr:manager"]
+    assert held["direct"] is True and held["carried_by"] == ["staff"]
+    assert (held["given_by"], held["given_by_kind"]) == ("root@x.test", "command_line")
+    async with await hub.hub_session() as db:
+        staff = await iam_service.get_role_by_name(db, "staff")
+        assert staff is not None
+        await iam_service.update_role(db, staff.id, is_active=False)
+    held = by_role(await details(hub, some["ada"].id))["hr:manager"]
+    assert held["carried_by"] == [] and held["direct"] is True
+    assert set(by_role(await details(hub, some["bo"].id))) == {"hr:employee"}
+
+
+async def test_the_details_agree_with_the_plain_answer(hub: World) -> None:
+    some = await people(hub)
+    async with await hub.hub_session() as db:
+        await service.publish_catalogue(db, "pay", [])  # clerk is retired
+    for user in some.values():
+        plain = (
+            await hub.hub.get(f"/auth/admin/oidc/users/{user.id}/roles", headers=admin())
+        ).json()
+        rows = (await details(hub, user.id)).json()
+        folded: dict[str, list[str]] = {}
+        for row in rows:
+            folded.setdefault(row["client_id"], []).append(row["role"])
+        assert {k: sorted(v) for k, v in folded.items()} == plain
+
+
+async def test_the_details_stay_behind_the_administrator_scope_and_hold_no_secret(
+    hub: World,
+) -> None:
+    some = await people(hub)
+    url = f"/auth/admin/oidc/users/{some['ada'].id}/role-details"
+    assert (await hub.hub.get(url)).status_code == 401
+    for scopes in ([], ["hr:read"], ["roles:manage"]):
+        denied = await hub.hub.get(url, headers=bearer(str(some["ada"].id), scopes))
+        assert denied.status_code == 403
+        assert "manager" not in denied.text
+    ok = await details(hub, some["ada"].id)
+    assert ok.status_code == 200
+    for row in ok.json():
+        assert not FORBIDDEN_FIELDS & set(row)
+    missing = await details(hub, "00000000-0000-0000-0000-0000000000ff")
+    assert missing.status_code == 404
+    assert (await details(hub, "not-an-id")).status_code == 422
+
+
+async def test_a_giver_is_a_kind_and_a_name() -> None:
+    assert service.split_giver(service.giver("client", "hr")) == ("client", "hr")
+    assert service.split_giver(service.giver("administrator", "a:b")) == ("administrator", "a:b")
+    for odd in (None, "", "hr", "client:", "robot:x"):
+        assert service.split_giver(odd) == (None, None)
+    with pytest.raises(ValueError):
+        service.giver("robot", "x")

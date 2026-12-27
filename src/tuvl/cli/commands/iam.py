@@ -845,7 +845,13 @@ def app_roles_assign(
     async def op(session: Any, actor: str | None) -> None:
         user = await _user(session, email)
         try:
-            await _oidc().assign_app_role(session, user.id, client, role)
+            await _oidc().assign_app_role(
+                session,
+                user.id,
+                client,
+                role,
+                given_by=_oidc().giver("command_line", actor) if actor else None,
+            )
         except LookupError as exc:
             raise _lookup(exc) from None
         _audit(actor, "app-roles assign", f"{email} {client}:{role}")

@@ -160,6 +160,12 @@ class OIDCUserAppRole(SQLModel, table=True):
     )
     client_id: str = Field(primary_key=True)
     role: str = Field(primary_key=True)
+    #: ``<kind>:<who>`` (see ``service.giver``): who gave it, and when. ``None``: given before this was
+    #: recorded.
+    given_by: str | None = Field(default=None)
+    given_at: datetime.datetime | None = Field(
+        default=None, sa_column=sa.Column(sa.DateTime, nullable=True)
+    )
 
 
 class OIDCRoleGrant(SQLModel, table=True):

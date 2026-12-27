@@ -348,3 +348,50 @@ async def test_a_toggle_that_cannot_be_applied_does_not_stop_the_start(
     finally:
         async with pg_engine.begin() as conn:
             await conn.run_sync(lambda c: table.drop(c, checkfirst=True))
+
+
+async def test_client_roles_of_an_older_database_get_who_gave_them(empty: AsyncEngine) -> None:
+    from tuvl.core.oidc.models import OIDCUserAppRole
+
+    held = OIDCUserAppRole.__table__
+    tables = [*TABLES, held]
+    users = IAMUser.__table__.name
+    try:
+        await postgres.ensure_schema(empty, tables)
+        async with empty.begin() as conn:
+            for column in ("given_by", "given_at"):
+                await conn.execute(sa.text(f'ALTER TABLE "{held.name}" DROP COLUMN {column}'))
+            await conn.execute(
+                sa.text(
+                    f'INSERT INTO "{users}" (id, email, is_active, email_verified, created_at) '
+                    "VALUES ('00000000-0000-0000-0000-000000000001', 'a@x.test', true, true, now())"
+                )
+            )
+            await conn.execute(
+                sa.text(
+                    f'INSERT INTO "{held.name}" (user_id, client_id, role) '
+                    "VALUES ('00000000-0000-0000-0000-000000000001', 'hr', 'employee')"
+                )
+            )
+        async with empty.begin() as conn:
+            await postgres.ensure_iam_columns(conn)
+        async with empty.connect() as conn:
+            row = (
+                await conn.execute(sa.text(f'SELECT role, given_by, given_at FROM "{held.name}"'))
+            ).one()
+        assert tuple(row) == ("employee", None, None)
+        seen: list[str] = []
+
+        def record(conn, cursor, statement, *_):
+            seen.append(statement)
+
+        event.listen(empty.sync_engine, "before_cursor_execute", record)
+        try:
+            async with empty.begin() as conn:
+                await postgres.ensure_iam_columns(conn)
+        finally:
+            event.remove(empty.sync_engine, "before_cursor_execute", record)
+        assert not [s for s in seen if "ALTER TABLE" in s.upper()]
+    finally:
+        async with empty.begin() as conn:
+            await conn.run_sync(lambda c: SQLModel.metadata.drop_all(c, tables=tables))

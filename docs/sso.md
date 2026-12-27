@@ -548,6 +548,14 @@ directories with how many people each holds.
 A person reads their own client roles, with whatever scopes they hold, at `GET /auth/me` (`app_roles`); an
 administrator reads another person's at `GET /auth/admin/oidc/users/{id}/roles`.
 
+`GET /auth/admin/oidc/users/{id}/role-details` says how each of a person's client roles is held and since when:
+`direct` (given to them), `carried_by` (the active roles of the central IAM that carry it, a person may have
+both), and, for a direct role, `given_by` with `given_by_kind` (`administrator`: the administrator's user id;
+`client`: the application's id, when it gave the role or made the person with it; `command_line`: the address of the
+administrator who ran `tuvl iam app-roles assign`) and `given_at`. A role given before this was recorded, or by a
+`tuvl iam` call without an administrator's sign-in, has no giver and no time; a role that is only carried has none either. Giving a
+role again changes neither. A database made by an earlier release gets the two columns at its next start.
+
 `GET /auth/admin/oidc/users/{id}/sessions` lists a user's live single sign-on sessions (`started_at`,
 `last_seen_at`, `expires_at` and the `clients` signed in under each; never a cookie or a token).
 `DELETE /auth/admin/oidc/users/{id}/sessions` ends them all, with the tokens issued under them and the user's

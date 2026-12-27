@@ -163,6 +163,21 @@ class AppRoleRef(BaseModel):
     role: str
 
 
+class AppRoleDetail(BaseModel):
+    """A client role a user holds: directly, carried by roles of the provider, or both."""
+
+    client_id: str
+    role: str
+    direct: bool
+    #: the active roles of the provider that carry it (the user is a member of each)
+    carried_by: list[str]
+    #: who gave it directly: an administrator's user id, a client's id, or the address of the
+    #: administrator who ran ``tuvl iam``; ``None`` when carried only, or given before this was recorded
+    given_by: str | None = None
+    given_by_kind: Literal["administrator", "client", "command_line"] | None = None
+    given_at: datetime.datetime | None = None
+
+
 async def _summary(
     db: IamSession,
     client: OIDCClient,
@@ -499,17 +514,49 @@ async def get_user_app_roles(
     return await service.user_app_roles(db, user_id)
 
 
+@admin_router.get(
+    "/users/{user_id}/role-details",
+    response_model=list[AppRoleDetail],
+    summary="The client roles a user holds, each with how it is held, who gave it and since when",
+)
+async def get_user_app_role_details(
+    user_id: uuid.UUID, db: IamSession, _admin: AdminUser
+) -> list[AppRoleDetail]:
+    await _user(db, user_id)
+    details = []
+    for held in await service.app_role_holdings(db, user_id):
+        kind, who = service.split_giver(held.given_by)
+        details.append(
+            AppRoleDetail(
+                client_id=held.client_id,
+                role=held.role,
+                direct=held.direct,
+                carried_by=held.carried_by,
+                given_by=who,
+                given_by_kind=kind,  # type: ignore[arg-type]
+                given_at=held.given_at,
+            )
+        )
+    return details
+
+
 @admin_router.post(
     "/users/{user_id}/roles",
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Give a user a client role",
 )
 async def assign_user_app_role(
-    user_id: uuid.UUID, body: AppRoleRef, db: IamSession, _admin: AdminUser
+    user_id: uuid.UUID, body: AppRoleRef, db: IamSession, admin: AdminUser
 ) -> None:
     await _user(db, user_id)
     try:
-        await service.assign_app_role(db, user_id, body.client_id, body.role)
+        await service.assign_app_role(
+            db,
+            user_id,
+            body.client_id,
+            body.role,
+            given_by=service.giver("administrator", admin.user_id),
+        )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 

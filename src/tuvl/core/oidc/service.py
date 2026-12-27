@@ -8,7 +8,7 @@ import hashlib
 import secrets
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -605,12 +605,45 @@ async def _known_role(db: AsyncSession, client_id: str, role: str) -> None:
         raise LookupError(f"{client_id} has not published a role named {role!r}")
 
 
-async def assign_app_role(db: AsyncSession, user_id: uuid.UUID, client_id: str, role: str) -> bool:
-    """True when the user did not hold it yet."""
+GIVER_KINDS = ("administrator", "client", "command_line")
+
+
+def giver(kind: str, who: str) -> str:
+    """What ``given_by`` stores: who gave a role, with the kind of giver, so an administrator's id and a
+    client's id cannot be mistaken for each other."""
+    if kind not in GIVER_KINDS:
+        raise ValueError(f"unknown giver kind {kind!r}")
+    return f"{kind}:{who}"
+
+
+def split_giver(value: str | None) -> tuple[str | None, str | None]:
+    """``(kind, who)`` of a stored ``given_by``; ``(None, None)`` when it is unknown."""
+    kind, _, who = (value or "").partition(":")
+    return (kind, who) if kind in GIVER_KINDS and who else (None, None)
+
+
+async def assign_app_role(
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    client_id: str,
+    role: str,
+    *,
+    given_by: str | None = None,
+) -> bool:
+    """True when the user did not hold it yet. *given_by* (see :func:`giver`) is recorded with the time;
+    a role already held keeps its first giver."""
     await _known_role(db, client_id, role)
     if await db.get(OIDCUserAppRole, (user_id, client_id, role)) is not None:
         return False
-    db.add(OIDCUserAppRole(user_id=user_id, client_id=client_id, role=role))
+    db.add(
+        OIDCUserAppRole(
+            user_id=user_id,
+            client_id=client_id,
+            role=role,
+            given_by=given_by,
+            given_at=now() if given_by else None,
+        )
+    )
     await db.commit()
     return True
 
@@ -672,6 +705,54 @@ async def app_roles_for_users(
 async def user_app_roles(db: AsyncSession, user_id: uuid.UUID) -> dict[str, list[str]]:
     """Client id -> the roles the user holds there (direct and through provider roles)."""
     return (await app_roles_for_users(db, [user_id])).get(user_id, {})
+
+
+@dataclass
+class AppRoleHolding:
+    """One client role a user holds, and how."""
+
+    client_id: str
+    role: str
+    #: held directly (and then ``given_by`` and ``given_at`` say by whom and since when, when known)
+    direct: bool = False
+    #: the active provider roles that carry it
+    carried_by: list[str] = field(default_factory=list)
+    given_by: str | None = None
+    given_at: datetime.datetime | None = None
+
+
+async def app_role_holdings(db: AsyncSession, user_id: uuid.UUID) -> list[AppRoleHolding]:
+    """Every client role the user holds (the ones :func:`user_app_roles` names), each marked as held
+    directly, carried by provider roles, or both."""
+    live = {
+        (client_id, name)
+        for client_id, name in (
+            await db.exec(
+                select(OIDCAppRole.client_id, OIDCAppRole.name).where(
+                    col(OIDCAppRole.retired).is_(False)
+                )
+            )
+        ).all()
+    }
+    found: dict[tuple[str, str], AppRoleHolding] = {}
+    direct = await db.exec(select(OIDCUserAppRole).where(OIDCUserAppRole.user_id == user_id))
+    for row in direct.all():
+        if (row.client_id, row.role) in live:
+            found[(row.client_id, row.role)] = AppRoleHolding(
+                row.client_id, row.role, True, [], row.given_by, row.given_at
+            )
+    through = await db.exec(
+        select(OIDCRoleGrant.client_id, OIDCRoleGrant.app_role, IAMRole.name)
+        .join(IAMUserRole, col(IAMUserRole.role_id) == OIDCRoleGrant.role_id)
+        .join(IAMRole, col(IAMRole.id) == OIDCRoleGrant.role_id)
+        .where(IAMUserRole.user_id == user_id, col(IAMRole.is_active).is_(True))
+        .order_by(col(IAMRole.name))
+    )
+    for client_id, app_role, via in through.all():
+        if (client_id, app_role) in live:
+            found.setdefault((client_id, app_role), AppRoleHolding(client_id, app_role))
+            found[(client_id, app_role)].carried_by.append(via)
+    return [found[key] for key in sorted(found)]
 
 
 async def grant_to_role(

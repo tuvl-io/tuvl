@@ -86,6 +86,11 @@ release below is the current one.
 - **A signed-in person reads their own client roles.** On an OpenID provider `GET /auth/me` gives `app_roles`
   (`{client_id: [role]}`), read on every call; it needs a valid token and no scope, and answers the caller's own roles
   only. (ISS-0398)
+- **An OpenID provider records who gave a client role and when.** `GET /auth/admin/oidc/users/{id}/role-details` lists
+  each client role a person holds with `direct`, `carried_by` (the roles of the provider that carry it), `given_by`,
+  `given_by_kind` (`administrator`, `client` or `command_line`) and `given_at`; it needs `iam:admin`. The role table gets
+  the columns `given_by` and `given_at` at the next start (existing rows keep `null`). The answer of
+  `GET /auth/admin/oidc/users/{id}/roles` is unchanged. (ISS-0398)
 
 ### Fixed
 
