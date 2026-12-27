@@ -96,7 +96,7 @@ A missing folder is fine (no finding). Client code (the UI, other services) is r
 
 | Finding | What changed | Do |
 |---|---|---|
-| [scripts] with `tuvl deploy` | without a terminal and outside CI (`CI=true`, `GITHUB_ACTIONS=true`) a deploy exits 3 and waits for `tuvl approve deploy` | a person approves each such deploy |
+| [scripts] with `tuvl deploy --prod` | without a terminal and outside CI (`CI=true`, `GITHUB_ACTIONS=true`) a deploy exits 3 and waits for `tuvl approve deploy` | a person approves each such deploy |
 | `cryptography` pinned in `pyproject.toml` | needs `>=50.0.0` | lift the pin |
 
 **2.1.1 → 2.2**
@@ -140,7 +140,7 @@ New and optional: `tuvl ship --format bundle`, a central IAM (`TUVL_OIDC_ISSUER`
 - [columns]: start 2.2 (staging first). The log has one `models.column_type.differs` per column, with a `hint` such
   as `ALTER TABLE "ledger_entries" ALTER COLUMN "views" TYPE BIGINT`. Run each in a maintenance window: it rewrites
   the table under an exclusive lock. Until then the app runs on the old types.
-- Deploy after §5 passes: `tuvl ship`, or `tuvl deploy` (it waits for `tuvl approve deploy`).
+- Deploy after §5 passes: `tuvl ship`, or `tuvl deploy --prod` (it waits for `tuvl approve deploy`; plain `tuvl deploy` only tries the working folder in a development sandbox).
 
 ## 5. Verify
 

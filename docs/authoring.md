@@ -141,7 +141,7 @@ what exists. Write your own notes below the marker at the end of a file; they su
 tree. Then `--format image` (the default) builds the image labelled with a hash of its runtime files and
 the commit, `--format archive` writes a reproducible `tar.gz` or `zip` you run with `uv` on a host without
 Docker, `both` does both, and `--format bundle` writes a signed, optionally encrypted
-[plugin bundle](bundles.md) (`.tuvlpkg`) a host serves with `tuvl serve app --bundle`. Nothing is deployed; `tuvl deploy` sends the project to a tuvl cloud.
+[plugin bundle](bundles.md) (`.tuvlpkg`) a host serves with `tuvl serve app --bundle`. Nothing is deployed; `tuvl deploy --prod` sends the project to production on a tuvl cloud (plain `tuvl deploy` sends the working folder to a development sandbox).
 
 ## CI
 

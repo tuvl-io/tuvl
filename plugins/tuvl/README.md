@@ -39,7 +39,7 @@ Ask your agent *"what can the tuvl agent do?"*. The answer:
 7. Build the UI with `@tuvl/client`
 8. Move a project to the latest tuvl
 9. Package for production (`tuvl ship`: image, archive or signed plugin bundle)
-10. Deploy to a tuvl cloud (`tuvl deploy`)
+10. Deploy to a tuvl cloud (`tuvl deploy --prod`; plain `tuvl deploy` tries the working folder in a development sandbox)
 11. Run workflows, follow runs, answer approvals
 
 ## What waits for you
@@ -59,13 +59,13 @@ From tuvl 2.1.1, tuvl itself holds the decisions that belong to a person, whiche
 
 - `tuvl approve spec`, `tuvl approve deploy` and `tuvl upgrade self` run only for a person at a terminal. Inside an
   agent's shell they print the line for you to run.
-- `tuvl deploy` from an agent's shell waits (exit 3) for `tuvl approve deploy <digest>`, then deploys exactly the
+- `tuvl deploy --prod` (and a plain `tuvl deploy`) from an agent's shell waits (exit 3) for `tuvl approve deploy <digest>`, then deploys exactly the
   archive you approved.
 - Approvals are recorded in the project's hash-chained audit ledger.
 
 This stops an agent acting on its own initiative; it is not a security boundary. Codex, Cursor, Copilot CLI and
 Antigravity are recognised only by having no terminal, and a shell without a terminal that has `CI=true` set counts as
-CI, so `tuvl deploy` goes through there. Do not set `CI` in an agent's shell. Put the stop that must hold on the remote
+CI, so `tuvl deploy` and `tuvl deploy --prod` go through there. Do not set `CI` in an agent's shell. Put the stop that must hold on the remote
 side.
 
 ## What each agent gets

@@ -1,6 +1,6 @@
 ---
 name: tuvl-ship
-description: "Prepare a tuvl project for production: lock, the CI gate, tuvl ship and the extras an image installs, IAM on a fresh database, EnvConfig, probes and tuvl deploy."
+description: "Prepare a tuvl project for production: lock, the CI gate, tuvl ship and the extras an image installs, IAM on a fresh database, EnvConfig, probes and tuvl deploy --prod."
 ---
 # Shipping
 
@@ -94,10 +94,10 @@ runs the same gate and writes `dist/<name>-<version>.tuvlpkg`: the runtime contr
   (`TUVL_CLIENT_TOKEN`, standard input or `tuvl deploy --login`; never an argument). The backend is served at `api.<name>`; a `ui/` folder with an `index.html`
   is deployed too, on `<name>` (`--ui FOLDER`, `--no-ui`, `--ui-only`). To run it yourself instead, deploy the chart
   that ship writes with `helm`.
-- From tuvl 2.1.1, `tuvl deploy` run by a coding agent, or with no terminal outside CI, exits 3 and prints
+- From tuvl 2.1.1, `tuvl deploy --prod` (and a plain `tuvl deploy`) run by a coding agent, or with no terminal outside CI, exits 3 and prints
   `tuvl approve deploy <digest>`. A person runs that in their own terminal; relay the line and wait. Never set `CI` or
   change the shell's variables to get past it, and never set `TUVL_AGENT_APPROVALS` or edit `agent_approvals` in
-  `.tuvl/agent.yaml`: only the person hands the deploy approval to an agent, and then `tuvl deploy` and `tuvl deploy --prod` go straight through.
+  `.tuvl/agent.yaml`: only the person hands the deploy approval to an agent, and then both go straight through.
 - `tuvl publish` (from 2.3) sends a signed bundle to a host's version store and deploys nothing, for a release tag's CI:
   a publish key in `TUVL_PUBLISH_TOKEN`, the host in `TUVL_CLOUD_URL`, the host's bundle key in `--encrypt-to` and
   `--recipient-key-id`. A tag must be `v<version>` of `pyproject.toml`, or with `--version-from-tag` the tag is the version

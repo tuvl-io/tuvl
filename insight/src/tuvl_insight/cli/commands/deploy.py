@@ -125,7 +125,7 @@ def _gate(
         )
         lines.append(f"Then deploy exactly this {kind}: [bold]{escape(again)}[/bold]")
     else:
-        lines.append("Then run the same `tuvl deploy` command again.")
+        lines.append("Then run the same command again.")
     console.print(Panel("\n".join(lines), title="tuvl deploy", border_style="yellow"))
     raise typer.Exit(WAITING)
 
@@ -162,7 +162,7 @@ def _ship(
     if done.returncode != 0:
         err.print((done.stdout + done.stderr)[-2000:])
         raise _fail(
-            "`tuvl ship` did not succeed, so nothing was uploaded. Fix what it reports and run `tuvl deploy` again."
+            "`tuvl ship` did not succeed, so nothing was uploaded. Fix what it reports and run `tuvl deploy --prod` again."
         )
     found = sorted(out.glob("*.tar.gz"))
     if not found:
@@ -236,7 +236,7 @@ def _ship_bundle(
     except typer.Exit as exc:
         if exc.exit_code:
             raise _fail(
-                "`tuvl ship --format bundle` did not succeed, so nothing was uploaded. Fix what it reports and run `tuvl deploy` again."
+                "`tuvl ship --format bundle` did not succeed, so nothing was uploaded. Fix what it reports and run `tuvl deploy --prod` again."
             ) from None
         raise
     return target
@@ -249,7 +249,7 @@ def _no_signing_key(base: str) -> typer.Exit:
         "  tuvl generate key --type bundle-sign --write\n"
         '  export TUVL_BUNDLE_SIGN_KEY="$(cat ~/.tuvl/keys/bundle-sign.key)"\n'
         f"and register its public half, ~/.tuvl/keys/bundle-sign.pub, in the console of {escape(base)} "
-        "(Settings, Bundle signing keys). Then run `tuvl deploy` again."
+        "(Settings, Bundle signing keys). Then run `tuvl deploy --prod` again."
     )
     return typer.Exit(1)
 
@@ -277,13 +277,13 @@ def _kind(offered: set[str], *, archive: Path | None, bundle: Path | None) -> st
         return kind
     if archive:
         raise _fail(
-            "This cloud takes bundles, not archives: run `tuvl deploy` without --archive (it builds a bundle for this cloud), "
+            "This cloud takes bundles, not archives: run `tuvl deploy --prod` without --archive (it builds a bundle for this cloud), "
             "or pass --bundle FILE.",
             2,
         )
     if bundle:
         raise _fail(
-            "This cloud does not take bundles: run `tuvl deploy` without --bundle (it packages an archive), or pass --archive FILE.",
+            "This cloud does not take bundles: run `tuvl deploy --prod` without --bundle (it packages an archive), or pass --archive FILE.",
             2,
         )
     raise _fail(
@@ -338,14 +338,14 @@ def _refused(
             f"[bold]{escape(str(body.get('key_id') or signer.get('key_id') or ''))}[/bold].",
             f"Register its public half in the console of {escape(base)} (Settings, Bundle signing keys): "
             + (f"the file [bold]{escape(str(found))}[/bold]" if found else escape(public))
-            + ". Then run `tuvl deploy` again.",
+            + ". Then run `tuvl deploy --prod` again.",
         ]
     elif exc.code == "missing-secrets":
         names = body.get("names")
         listed = [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
         lines = [
             f"Not set: [bold]{escape(', '.join(listed) or 'see above')}[/bold].",
-            f"Enter them on the app's page in the console of {escape(base)}, then run `tuvl deploy` again.",
+            f"Enter them on the app's page in the console of {escape(base)}, then run `tuvl deploy --prod` again.",
         ]
     elif exc.code == "engine-too-old":
         lines = [
@@ -362,15 +362,15 @@ def _refused(
             "It cannot open the bundle, which is encrypted to key "
             f"{escape(str(encryption.get('recipient_key_id') or 'none'))}. "
             + (
-                "Run `tuvl deploy` without --bundle: it encrypts to the key the cloud publishes."
+                "Run `tuvl deploy --prod` without --bundle: it encrypts to the key the cloud publishes."
                 if given
-                else "The cloud's key may have changed while this ran: run `tuvl deploy` again."
+                else "The cloud's key may have changed while this ran: run `tuvl deploy --prod` again."
             )
         ]
     elif exc.code == "bad-bundle":
         lines = [
             "It cannot read the bundle."
-            + (" Run `tuvl deploy` without --bundle to build it again." if given else "")
+            + (" Run `tuvl deploy --prod` without --bundle to build it again." if given else "")
         ]
     else:
         return None
@@ -560,7 +560,7 @@ def deploy_cmd(
         raise _fail("--archive and --bundle exclude each other: deploy one file.", 2)
     if sign_key and (archive or bundle):
         raise _fail(
-            "--sign-key signs the bundle `tuvl deploy` builds; it cannot be combined with --archive or --bundle.",
+            "--sign-key signs the bundle `tuvl deploy --prod` builds; it cannot be combined with --archive or --bundle.",
             2,
         )
     if bundle and (ui or no_ui):
@@ -648,7 +648,7 @@ def deploy_cmd(
             if "ui-upload" not in offered:
                 raise _fail(
                     "This cloud takes the web UI inside the bundle, not on its own: name the folder in config.yaml "
-                    "(spec.ui.dir) or pass --ui FOLDER, and run `tuvl deploy` without --ui-only to deploy the app with its UI."
+                    "(spec.ui.dir) or pass --ui FOLDER, and run `tuvl deploy --prod` without --ui-only to deploy the app with its UI."
                     if "bundle" in offered
                     else "This cloud does not take a web UI on its own.",
                     2,
@@ -678,7 +678,7 @@ def deploy_cmd(
         kind = _kind(offered, archive=archive, bundle=bundle)
         if kind == "archive" and ui_pack and "ui-upload" not in offered:
             raise _fail(
-                "This cloud takes the web UI only inside a bundle: run `tuvl deploy` without --archive, "
+                "This cloud takes the web UI only inside a bundle: run `tuvl deploy --prod` without --archive, "
                 "or add --no-ui to deploy the backend alone."
                 if "bundle" in offered
                 else "This cloud does not take a web UI: add --no-ui to deploy the backend alone.",
@@ -798,11 +798,11 @@ def deploy_cmd(
         )
         if no_follow:
             console.print(
-                "Follow it with the cloud's console, or run `tuvl deploy` again; it keeps going on the cloud."
+                "Follow it with the cloud's console, or run `tuvl deploy --prod` again; it keeps going on the cloud."
             )
             if ui_pack:
                 console.print(
-                    "[yellow]The web UI was not deployed: when the backend is up, run `tuvl deploy --ui-only`.[/yellow]"
+                    "[yellow]The web UI was not deployed: when the backend is up, run `tuvl deploy --prod --ui-only`.[/yellow]"
                 )
             return
         job = _follow(api, started)
@@ -846,7 +846,7 @@ def deploy_cmd(
             "",
             f"[yellow]The app is running but its administrator could not be created ({escape(admin_state or 'no answer')}). Ask the cloud's operator to reset it.[/yellow]",
         ]
-    lines += ["", "[dim]Check the name any time: tuvl deploy --check-dns[/dim]"]
+    lines += ["", "[dim]Check the name any time: tuvl deploy --prod --check-dns[/dim]"]
     console.print(Panel("\n".join(lines), title="[green]tuvl deploy[/green]", border_style="green"))
 
 
@@ -1097,7 +1097,7 @@ def _finish(job: dict, *, what: str) -> dict:
         console.print(
             Panel(
                 f"[green bold]Renamed.[/green bold]  [bold]{escape(result.get('url') or result.get('hostname', ''))}[/bold]\nProject {escape(result.get('project', ''))} is now served as {escape(result.get('hostname', ''))}. "
-                "The old name no longer works.\n\n[dim]Check the name: tuvl deploy --check-dns[/dim]",
+                "The old name no longer works.\n\n[dim]Check the name: tuvl deploy --prod --check-dns[/dim]",
                 title="[green]tuvl deploy[/green]",
                 border_style="green",
             )

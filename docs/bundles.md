@@ -118,7 +118,7 @@ spec:
 ```
 
 `tuvl ship --format bundle --ui DIR` takes another folder (relative to the project) and `--no-ui` leaves the UI
-out. The folder ships as it is, with no build step, and the same files `tuvl deploy` would send: every regular file
+out. The folder ships as it is, with no build step, and the same files `tuvl deploy --prod` would send: every regular file
 except hidden files, links, `serve.py` (the dev proxy), `tests/`, `specs/`, `node_modules/`, `__pycache__/` and
 `Thumbs.db`. In the payload the files sit under `ui/`, whatever the folder is called; they are hashed in
 `file_hashes`, count toward the 2000-file and 50 MiB limits like any file (ship checks both before it writes), text
@@ -587,7 +587,7 @@ bundle leaves your machine: no private key and no secret value.
 | `POST /client/v1/deployments` | the file field `bundle` (the `.tuvlpkg`) in place of `archive`; `plan`, `hostname`, `admin_email` and `admin_envelope` as for an archive; `202` with the job |
 | the job's `result` | `release` and `unset` (names still without a value) are printed when present |
 
-A refusal is `422` with `{"detail": "<message>", "code": "<code>"}`; `tuvl deploy` prints the message, what to do, and
+A refusal is `422` with `{"detail": "<message>", "code": "<code>"}`; `tuvl deploy --prod` prints the message, what to do, and
 exits 1:
 
 | `code` | Also printed |
@@ -598,7 +598,7 @@ exits 1:
 | `cannot-decrypt`, `bad-bundle` | the recipient key id, and how to build the bundle again |
 
 A new project cannot hold secrets before it exists, so for one the cloud registers the project and ends the job as
-failed, naming what is missing; `tuvl deploy` prints that message and exits 1.
+failed, naming what is missing; `tuvl deploy --prod` prints that message and exits 1.
 
 ## Publishing a version
 

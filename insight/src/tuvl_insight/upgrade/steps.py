@@ -777,7 +777,7 @@ STEPS: tuple[Step, ...] = (
     Step(
         "scripted-deploy",
         "2.1.1",
-        "`tuvl deploy` run from a script or a CI other than GitHub Actions",
+        "`tuvl deploy --prod` run from a script or a CI other than GitHub Actions",
         "person",
         check_scripted_deploy,
         "Without a terminal and without CI=true or GITHUB_ACTIONS=true it exits 3 until a person runs "

@@ -1012,7 +1012,7 @@ def test_a_finished_deployment_points_at_the_name_check(fake, tmp_path):
         "--no-admin",
         env={cloud.TOKEN_ENV: TOKEN},
     )
-    assert res.exit_code == 0 and "tuvl deploy --check-dns" in res.output
+    assert res.exit_code == 0 and "tuvl deploy --prod --check-dns" in res.output
 
 
 # ---- the web UI
@@ -1711,7 +1711,7 @@ def test_the_web_ui_goes_inside_the_bundle_and_never_on_its_own(
             {"code": "bundle-too-old"},
             ["made for tuvl 2.2.0", "this engine is 2.1.0", "tuvl upgrade project"],
         ),
-        ({"code": "cannot-decrypt"}, ["encrypted to key console-2026-12", "deploy` again"]),
+        ({"code": "cannot-decrypt"}, ["encrypted to key console-2026-12", "deploy --prod` again"]),
         ({"code": "bad-bundle"}, ["cannot read the bundle"]),
     ],
 )
