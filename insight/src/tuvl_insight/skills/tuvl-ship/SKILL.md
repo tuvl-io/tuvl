@@ -68,8 +68,10 @@ runs the same gate and writes `dist/<name>-<version>.tuvlpkg`: the runtime contr
 - A browser app on another origin is blocked unless `spec.api.cors_origins` lists its origin. `.tuvl/system.yaml` goes into the image, so origins written there ship with it;
   `TUVL_CORS_ORIGINS` in the chart's `env:` overrides them per environment. Nothing is allowed by default.
 - A production server mounts only what it needs: no Insight or dev routes, and the OpenAPI pages and admin routes are off unless exposed.
-  The IAM admin API (`/auth/bootstrap`, `/auth/admin/*`) is the `iam` group and is off: manage users and roles with `tuvl iam` inside the
+  The IAM admin API (`/auth/admin/*`) is the `iam` group and is off: manage users and roles with `tuvl iam` inside the
   deployment, or add the group to `spec.api.expose` / `TUVL_API_EXPOSE` (the list replaces the default, so keep `auth`).
+  `POST /auth/bootstrap` is never mounted in production, even with `iam` exposed: make the first administrator with
+  `TUVL_BOOTSTRAP_ADMIN_EMAIL` and `TUVL_BOOTSTRAP_ADMIN_PASSWORD`, or `tuvl iam reset-admin`.
 - A central tuvl IAM (2.2.0+, `docs/sso.md`) needs `TUVL_OIDC_ISSUER` (its public https address), `TUVL_OIDC_RSA_KEY`
   (`tuvl generate key --type oidc-rsa`) and each `OIDCClient` secret in the cluster Secret, and runs single-tenant. An app that signs in
   through one (`provider: tuvl`) needs its client secret, `TUVL_OAUTH_BASE_URL` and `TUVL_OAUTH_UI_REDIRECT_URL`; keep

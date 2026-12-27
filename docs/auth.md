@@ -126,7 +126,12 @@ All identity endpoints live under `/auth`: in `tuvl/core/auth/router.py`, except
 
 `POST /auth/bootstrap` creates the first administrator. It is only available while `tuvl_system_iam_users` is empty (409 afterwards) and requires no token. It creates a `superadmin` role carrying `iam:admin` (or reuses a seeded one), assigns it to the new user, and returns a token.
 
-It belongs to the `iam` API group, which a production server does not mount (see [Production IAM](#production-iam)); on a production database the first administrator comes from the environment instead.
+**Only a development server serves it.** A production server never mounts this route, not even when `iam` is in `spec.api.expose` or `TUVL_API_EXPOSE`: a route that asks for no token would let whoever reaches the server first become its administrator. On a production database the first administrator is made in one of two ways (see [Production IAM](#production-iam)):
+
+- `TUVL_BOOTSTRAP_ADMIN_EMAIL` and `TUVL_BOOTSTRAP_ADMIN_PASSWORD` (or `TUVL_BOOTSTRAP_ADMIN_PASSWORD_FILE`), read at start on a database that has no user and no role yet;
+- `tuvl iam reset-admin <email>`, run where the database is reachable.
+
+A production server that exposes `iam`, has no user and has neither variable set logs one warning at start saying that nobody can sign in and naming these two ways.
 
 ### Password login
 
@@ -357,7 +362,7 @@ spec:
 
 Roles and users are changed afterwards with `tuvl iam`. Editing the `RoleSeed` file later changes nothing in a running database; `tuvl iam check` tells you when the project and the database drift.
 
-**`tuvl iam`.** Production mounts no IAM administration over HTTP: `/auth/bootstrap` and `/auth/admin/*` are the `iam` API group, which is off unless you expose it. Run the command where the database is reachable:
+**`tuvl iam`.** Production mounts no IAM administration over HTTP by default: `/auth/admin/*` is the `iam` API group, which is off unless you expose it. `POST /auth/bootstrap` is never mounted in production, whatever is exposed. Run the command where the database is reachable:
 
 ```bash
 kubectl exec -it deploy/<app> -- tuvl iam roles list

@@ -12,6 +12,20 @@ release below is the current one.
 
 ## [Unreleased]
 
+### Security
+
+- **A production server never serves `POST /auth/bootstrap`.** The one-time setup route makes the first administrator
+  and asks for no token. It was part of the `iam` API group, so a production server that exposed `iam` served it, and
+  until the first administrator existed anyone who reached the server could become administrator. The route now has a
+  router of its own that only a development server mounts (a bundle never runs in development mode); the rest of the
+  `iam` group is unchanged, and so is the development server, which Insight and the browser client use to make the
+  first administrator. A production server that exposes `iam`, has no user and has neither bootstrap variable set now
+  logs one warning at start saying that nobody can sign in and naming the two ways below. **Before upgrading:** an
+  operator who made the first administrator with `POST /auth/bootstrap` on a production server makes it with
+  `TUVL_BOOTSTRAP_ADMIN_EMAIL` and `TUVL_BOOTSTRAP_ADMIN_PASSWORD` (or `TUVL_BOOTSTRAP_ADMIN_PASSWORD_FILE`) at the first
+  start, or with `tuvl iam reset-admin <email>` where the database is reachable. A server that already has an
+  administrator needs nothing. (ISS-0397)
+
 ### Fixed
 
 - **Signing out, removing a person or removing an application no longer fails with a server error while the same
