@@ -120,6 +120,11 @@ release below is the current one.
 
 ### Fixed
 
+- **Eight of the engine's variables are in the catalogue.** `TUVL_LOGIN_IP_FAILURES`, `TUVL_OAUTH_STATE_COOKIE`,
+  `TUVL_SESSION_CACHE_SECONDS`, `TUVL_RUN_RETENTION_DAYS`, `TUVL_WORKER_STALL_SECONDS`, `TUVL_MAX_BODY_BYTES`,
+  `TUVL_EXPOSE_ERRORS` and `TUVL_HTTP_TOOL_MAX_BYTES` were read by the engine and named in the docs, but a project that
+  declared one got V047 and Insight's Environment page showed it without a description. A test now holds the catalogue
+  to the settings: a setting that is not catalogued must be on a named list of what is left out on purpose. (ISS-0393)
 - **Signing out, removing a person or removing an application no longer fails with a server error while the same
   sign-in is refreshed.** A refresh of a token held the token's row and then needed the session's row, the sign-out
   held the session's row and then needed the token's, and the database ended the wait with a deadlock: one of the two
