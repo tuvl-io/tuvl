@@ -324,7 +324,15 @@ What the dev key does:
 - **Acts as a superuser credential.** In dev mode, `verify_token` accepts the raw dev key — compared with `hmac.compare_digest` — and map it to synthetic claims for user `dev`, group `dev`, scope `iam:admin`, minted once per process. The same key therefore works for `/dev/*`, `/auth/admin/*`, and every scoped route.
 - **`--auto-login`** sets `TUVL_DEV_AUTO_LOGIN=1`, which makes the Insight index page embed the key in a `<meta name="tuvl-dev-key">` tag so the UI skips its security screen. Off by default. The key is embedded only when the request comes from this machine (a loopback client address) and is addressed as `localhost` or by a loopback address; a browser on another machine, or a page that reaches the server through a DNS name, pastes the key instead.
 
-Two boot-time refusals in `tuvl/core/auth/access.py` keep the shortcut out of production: `TUVL_DEV_MODE=true` with `TUVL_ENV=production` aborts the process unconditionally, and outside production dev mode still requires the explicit `TUVL_ALLOW_DEV_AUTH=true` acknowledgement (which `tuvl dev` sets for you).
+- **`TUVL_DEV_TRUSTED_SUBJECT_HEADER`** (a header name, empty by default) is for a dev server that sits behind a front which has already signed the person in, so that the person opens Insight without being handed the key. Only when development mode is on, `--auto-login` is on, the name is valid (1 to 64 letters, digits and dashes) and the request carries that header with a non-empty value, the index page embeds the key as it does for a request from this machine. Nothing else changes: without the setting, with an empty or missing header, with auto login off, outside development mode, or with an invalid name (one warning at start, the name is not echoed), the rule above applies as before. The header's value is only tested for being non-empty; it is never read further, shown in a page or written to a log or an error.
+
+  ```bash
+  TUVL_DEV_TRUSTED_SUBJECT_HEADER=X-Authenticated-Subject tuvl dev --auto-login
+  ```
+
+  The engine cannot tell who set the header, so every request that carries it is trusted with the dev key, which is a superuser on the API. At start the server logs a warning to say so. Use the setting only behind a front that removes this header from every incoming request and sets it itself after its own sign-in check, and keep `--allow-host` to the front's address.
+
+Two boot-time refusals in `tuvl/core/auth/access.py` keep the shortcut out of production: `TUVL_DEV_MODE=true` with `TUVL_ENV=production` aborts the process unconditionally, and outside production dev mode still requires the explicit `TUVL_ALLOW_DEV_AUTH=true` acknowledgement (which `tuvl dev` sets for you). Setting `TUVL_DEV_TRUSTED_SUBJECT_HEADER` changes neither refusal.
 
 When no signing key is configured in dev mode, an ephemeral Ed25519 key pair is generated at startup — tokens become invalid on restart, and a warning says so.
 

@@ -8,6 +8,12 @@ settings are in one place.
 tuvl dev --auto-login        # Insight at http://localhost:8885/insight (needs tuvl[standard])
 ```
 
+Behind a front that has already signed the person in, set `TUVL_DEV_TRUSTED_SUBJECT_HEADER` to the name of the header
+the front sets (for example `X-Authenticated-Subject`): a request that carries it with a value gets the index page with
+the key, as a request from this machine does. It needs `--auto-login`, works only in development mode, and trusts every
+request that carries the header, so the front must remove it from incoming requests; see
+[Authentication](auth.md#9-dev-mode-vs-production).
+
 Insight is the `tuvl-insight` package; see [Core and Insight](core-and-insight.md) for what it adds to the engine.
 It is a development tool: a production server (`tuvl serve app`) has no Insight and no dev routes. On a terminal `tuvl dev` also
 starts a [terminal UI](cli.md#servers) that runs the same commands.

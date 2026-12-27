@@ -26,6 +26,17 @@ release below is the current one.
   start, or with `tuvl iam reset-admin <email>` where the database is reachable. A server that already has an
   administrator needs nothing. (ISS-0397)
 
+### Added
+
+- **Insight can open behind a front that has signed the person in** (TUVL-FR-0001). The new setting
+  `TUVL_DEV_TRUSTED_SUBJECT_HEADER` names a request header; in development mode, with `--auto-login` on, a request that
+  carries it with a non-empty value gets the Insight index with the key, as a request from the machine itself does.
+  The setting is empty by default, is ignored outside development mode, and an invalid name (1 to 64 letters, digits
+  and dashes) turns it off with a warning at start. The server logs a warning at start when it is on, because it trusts
+  every request that carries the header: use it only behind a front that removes the header from incoming requests.
+  The header's value is never shown or logged. The refusal of development mode in a production environment is
+  unchanged.
+
 ### Fixed
 
 - **Signing out, removing a person or removing an application no longer fails with a server error while the same

@@ -330,6 +330,9 @@ class Settings(BaseSettings):
     tuvl_dev_api_key: str = ""
     tuvl_dev_port: int = 8885
     dev_session_file: str = ".tuvl/.dev-session"
+    #: Name of a request header that a front in charge of sign-in sets after its own check. In dev mode, with
+    #: auto login on, a request carrying it with a value gets the Insight index the way a local one does.
+    tuvl_dev_trusted_subject_header: str = ""
 
     # ── Access control ────────────────────────────────────────────────────────
     # Overrides spec.api.expose_model_crud in .tuvl/system.yaml when set;
