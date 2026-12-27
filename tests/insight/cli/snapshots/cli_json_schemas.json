@@ -220,6 +220,55 @@
         ],
         "title": "Issue",
         "type": "object"
+      },
+      "Note": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          },
+          "file": {
+            "title": "File",
+            "type": "string"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "severity": {
+            "const": "note",
+            "title": "Severity",
+            "type": "string"
+          }
+        },
+        "required": [
+          "severity",
+          "file",
+          "line",
+          "code",
+          "message"
+        ],
+        "title": "Note",
+        "type": "object"
       }
     },
     "additionalProperties": false,
@@ -240,6 +289,14 @@
         "default": {},
         "title": "Models",
         "type": "object"
+      },
+      "notes": {
+        "default": [],
+        "items": {
+          "$ref": "#/$defs/Note"
+        },
+        "title": "Notes",
+        "type": "array"
       },
       "profiles": {
         "additionalProperties": {

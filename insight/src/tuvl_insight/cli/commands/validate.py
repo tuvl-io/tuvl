@@ -172,7 +172,7 @@ def _discover_by_kind(
 
 @dataclass
 class Issue:
-    severity: str  # "error" | "warning"
+    severity: str  # "error" | "warning" | "note" (a note never fails, even under --strict)
     file: str
     message: str
     code: str = ""
@@ -202,6 +202,9 @@ class ValidateResult:
     def warn(self, file: str, msg: str) -> None:
         self.issues.append(Issue("warning", file, msg))
 
+    def note(self, file: str, msg: str) -> None:
+        self.issues.append(Issue("note", file, msg))
+
     @property
     def errors(self) -> list[Issue]:
         return [i for i in self.issues if i.severity == "error"]
@@ -209,6 +212,10 @@ class ValidateResult:
     @property
     def warnings(self) -> list[Issue]:
         return [i for i in self.issues if i.severity == "warning"]
+
+    @property
+    def notes(self) -> list[Issue]:
+        return [i for i in self.issues if i.severity == "note"]
 
 
 def _load_yaml(path: Path) -> tuple[dict | None, str | None]:
@@ -380,7 +387,11 @@ def _validate_models(files: list[Path], project_dir: Path, result: ValidateResul
     known_models: set[str] = set()
 
     if not files:
-        result.warn("models/", "No ModelDefinition YAML files found anywhere in the project")
+        result.note(
+            "models/",
+            "No ModelDefinition YAML files found anywhere in the project: fine for a project with no table "
+            "(--strict does not count this note)",
+        )
         return known_models
 
     for yf in files:
@@ -1582,6 +1593,7 @@ def validate_cmd(
                     "valid": not failed,
                     "errors": [i.to_json() for i in result.errors],
                     "warnings": [i.to_json() for i in result.warnings],
+                    "notes": [i.to_json() for i in result.notes],
                     "profiles": result.profiles,
                     "models": result.models,
                 },
@@ -1654,7 +1666,7 @@ def _print_report(
     console.print(f"  [bold]needs models:[/bold] {_models_line(result.models)}")
     console.print()
 
-    if errors or warnings:
+    if result.issues:
         table = Table(
             show_header=True,
             header_style="bold",
@@ -1669,6 +1681,8 @@ def _print_report(
         for issue in result.issues:
             if issue.severity == "error":
                 sev = Text("ERR", style="bold red")
+            elif issue.severity == "note":
+                sev = Text("NOTE", style="dim")
             else:
                 sev = Text("WARN", style="yellow")
             table.add_row(sev, Text(issue.file), Text(issue.message))

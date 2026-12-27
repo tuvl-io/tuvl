@@ -106,6 +106,10 @@ release below is the current one.
 
 ### Changed
 
+- **`tuvl lint project --strict` no longer fails a project that has no model.** "No ModelDefinition YAML files found
+  anywhere in the project" was a warning, so an untouched `tuvl init` project and any application that needs no table
+  failed the documented gate. It is now a note: it is shown (`NOTE`) and listed under `notes` in `--json`, and
+  `--strict` does not count it. (ISS-0393)
 - **The web UI a bundle serves can no longer be shown in a frame of another site.** Every UI file now goes out with
   `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`, 304 answers included. An application
   that is meant to be embedded names the parents that may frame it in the new `TUVL_UI_FRAME_ANCESTORS`

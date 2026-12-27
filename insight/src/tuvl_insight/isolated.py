@@ -255,6 +255,7 @@ def _validate(project: Path) -> dict[str, Any]:
         "valid": not result.errors,
         "errors": [i.to_json() for i in result.errors],
         "warnings": [i.to_json() for i in result.warnings],
+        "notes": [i.to_json() for i in result.notes],
         "profiles": result.profiles,
     }
 
