@@ -1192,6 +1192,7 @@ def _validate_v2_documents(
     used_artifacts: set[str] | None = None,
     code_agents: set[str] | None = None,
     collections: set[str] | None = None,
+    oidc_provider: bool = False,
 ) -> None:
     """Validate 2.0 documents: schema shape, then the Appendix B rules
     (graph, signals, data flow, types, expressions, references) for each
@@ -1270,7 +1271,39 @@ def _validate_v2_documents(
             "summary": report.profile.summary(),
             **report.profile.to_json(),
         }
+        if oidc_provider:
+            _warn_open_workflow(label, item, result)
     _check_model_needs(parsed, model_specs, result)
+
+
+def _is_oidc_provider(project_dir: Path, client_files: list[Path]) -> bool:
+    """Whether the project is an OpenID provider: it holds ``OIDCClient`` documents, or ``TUVL_OIDC_ISSUER`` is set
+    in the environment or the project's ``.env``. A provider that only gets the issuer where it is deployed is not
+    seen."""
+    if client_files:
+        return True
+    from tuvl.core import env as runtime_env
+    from tuvl.core.envconfig import read_dotenv
+
+    name = "TUVL_OIDC_ISSUER"
+    return bool(runtime_env.environ().get(name) or read_dotenv(project_dir).get(name))
+
+
+def _warn_open_workflow(label: str, doc: Any, result: ValidateResult) -> None:
+    """On an OpenID provider people of every application can sign in, so a workflow that names no scope and no
+    group (and is not ``public``) is open to all of them through ``POST /api/workflows/{name}/runs``."""
+    if not doc.enabled:
+        return
+    http = doc.spec.trigger.active_http
+    if (http and http.public) or doc.metadata.required_scope or doc.metadata.required_group:
+        return
+    name = doc.metadata.name
+    result.warn(
+        label,
+        f"workflow '{name}' names no required_scope and no required_group: this project is an OpenID provider, "
+        f"where people of every application can sign in, so any of them may start it "
+        f"(POST /api/workflows/{name}/runs). Name a scope or a group in its metadata",
+    )
 
 
 def _check_model_needs(
@@ -1501,6 +1534,7 @@ def run_validation(
                 used_artifacts=used_artifacts,
                 code_agents=known_agents,
                 collections=known_collections,
+                oidc_provider=_is_oidc_provider(project_dir, by_kind.get(_OIDC_CLIENT_KIND, [])),
             )
 
             # Dead prose is debt — surface artifacts nothing references.

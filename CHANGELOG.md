@@ -96,6 +96,14 @@ release below is the current one.
   provider, directories, applications and client roles) with what each takes and answers, the scope they need
   (`iam:admin`) and what a user answer never holds; a test keeps the table equal to the routes there are. (ISS-0398)
 
+### Added
+
+- **`tuvl lint project` warns about a workflow that anyone signed in may start, on an OpenID provider.** On a provider
+  people of every application sign in, and a workflow that names no `required_scope` and no `required_group` (and is
+  not `public`) can be started by any of them through `POST /api/workflows/{name}/runs`. A project is a provider when
+  it holds `OIDCClient` documents or `TUVL_OIDC_ISSUER` is set in the environment or the project's `.env`. The rule
+  for the runs route is unchanged. (ISS-0393)
+
 ### Changed
 
 - **The web UI a bundle serves can no longer be shown in a frame of another site.** Every UI file now goes out with
