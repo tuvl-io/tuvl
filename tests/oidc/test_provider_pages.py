@@ -3,14 +3,18 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
+import httpx
 import pytest
 
 from tuvl.core.auth import iam_service
 from tuvl.core.auth.models import IAMUser
 from tuvl.core.auth.token import mint_token
 from tuvl.core.oidc import service
+from tuvl.core.oidc.admin import admin_router as oidc_admin_router
+from tuvl.core.oidc.admin import directories_router
 from tuvl.core.oidc.clients import CLIENT_REGISTRY, register_client_from_dict
 
 from .conftest import SECRET, Delivery, World, admin, client_doc
@@ -333,3 +337,55 @@ async def test_a_giver_is_a_kind_and_a_name() -> None:
         assert service.split_giver(odd) == (None, None)
     with pytest.raises(ValueError):
         service.giver("robot", "x")
+
+
+# ── every administrator route is default-deny ─────────────────────────────────
+
+SAMPLE_ARGS = {
+    "user_id": "00000000-0000-0000-0000-0000000000aa",
+    "role_id": "00000000-0000-0000-0000-0000000000bb",
+}
+
+
+def _filled(path: str) -> str:
+    for name in re.findall(r"{(\w+)}", path):
+        path = path.replace("{" + name + "}", SAMPLE_ARGS.get(name, "x"))
+    return path
+
+
+async def test_every_administrator_route_refuses_a_caller_without_the_scope(hub: World) -> None:
+    from fastapi import FastAPI
+
+    from tuvl.core.auth import router as auth_router
+    from tuvl.core.auth.federation import admin_router as federation_admin_router
+
+    from .conftest import _session_dep
+
+    app = FastAPI()
+    for r in (
+        auth_router.iam_router,
+        federation_admin_router,
+        oidc_admin_router,
+        directories_router,
+    ):
+        app.include_router(r)
+    app.dependency_overrides[auth_router._get_iam_session] = _session_dep(hub.hub_db)
+    ada = (await people(hub))["ada"]
+    weak = bearer(str(ada.id), ["roles:manage", "hr:read"])
+    seen = 0
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://x.test"
+    ) as c:
+        for route in app.routes:
+            path = getattr(route, "path", "")
+            if not path.startswith("/auth/") or path == "/auth/bootstrap":
+                continue
+            for method in sorted(route.methods):  # type: ignore[attr-defined]
+                url = _filled(path)
+                body = {"json": {}} if method in {"POST", "PUT", "PATCH"} else {}
+                refused = await c.request(method, url, **body)
+                denied = await c.request(method, url, headers=weak, **body)
+                assert refused.status_code == 401, (method, path)
+                assert denied.status_code == 403, (method, path, denied.text)
+                seen += 1
+    assert seen >= 40

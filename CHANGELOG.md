@@ -91,6 +91,10 @@ release below is the current one.
   `given_by_kind` (`administrator`, `client` or `command_line`) and `given_at`; it needs `iam:admin`. The role table gets
   the columns `given_by` and `given_at` at the next start (existing rows keep `null`). The answer of
   `GET /auth/admin/oidc/users/{id}/roles` is unchanged. (ISS-0398)
+- **`tuvl generate ui-spec` lists the administration routes when `iam` is exposed.** The "Backend surface" of
+  `ui/specs/README.md` then holds a table of the routes of the `iam` group (users, roles, federation and, on an OpenID
+  provider, directories, applications and client roles) with what each takes and answers, the scope they need
+  (`iam:admin`) and what a user answer never holds; a test keeps the table equal to the routes there are. (ISS-0398)
 
 ### Fixed
 

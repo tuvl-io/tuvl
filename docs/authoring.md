@@ -129,7 +129,10 @@ agent. `tuvl generate ui-spec` writes it from the implemented project, with no m
 `@tuvl/client` (install, generating types, sign-in, the rules for a UI), one file per workflow whose tasks are
 done (the endpoint and who may call it, the request, every end's status and body, the `202` run lifecycle, the
 approval form of human steps, real examples from the acceptance cases, a `client.execute(...)` snippet and a
-checklist), one for the models with CRUD routes, and `ui-contract.json` with the same facts as data.
+checklist), one for the models with CRUD routes, and `ui-contract.json` with the same facts as data. The index's
+"Backend surface" names the system routes the project exposes; with `spec.api.expose` holding `iam` it also lists
+the administration routes (users, roles, federation and, on an OpenID provider, directories, applications and client
+roles) with what each takes, answers and the scope it needs.
 `generate code --spec` adds a workflow's file in the commit of the task that completes it, so what is documented is
 what exists. Write your own notes below the marker at the end of a file; they survive regeneration.
 `tuvl verify ui-spec` fails when the files are stale (use it in CI).

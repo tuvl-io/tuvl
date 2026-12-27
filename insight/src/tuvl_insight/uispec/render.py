@@ -311,8 +311,160 @@ def _models_md(models: list[dict[str, Any]]) -> str:
     return "\n".join(out)
 
 
+#: The routes of the ``iam`` group: (method, path, what it takes, what it answers, only on an OpenID provider).
+#: ``tests/insight/uispec`` compares this list with the routers, so a route cannot be added or dropped without it.
+IAM_ROUTES: tuple[tuple[str, str, str, str, bool], ...] = (
+    (
+        "POST",
+        "/auth/bootstrap",
+        "`email`, `password`; only while no user exists (`409` after)",
+        "`{access_token}`",
+        False,
+    ),
+    (
+        "GET",
+        "/auth/admin/users",
+        "`limit`, `offset`, `q`, `state`, `client`, `directory`, `role`, `made_by`, `include=app_roles`; `X-Total-Count` with `limit`",
+        "list of user",
+        False,
+    ),
+    (
+        "POST",
+        "/auth/admin/users",
+        "`email`, `password`, `first_name`, `last_name`, `directory`",
+        "user",
+        False,
+    ),
+    ("GET", "/auth/admin/users/{user_id}", "", "user", False),
+    (
+        "PATCH",
+        "/auth/admin/users/{user_id}",
+        "`is_active`, `first_name`, `last_name`, `phone_number`, `password`, `directory`",
+        "user",
+        False,
+    ),
+    ("DELETE", "/auth/admin/users/{user_id}", "", "`204`", False),
+    (
+        "POST",
+        "/auth/admin/users/{user_id}/invite",
+        "`ttl_hours`, `deliver`",
+        "`{token, expires_at}`",
+        False,
+    ),
+    ("POST", "/auth/admin/users/{user_id}/roles/{role_id}", "", "`204`", False),
+    ("DELETE", "/auth/admin/users/{user_id}/roles/{role_id}", "", "`204`", False),
+    ("GET", "/auth/admin/roles", "`limit`, `offset`", "list of role", False),
+    ("POST", "/auth/admin/roles", "`name`, `description`, `scopes`", "role", False),
+    ("PATCH", "/auth/admin/roles/{role_id}", "`description`, `is_active`", "role", False),
+    ("DELETE", "/auth/admin/roles/{role_id}", "", "`204`", False),
+    ("PATCH", "/auth/admin/roles/{role_id}/scopes", "`scopes` (the whole set)", "role", False),
+    ("GET", "/auth/admin/federation", "", "list of provider names", False),
+    ("GET", "/auth/admin/federation/{name}", "", "the provider's document", False),
+    ("PUT", "/auth/admin/federation/{name}", "the provider's document", "`204`", False),
+    ("DELETE", "/auth/admin/federation/{name}", "", "`204`", False),
+    ("GET", "/auth/admin/directories", "", "list of directory", True),
+    ("POST", "/auth/admin/directories", "`id`, `name`, `description`", "directory", True),
+    ("GET", "/auth/admin/directories/{directory_id}", "", "directory", True),
+    ("PATCH", "/auth/admin/directories/{directory_id}", "`name`, `description`", "directory", True),
+    (
+        "DELETE",
+        "/auth/admin/directories/{directory_id}",
+        "only a directory that holds nobody",
+        "`204`",
+        True,
+    ),
+    ("GET", "/auth/admin/oidc/clients", "", "list of client", True),
+    (
+        "POST",
+        "/auth/admin/oidc/clients",
+        "the application's settings",
+        "client, with its secret shown this once",
+        True,
+    ),
+    ("GET", "/auth/admin/oidc/clients/{client_id}", "", "client", True),
+    (
+        "PATCH",
+        "/auth/admin/oidc/clients/{client_id}",
+        "the settings to change, `enabled`",
+        "client",
+        True,
+    ),
+    ("DELETE", "/auth/admin/oidc/clients/{client_id}", "", "`204`", True),
+    (
+        "POST",
+        "/auth/admin/oidc/clients/{client_id}/secret",
+        "",
+        "`{client_id, client_secret}`, shown this once",
+        True,
+    ),
+    ("DELETE", "/auth/admin/oidc/clients/{client_id}/old-secret", "", "`204`", True),
+    (
+        "PUT",
+        "/auth/admin/oidc/clients/{client_id}/directories/{directory}",
+        "`access`: `read` or `write`",
+        "client",
+        True,
+    ),
+    ("DELETE", "/auth/admin/oidc/clients/{client_id}/directories/{directory}", "", "client", True),
+    (
+        "GET",
+        "/auth/admin/oidc/roles",
+        "`client_id`",
+        "list of the roles the clients published",
+        True,
+    ),
+    ("GET", "/auth/admin/oidc/users/{user_id}/roles", "", "`{client_id: [role]}`", True),
+    (
+        "GET",
+        "/auth/admin/oidc/users/{user_id}/role-details",
+        "",
+        "list of `{client_id, role, direct, carried_by, given_by, given_by_kind, given_at}`",
+        True,
+    ),
+    ("POST", "/auth/admin/oidc/users/{user_id}/roles", "`client_id`, `role`", "`204`", True),
+    ("DELETE", "/auth/admin/oidc/users/{user_id}/roles/{client_id}/{role}", "", "`204`", True),
+    (
+        "GET",
+        "/auth/admin/oidc/users/{user_id}/sessions",
+        "",
+        "list of `{started_at, last_seen_at, expires_at, clients}`",
+        True,
+    ),
+    ("DELETE", "/auth/admin/oidc/users/{user_id}/sessions", "", "`204`", True),
+    ("GET", "/auth/admin/oidc/role-grants/{role_name}", "", "list of `{client_id, role}`", True),
+    ("POST", "/auth/admin/oidc/role-grants/{role_name}", "`client_id`, `role`", "`204`", True),
+    ("DELETE", "/auth/admin/oidc/role-grants/{role_name}/{client_id}/{role}", "", "`204`", True),
+)
+
+_IAM_SHAPES = (
+    "**user**: `id`, `email`, `phone_number`, `first_name`, `last_name`, `is_active`, `email_verified`, `roles` (names), "
+    "`sign_in` (`password` and the providers), `created_at`, `last_sign_in_at`, `created_by_client`, `directory`, "
+    "`password_link_expires_at`, and `app_roles` (`{client_id: [role]}`, only with `include=app_roles`). "
+    "A user answer never holds a password, a hash, a token or a secret. "
+    "**role**: `id`, `name`, `description`, `scopes`, `is_active`."
+)
+
+
+def _iam_md() -> str:
+    rows = [
+        [f"`{method} {path}`", takes, answer, "yes" if provider else ""]
+        for method, path, takes, answer, provider in IAM_ROUTES
+    ]
+    return (
+        "\n### Administration routes (group `iam`)\n\n"
+        "Every route here needs the scope `iam:admin` (a `403` without it, a `401` without a token), except "
+        "`POST /auth/bootstrap`, which works once on an empty user table. Only an administrator's UI calls them; "
+        "a signed-in person who is not an administrator reads their own profile and client roles at `GET /auth/me`.\n\n"
+        + _table(["Call", "Takes", "Answers", "OpenID provider only"], rows)
+        + "\n"
+        + _IAM_SHAPES
+        + "\n"
+    )
+
+
 _GROUP_USE = {
-    "auth": "`/auth/*`: sign in, refresh, who am I",
+    "auth": "`/auth/*`: sign in, refresh, who am I (`GET /auth/me`: the token's scopes and groups, the profile, and on an OpenID provider the person's own client roles)",
+    "iam": "`/auth/admin/*` and `/auth/bootstrap`: administer users, roles, federation providers and, on an OpenID provider, directories, applications and client roles (`iam:admin`; listed below)",
     "runs": "`/api/runs/*`, `/api/approvals/*` and `POST /api/workflows/{name}/runs`: start, follow and decide runs",
     "admin": "`/admin/*`: engine administration",
     "artifacts": "`/api/artifacts/*`: artifact list and upload",
@@ -328,6 +480,8 @@ def _surface_md(surface: dict[str, Any]) -> str:
         "workflow routes and model CRUD listed in these files. Build a UI on them only:\n"
     ]
     lines += [f"- {_GROUP_USE[g]}" for g in groups if g in _GROUP_USE]
+    if "iam" in groups:
+        lines.append(_iam_md())
     lines.append(
         "\nDo not call `/api/_system`, `/admin` or `/api/artifacts` from a UI unless they are listed above; "
         "a production server answers `404` for the rest.\n"

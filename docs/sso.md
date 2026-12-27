@@ -545,6 +545,9 @@ With `limit` the answer carries `X-Total-Count`. `?include=app_roles` puts each 
 when they last did, which client created them, their directory.) `GET /auth/admin/directories` lists the
 directories with how many people each holds.
 
+`tuvl generate ui-spec` lists these routes in the "Backend surface" of `ui/specs/README.md` when the project exposes
+the `iam` group, so a UI built on the provider's pages calls only what is listed.
+
 A person reads their own client roles, with whatever scopes they hold, at `GET /auth/me` (`app_roles`); an
 administrator reads another person's at `GET /auth/admin/oidc/users/{id}/roles`.
 
