@@ -79,6 +79,13 @@ release below is the current one.
   of the provider>` (the staff: members of that role, disabled or not) and `made_by=<client id>` (the people that client
   made; `none`: the people no client made), next to `q`, `state`, `client` and `directory`, and `X-Total-Count` counts the
   filtered list. A `role` that is not a valid role name is a `422`; the route stays behind `iam:admin`. (ISS-0398)
+- **The people list of an OpenID provider can carry each person's client roles.** `GET /auth/admin/users?include=app_roles`
+  adds `app_roles` (`{client_id: [role]}`, directly held or through a role) to every row, from one set of queries for the
+  page and not one request per person. Without `include` the field is `null`; any other `include` value is a `422`.
+  (ISS-0398)
+- **A signed-in person reads their own client roles.** On an OpenID provider `GET /auth/me` gives `app_roles`
+  (`{client_id: [role]}`), read on every call; it needs a valid token and no scope, and answers the caller's own roles
+  only. (ISS-0398)
 
 ### Fixed
 

@@ -624,19 +624,54 @@ async def revoke_app_role(db: AsyncSession, user_id: uuid.UUID, client_id: str, 
     return True
 
 
+_IN_CHUNK = 5000  # ids per IN (...) list
+
+
+async def app_roles_for_users(
+    db: AsyncSession, user_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, dict[str, list[str]]]:
+    """Per user: client id -> the roles held there, directly or through an active provider role, as
+    :func:`roles_for` answers. Retired roles are left out, and so are users who hold none. A query per few
+    thousand users, not one each."""
+    live = {
+        (client_id, name)
+        for client_id, name in (
+            await db.exec(
+                select(OIDCAppRole.client_id, OIDCAppRole.name).where(
+                    col(OIDCAppRole.retired).is_(False)
+                )
+            )
+        ).all()
+    }
+    held: dict[uuid.UUID, set[tuple[str, str]]] = {}
+    for start in range(0, len(user_ids), _IN_CHUNK):
+        chunk = user_ids[start : start + _IN_CHUNK]
+        direct = await db.exec(
+            select(OIDCUserAppRole.user_id, OIDCUserAppRole.client_id, OIDCUserAppRole.role).where(
+                col(OIDCUserAppRole.user_id).in_(chunk)
+            )
+        )
+        through = await db.exec(
+            select(IAMUserRole.user_id, OIDCRoleGrant.client_id, OIDCRoleGrant.app_role)
+            .join(OIDCRoleGrant, col(OIDCRoleGrant.role_id) == IAMUserRole.role_id)
+            .join(IAMRole, col(IAMRole.id) == IAMUserRole.role_id)
+            .where(col(IAMUserRole.user_id).in_(chunk), col(IAMRole.is_active).is_(True))
+        )
+        for user_id, client_id, role in (*direct.all(), *through.all()):
+            if (client_id, role) in live:
+                held.setdefault(user_id, set()).add((client_id, role))
+    out: dict[uuid.UUID, dict[str, list[str]]] = {}
+    for user_id, pairs in held.items():
+        by_client: dict[str, list[str]] = {}
+        for client_id, role in sorted(pairs):
+            by_client.setdefault(client_id, []).append(role)
+        out[user_id] = by_client
+    return out
+
+
 async def user_app_roles(db: AsyncSession, user_id: uuid.UUID) -> dict[str, list[str]]:
     """Client id -> the roles the user holds there (direct and through provider roles)."""
-    clients = set(
-        (
-            await db.exec(select(OIDCAppRole.client_id).where(col(OIDCAppRole.retired).is_(False)))
-        ).all()
-    )
-    out: dict[str, list[str]] = {}
-    for client_id in sorted(clients):
-        roles = await roles_for(db, user_id, client_id)
-        if roles:
-            out[client_id] = roles
-    return out
+    return (await app_roles_for_users(db, [user_id])).get(user_id, {})
 
 
 async def grant_to_role(

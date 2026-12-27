@@ -538,11 +538,15 @@ the entry comes from), `assignable_roles` and `max_invitations_per_hour`. A stor
 application that is switched off is listed. `GET /auth/admin/oidc/clients/{client_id}` reads one.
 `GET /auth/admin/users?client=hr` lists those users, `?directory=partners` the people of one directory,
 `?role=staff` the members of a role of the central IAM itself (the staff) and `?made_by=hr` the people the client
-`hr` made (`?made_by=none`: the people no client made; a client whose id is `none` cannot be filtered this way),
-each with `X-Total-Count` when `limit` is given
+`hr` made (`?made_by=none`: the people no client made; a client whose id is `none` cannot be filtered this way).
+With `limit` the answer carries `X-Total-Count`. `?include=app_roles` puts each person's client roles in the rows
+(`{"hr": ["manager"]}`), so a page needs no request per person.
 ([Authentication](auth.md#6-the-iam-model) has the other filters and what a user carries: how they sign in,
-when they last did, which client created them, their directory). `GET /auth/admin/directories` lists the
+when they last did, which client created them, their directory.) `GET /auth/admin/directories` lists the
 directories with how many people each holds.
+
+A person reads their own client roles, with whatever scopes they hold, at `GET /auth/me` (`app_roles`); an
+administrator reads another person's at `GET /auth/admin/oidc/users/{id}/roles`.
 
 `GET /auth/admin/oidc/users/{id}/sessions` lists a user's live single sign-on sessions (`started_at`,
 `last_seen_at`, `expires_at` and the `clients` signed in under each; never a cookie or a token).

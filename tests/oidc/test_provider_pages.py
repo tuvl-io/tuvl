@@ -22,9 +22,7 @@ FORBIDDEN_FIELDS = {"hashed_password", "password", "token", "token_hash", "clien
 @pytest.fixture
 async def hub(world: World, delivery: Delivery) -> World:
     CLIENT_REGISTRY.clear()
-    register_client_from_dict(
-        client_doc(directory={"create_users": True, "roles": ["employee"]})
-    )
+    register_client_from_dict(client_doc(directory={"create_users": True, "roles": ["employee"]}))
     register_client_from_dict(client_doc("pay", client_secret="pay-secret-0123456789abcdef"))
     async with await world.hub_session() as db:
         await service.publish_catalogue(db, "hr", [{"name": "employee"}, {"name": "manager"}])
@@ -104,3 +102,104 @@ async def test_the_filters_stay_behind_the_administrator_scope(hub: World) -> No
             denied = await hub.hub.get("/auth/admin/users", params=params, headers=headers)
             assert denied.status_code == 403
         assert (await hub.hub.get("/auth/admin/users", params=params)).status_code == 401
+
+
+# ── client roles in the people list ───────────────────────────────────────────
+
+
+async def test_the_list_carries_each_persons_client_roles_when_asked(hub: World) -> None:
+    await people(hub)
+    plain = {u["email"]: u for u in (await users(hub)).json()}
+    assert all(u["app_roles"] is None for u in plain.values())
+
+    asked = {u["email"]: u for u in (await users(hub, include="app_roles")).json()}
+    assert asked["ada@corp.test"]["app_roles"] == {"hr": ["manager"], "pay": ["clerk"]}
+    assert asked["bo@customer.test"]["app_roles"] == {"hr": ["employee"]}
+    assert asked["cy@corp.test"]["app_roles"] == {}
+    for person in asked.values():
+        assert not FORBIDDEN_FIELDS & set(person)
+
+
+async def test_the_list_roles_are_the_ones_the_single_route_gives(hub: World) -> None:
+    for_each = await people(hub)
+    async with await hub.hub_session() as db:
+        await service.publish_catalogue(db, "hr", [{"name": "employee"}])  # manager is retired
+    asked = {u["email"]: u for u in (await users(hub, include="app_roles")).json()}
+    assert asked["ada@corp.test"]["app_roles"] == {"pay": ["clerk"]}
+    for name, user in for_each.items():
+        one = await hub.hub.get(f"/auth/admin/oidc/users/{user.id}/roles", headers=admin())
+        assert one.json() == asked[user.email]["app_roles"], name
+
+
+async def test_the_list_roles_follow_a_page_and_a_filter(hub: World) -> None:
+    await people(hub)
+    page = await users(hub, include="app_roles", made_by="hr", limit=5)
+    assert [(u["email"], u["app_roles"]) for u in page.json()] == [
+        ("bo@customer.test", {"hr": ["employee"]})
+    ]
+    both = await users(hub, include="app_roles,app_roles")
+    assert both.status_code == 200
+
+
+async def test_the_list_refuses_what_it_cannot_include(hub: World) -> None:
+    await people(hub)
+    for bad in ("hashed_password", "app_roles,secrets", "x" * 65):
+        assert (await users(hub, include=bad)).status_code == 422
+
+
+async def test_the_list_roles_stay_behind_the_administrator_scope(hub: World) -> None:
+    ada = (await people(hub))["ada"]
+    denied = await hub.hub.get(
+        "/auth/admin/users",
+        params={"include": "app_roles"},
+        headers=bearer(str(ada.id), ["hr:read"]),
+    )
+    assert denied.status_code == 403
+    assert "app_roles" not in denied.text
+
+
+# ── a signed-in person reads their own client roles ───────────────────────────
+
+
+async def me(world: World, user_id: str, scopes: list[str] | None = None) -> Any:
+    return await world.hub.get("/auth/me", headers=bearer(user_id, scopes or []))
+
+
+async def test_me_gives_the_callers_own_client_roles_without_any_scope(hub: World) -> None:
+    some = await people(hub)
+    ada = (await me(hub, str(some["ada"].id))).json()
+    assert ada["app_roles"] == {"hr": ["manager"], "pay": ["clerk"]}
+    assert ada["email"] == "ada@corp.test" and ada["scopes"] == []
+    assert (await me(hub, str(some["bo"].id))).json()["app_roles"] == {"hr": ["employee"]}
+    assert (await me(hub, str(some["cy"].id))).json()["app_roles"] == {}
+    assert not FORBIDDEN_FIELDS & set(ada)
+
+
+async def test_me_follows_a_role_given_or_taken_without_a_new_token(hub: World) -> None:
+    some = await people(hub)
+    cy = str(some["cy"].id)
+    token = bearer(cy, [])
+    async with await hub.hub_session() as db:
+        await service.assign_app_role(db, some["cy"].id, "pay", "clerk")
+    assert (await hub.hub.get("/auth/me", headers=token)).json()["app_roles"] == {"pay": ["clerk"]}
+    async with await hub.hub_session() as db:
+        await service.revoke_app_role(db, some["cy"].id, "pay", "clerk")
+    assert (await hub.hub.get("/auth/me", headers=token)).json()["app_roles"] == {}
+
+
+async def test_me_has_nothing_to_say_for_a_subject_that_is_not_a_person(hub: World) -> None:
+    assert (await me(hub, "a-service")).json()["app_roles"] == {}
+
+
+async def test_an_application_that_is_not_a_provider_answers_no_client_roles(
+    hub: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tuvl.core.config import settings
+
+    some = await people(hub)
+    monkeypatch.setattr(settings, "tuvl_oidc_issuer", "")
+    assert (await me(hub, str(some["ada"].id))).json()["app_roles"] == {}
+
+
+async def test_me_needs_a_token(hub: World) -> None:
+    assert (await hub.hub.get("/auth/me")).status_code == 401

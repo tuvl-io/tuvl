@@ -37,6 +37,7 @@ from tuvl.core.auth.iam_service import (
 )
 from tuvl.core.auth.models import IAMUser
 from tuvl.core.auth.schemas import TokenUser
+from tuvl.core.config import settings
 from tuvl.core.logger import logger
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -146,6 +147,10 @@ class UpdateRoleScopesRequest(BaseModel):
     )
 
 
+#: What ``include`` may name on the people list.
+LIST_INCLUDES = frozenset({"app_roles"})
+
+
 class UserResponse(BaseModel):
     id: uuid.UUID
     email: str
@@ -165,12 +170,16 @@ class UserResponse(BaseModel):
     directory: str = "default"
     #: Until when an unused set-password link works.
     password_link_expires_at: datetime.datetime | None = None
+    #: Client id -> the client roles the user holds, directly or through a role. Only the list, and only
+    #: with ``include=app_roles``; ``None`` otherwise.
+    app_roles: dict[str, list[str]] | None = None
 
 
 def _user_response(
     user: IAMUser,
     roles: list[str],
     link_ends: datetime.datetime | None = None,
+    app_roles: dict[str, list[str]] | None = None,
 ) -> UserResponse:
     sign_in = ["password"] if user.hashed_password else []
     if user.federated_provider:
@@ -190,6 +199,7 @@ def _user_response(
         created_by_client=user.created_by_client,
         directory=user.directory,
         password_link_expires_at=link_ends,
+        app_roles=app_roles,
     )
 
 
@@ -344,6 +354,9 @@ class MeResponse(BaseModel):
     last_name: str | None = None
     federated_provider: str | None = None
     created_at: datetime.datetime | None = None
+    #: The caller's own client roles, ``{client_id: [role]}``, read on every call; ``{}`` unless this
+    #: application is an OpenID provider.
+    app_roles: dict[str, list[str]] = {}
 
 
 CurrentToken = Annotated[str, Depends(_oauth2_scheme)]
@@ -360,7 +373,6 @@ async def jwks() -> dict[str, list[dict[str, str]]]:
     ended sessions — call ``/auth/me`` (or tuvl) when that matters. An OpenID provider
     (``TUVL_OIDC_ISSUER``) also lists the RSA key of its RS256 ID tokens."""
     from tuvl.core.auth.keys import get_key_manager
-    from tuvl.core.config import settings
 
     keys = list(get_key_manager().jwks)
     if settings.tuvl_oidc_issuer:
@@ -383,7 +395,8 @@ async def get_me(
     it is still valid) — and the user's profile from the IAM directory.
 
     Groups and scopes are the token's, so they change only when the token is refreshed;
-    the profile is read on every call."""
+    the profile and, on an OpenID provider, the caller's own client roles (``app_roles``) are read on
+    every call. Only the caller's own roles are ever answered."""
     token_user: TokenUser = user_from_claims(claims)
     me = MeResponse(
         user_id=token_user.user_id,
@@ -397,6 +410,11 @@ async def get_me(
     user = await iam_service.get_user_by_id(session, user_id)
     if user is None:
         return me
+    app_roles: dict[str, list[str]] = {}
+    if settings.tuvl_oidc_issuer:
+        from tuvl.core.oidc import service as oidc
+
+        app_roles = await oidc.user_app_roles(session, user.id)
     return me.model_copy(
         update={
             "email": user.email,
@@ -404,6 +422,7 @@ async def get_me(
             "last_name": user.last_name,
             "federated_provider": user.federated_provider,
             "created_at": user.created_at,
+            "app_roles": app_roles,
         }
     )
 
@@ -608,8 +627,17 @@ async def list_users(
             description="Only people this OpenID client made; none: people no client made.",
         ),
     ] = None,
+    include: Annotated[
+        str | None,
+        Query(max_length=64, description="app_roles: add the client roles each user holds."),
+    ] = None,
 ) -> list[UserResponse]:
     """With ``limit`` the ``X-Total-Count`` header carries how many users match in all."""
+    wanted = {part.strip() for part in (include or "").split(",") if part.strip()}
+    if wanted - LIST_INCLUDES:
+        raise HTTPException(
+            status_code=422, detail=f"include may name only: {', '.join(sorted(LIST_INCLUDES))}."
+        )
     try:
         pairs = await iam_service.list_users(
             session,
@@ -636,7 +664,15 @@ async def list_users(
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     ends = await iam_service.open_link_ends(session, [u.id for u, _ in pairs])
-    return [_user_response(u, roles, ends.get(u.id)) for u, roles in pairs]
+    held: dict[uuid.UUID, dict[str, list[str]]] | None = None
+    if "app_roles" in wanted:
+        from tuvl.core.oidc import service as oidc
+
+        held = await oidc.app_roles_for_users(session, [u.id for u, _ in pairs])
+    return [
+        _user_response(u, roles, ends.get(u.id), None if held is None else held.get(u.id, {}))
+        for u, roles in pairs
+    ]
 
 
 @iam_router.get(
