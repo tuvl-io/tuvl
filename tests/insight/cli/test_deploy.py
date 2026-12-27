@@ -243,7 +243,7 @@ def make_archive(tmp_path: Path, project="shop", version="0.1.0") -> Path:
 
 
 def run(*args, env=None, input=None):
-    return runner.invoke(app, ["deploy", *args], env=env, input=input)
+    return runner.invoke(app, ["deploy", "--prod", *args], env=env, input=input)
 
 
 def form(request: httpx.Request) -> dict[str, tuple[str | None, bytes]]:

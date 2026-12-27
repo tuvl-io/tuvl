@@ -37,6 +37,34 @@ release below is the current one.
   The header's value is never shown or logged. The refusal of development mode in a production environment is
   unchanged.
 
+### Changed
+
+- **`tuvl deploy` no longer deploys to production by default: it sends the working folder to the project's development
+  sandbox, and `tuvl deploy --prod` does what plain `tuvl deploy` did before.** Anything that runs `tuvl deploy` and
+  means production (a CI job, a script, a runbook) must now say `--prod`; `--archive FILE` and `--bundle FILE` imply it,
+  and `--login` and `--logout` need nothing. Without `--prod` the command first asks the platform what it accepts; a
+  platform that does not list `development` (an older one, or one that has none switched on) stops the command with exit
+  code 2 before anything is packed or sent, and the message says to use `--prod`. Options that only the production
+  deploy reads (`--sign-key`, `--hostname`, `--set-hostname`, `--check-dns`, `--project`, `--ui`, `--no-ui`,
+  `--ui-only`, `--admin-email`, `--no-admin`, `--allow-dirty`, `--allow-incomplete`, `--strict`) are refused in a
+  development deploy with a message that says so. (TUVL-FR-0001)
+
+### Added
+
+- **A development deploy.** `tuvl deploy` packs the working folder as it is, as a reproducible `tar.gz` (the same folder
+  gives the same bytes), checks the platform's limits (size, file count, name length) before the upload and prints the
+  largest folders when one is exceeded, uploads it, follows the job and prints the address, the state, the files the
+  platform kept aside because they had changed there, and two notes: the address opens only through a link from the
+  platform's administrator or the team's tool, and only the packages the engine image has are available in the sandbox.
+  Never packed, whatever the options: files git ignores (read from git, or from the `.gitignore` files when git cannot
+  answer), caches and environments, version-control folders, `.tuvl`, `dist`, `build`, environment files and key
+  files, and symbolic links (not followed, listed as skipped). A secret-named file that nothing ignores stops the
+  command and is named. Names that come back from the platform are printed escaped. `--region` names the region of a
+  new sandbox, `--plan` and `--no-follow` apply. A run by an agent, or with no terminal outside CI, waits for a person
+  as the production deploy does (exit 3, `tuvl approve deploy DIGEST`), with the kind `development` inside what is
+  approved: an approval of a development deploy never starts a production deploy, and the other way round.
+  (TUVL-FR-0001)
+
 ### Fixed
 
 - **Signing out, removing a person or removing an application no longer fails with a server error while the same

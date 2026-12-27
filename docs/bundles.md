@@ -562,7 +562,7 @@ admin@example.com` (also `--decrypt-key`; the key rules are those of `serve app 
 
 ## Deploying to a tuvl cloud
 
-`tuvl deploy` sends a bundle to a cloud whose `GET /client/v1/me` lists `bundle` in `accepts`; a cloud that answers
+`tuvl deploy --prod` sends a bundle to a cloud whose `GET /client/v1/me` lists `bundle` in `accepts` (plain `tuvl deploy` sends the working folder to a development sandbox instead; see [the CLI page](cli.md)); a cloud that answers
 without `accepts` gets the archive, as before. The bundle is built the way `tuvl ship --format bundle` builds it (the same
 gate, in the same process), signed with your key and encrypted to the key the cloud publishes:
 
@@ -570,7 +570,7 @@ gate, in the same process), signed with your key and encrypted to the key the cl
 tuvl generate key --type bundle-sign --write                        # once: ~/.tuvl/keys/bundle-sign.key and .pub
 export TUVL_BUNDLE_SIGN_KEY="$(cat ~/.tuvl/keys/bundle-sign.key)"   # or pass --sign-key FILE
 # register ~/.tuvl/keys/bundle-sign.pub in the cloud's console: Settings, Bundle signing keys
-tuvl deploy
+tuvl deploy --prod
 ```
 
 Without a signing key the deploy stops and prints these steps; it never makes a key. The web UI travels inside the bundle

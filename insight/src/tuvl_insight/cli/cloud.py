@@ -20,7 +20,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import httpx
 from cryptography.hazmat.primitives import hashes, serialization
@@ -285,6 +285,38 @@ class Cloud:
             files={"archive": ("ui.tar.gz", data, "application/gzip")},
             timeout=300.0,
         )
+
+    def start_development(
+        self,
+        slug: str,
+        archive: bytes,
+        *,
+        engine: str,
+        files: int,
+        unpacked_bytes: int,
+        sha256: str,
+        plan: str,
+        region: str = "",
+    ) -> dict:
+        """Send a packed working folder to the project's development sandbox: exactly these bytes, the ones that were approved."""
+        return self._call(
+            "PUT",
+            f"/projects/{quote(slug, safe='')}/development",
+            data={
+                "plan": plan,
+                "engine": engine,
+                "files": str(files),
+                "unpacked_bytes": str(unpacked_bytes),
+                "sha256": sha256,
+                **({"region": region} if region else {}),
+            },
+            files={"archive": ("source.tar.gz", archive, "application/gzip")},
+            timeout=600.0,
+        )
+
+    def development(self, slug: str) -> dict:
+        """The state of the project's development sandbox."""
+        return self._call("GET", f"/projects/{quote(slug, safe='')}/development")
 
     def check_hostname(self, name: str = "", project: str = "") -> dict:
         """Whether *name* (default: the project's own default name) can be used, and whether it points at the cloud."""

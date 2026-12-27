@@ -1,15 +1,18 @@
-"""``tuvl deploy``: ship this project to a tuvl cloud (cloud.tuvl.io) and deploy it, with a client token.
+"""``tuvl deploy``: send this project to a tuvl cloud (cloud.tuvl.io), with a client token.
 
-It packages the project (or takes a file you made), uploads it, follows the cloud's upload, build and deploy, and prints the address. A cloud whose
-``GET /me`` lists ``bundle`` in ``accepts`` gets what ``tuvl ship --format bundle`` makes, signed with your key and encrypted to the key the cloud
-publishes; any other cloud gets ``tuvl ship --format archive``. The token comes from ``TUVL_CLIENT_TOKEN``, standard input or a saved login, never from
-an argument. See :mod:`tuvl_insight.cli.cloud`.
+Without ``--prod``, ``--bundle`` or ``--archive`` it sends the working folder, as it is, to the project's development sandbox on a platform that
+offers them (TUVL-FR-0001); see :mod:`tuvl_insight.cli.commands.deploy_pack` for what goes up. With ``--prod`` it packages the project (or takes a
+file you made), uploads it, follows the cloud's upload, build and deploy, and prints the address. A cloud whose ``GET /me`` lists ``bundle`` in
+``accepts`` gets what ``tuvl ship --format bundle`` makes, signed with your key and encrypted to the key the cloud publishes; any other cloud gets
+``tuvl ship --format archive``. The token comes from ``TUVL_CLIENT_TOKEN``, standard input or a saved login, never from an argument. See
+:mod:`tuvl_insight.cli.cloud`.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 import shlex
 import subprocess
 import sys
@@ -26,6 +29,7 @@ from tuvl.bundle import BundleError
 from tuvl.contract import presence
 from tuvl_insight import approvals, audit
 from tuvl_insight.cli import cloud, webui
+from tuvl_insight.cli.commands import deploy_pack
 from tuvl_insight.coding_agents import delegated_by
 
 console = Console()
@@ -40,6 +44,13 @@ def _fail(message: str, code: int = 1) -> typer.Exit:
 #: exit status while a deploy waits for a person's approval
 WAITING = 3
 KEEP_DIR = ".tuvl/deploy"
+#: the approval actions: a person's approval of one never counts for the other
+ACTION_PRODUCTION = "deploy"
+ACTION_DEVELOPMENT = "deploy-development"
+NO_DEVELOPMENT = (
+    "This platform has no development sandboxes. Nothing was deployed. "
+    "To deploy the signed bundle as before, run: tuvl deploy --prod"
+)
 
 
 def _attributed(project: Path, acting: str) -> str:
@@ -96,7 +107,9 @@ def _gate(
     code = approvals.short(digest)
     waiting = project / KEEP_DIR / f"{code}.json"
     waiting.parent.mkdir(parents=True, exist_ok=True)
-    waiting.write_text(json.dumps({"digest": digest, "target": target, "what": what}))
+    waiting.write_text(
+        json.dumps({"digest": digest, "target": target, "what": what, "action": action})
+    )
     lines = [
         f"[yellow bold]Waiting for a person's approval.[/yellow bold] {escape(what)} goes to {escape(target)}.",
         f"Digest {code}. A person runs, in their own terminal:",
@@ -366,6 +379,7 @@ def _refused(
 
 
 def deploy_cmd(
+    ctx: typer.Context,
     project_dir: Path = typer.Option(
         Path("."),
         "--project-dir",
@@ -374,10 +388,20 @@ def deploy_cmd(
         exists=True,
         file_okay=False,
     ),
+    prod: bool = typer.Option(
+        False,
+        "--prod",
+        help="Deploy the project to production: the signed bundle (or archive) the platform takes, as `tuvl deploy` did before development sandboxes. Without it, the working folder goes to the project's development sandbox. --archive and --bundle imply it.",
+    ),
+    region: str | None = typer.Option(
+        None,
+        "--region",
+        help="For a development deploy on a platform with several regions: the region of the sandbox.",
+    ),
     archive: Path | None = typer.Option(
         None,
         "--archive",
-        help="Deploy this archive (made by `tuvl ship --format archive`) instead of packaging the project.",
+        help="Deploy this archive (made by `tuvl ship --format archive`) to production instead of packaging the project.",
         exists=True,
         dir_okay=False,
     ),
@@ -475,7 +499,7 @@ def deploy_cmd(
         False, "--strict", help="Pass to `tuvl ship`: treat validation warnings as errors."
     ),
 ) -> None:
-    """Deploy this project to a tuvl cloud with a client token (cloud.tuvl.io by default)."""
+    """Send this project to a tuvl cloud with a client token (cloud.tuvl.io by default): the working folder to a development sandbox, or with --prod the signed bundle to production."""
     for noisy in ("httpx", "httpcore"):  # one line per request would bury the steps this prints
         logging.getLogger(noisy).setLevel(logging.WARNING)
     try:
@@ -496,6 +520,42 @@ def deploy_cmd(
     token, source = found
     if admin_email and no_admin:
         raise _fail("--admin-email and --no-admin cannot be used together.", 2)
+    production = prod or archive is not None or bundle is not None
+    if region and production:
+        raise _fail(
+            "--region belongs to a development deploy; it cannot be combined with --prod, --archive or --bundle.",
+            2,
+        )
+    if not production:
+        source_of = ctx.get_parameter_source("admin_email")
+        from_env = getattr(source_of, "name", "") != "COMMANDLINE"
+        _refuse_production_options(
+            {
+                "--sign-key": sign_key,
+                "--hostname": hostname,
+                "--set-hostname": set_hostname,
+                "--check-dns": check_dns,
+                "--project": project,
+                "--ui": ui,
+                "--no-ui": no_ui,
+                "--ui-only": ui_only,
+                "--admin-email": None if from_env else admin_email,
+                "--no-admin": no_admin,
+                "--allow-dirty": allow_dirty,
+                "--allow-incomplete": allow_incomplete,
+                "--strict": strict,
+            }
+        )
+        _deploy_development(
+            project_dir,
+            base=base,
+            token=token,
+            source=source,
+            plan=plan,
+            region=(region or "").strip(),
+            no_follow=no_follow,
+        )
+        return
     if archive and bundle:
         raise _fail("--archive and --bundle exclude each other: deploy one file.", 2)
     if sign_key and (archive or bundle):
@@ -790,6 +850,199 @@ def deploy_cmd(
     console.print(Panel("\n".join(lines), title="[green]tuvl deploy[/green]", border_style="green"))
 
 
+def _refuse_production_options(given: dict[str, Any]) -> None:
+    """A development deploy has no use for what only a production deploy reads: say so instead of ignoring it."""
+    named = [flag for flag, value in given.items() if value not in (None, False, "")]
+    if named:
+        raise _fail(
+            f"{', '.join(named)} belong{'s' if len(named) == 1 else ''} to a production deploy and would do nothing "
+            "in a development deploy. Add --prod to deploy to production, or leave "
+            f"{'it' if len(named) == 1 else 'them'} out.",
+            2,
+        )
+
+
+def _no_development() -> typer.Exit:
+    err.print(f"[red]{escape(NO_DEVELOPMENT)}[/red]", soft_wrap=True)
+    return typer.Exit(2)
+
+
+def _engine_of(project_dir: Path) -> str:
+    """The tuvl version the folder's project is locked to, else the version of this tool."""
+    from importlib.metadata import version
+
+    import yaml
+
+    from tuvl_insight import lock
+
+    try:
+        pinned = (lock.read(project_dir.resolve()) or {}).get("tuvl")
+    except (OSError, ValueError, yaml.YAMLError):
+        pinned = None
+    found = str(pinned).strip() if isinstance(pinned, str | int | float) else ""
+    return found if found and len(found) <= 64 and found.isprintable() else version("tuvl")
+
+
+def _development_digest(
+    packed: deploy_pack.Packed, *, slug: str, engine: str, plan: str, region: str
+) -> str:
+    """What a person approves for a development deploy. The ``kind`` keeps it apart from every production digest."""
+    return approvals.digest_bytes(
+        json.dumps(
+            {
+                "kind": "development",
+                "archive": packed.sha256,
+                "project": slug,
+                "engine": engine,
+                "plan": plan,
+                "region": region,
+            },
+            sort_keys=True,
+        ).encode()
+    )
+
+
+def _deploy_development(
+    project_dir: Path,
+    *,
+    base: str,
+    token: str,
+    source: str,
+    plan: str,
+    region: str,
+    no_follow: bool,
+) -> None:
+    """Send the working folder to the project's development sandbox. The platform is asked what it accepts first; a
+    platform without development sandboxes ends this before anything is packed or sent."""
+    try:
+        api = cloud.Cloud(base, token)
+        me = api.me()
+        console.print(
+            f"Deploying to [bold]{escape(base)}[/bold] as [bold]{escape(deploy_pack.show(me.get('label', '')))}[/bold] for {escape(deploy_pack.show(me.get('customer', '')))} (token from {source})."
+        )
+        accepts = me.get("accepts")
+        if not isinstance(accepts, list) or "development" not in accepts:
+            raise _no_development()
+        offered = me.get("development")
+        limits = deploy_pack.Limits.from_platform(offered)
+        if limits is None:
+            raise _fail(
+                "The platform did not state the size limits of a development sandbox, so nothing was packed or sent. "
+                "Nothing was deployed.",
+                2,
+            )
+        regions = offered.get("regions") if isinstance(offered, dict) else None
+        if region and isinstance(regions, list) and region not in regions:
+            listed = ", ".join(deploy_pack.show(r) for r in regions if isinstance(r, str))
+            raise _fail(
+                f"This platform has no development sandboxes in region {deploy_pack.show(region)} (it has: {listed or 'none'}). "
+                "Nothing was deployed.",
+                2,
+            )
+        slug = _project_slug(project_dir)
+        engine = _engine_of(project_dir)
+        console.print(
+            f"[bold]Packing[/bold] the working folder {escape(str(project_dir.resolve()))}..."
+        )
+        try:
+            packed = deploy_pack.pack(project_dir, limits)
+        except deploy_pack.PackError as exc:
+            raise _fail(str(exc), 2) from None
+        except OSError as exc:
+            raise _fail(
+                f"The folder could not be read ({exc.strerror or 'an error'}). Nothing was deployed."
+            ) from None
+        console.print(
+            f"{packed.files:,} files, {packed.unpacked_bytes / 1024:,.0f} KB unpacked, {len(packed.data) / 1024:,.0f} KB packed; "
+            "files that git ignores, caches, environment files and key files are left out."
+        )
+        if packed.links:
+            shown = ", ".join(deploy_pack.show(n) for n in packed.links[: deploy_pack.LIST_LIMIT])
+            more = len(packed.links) - deploy_pack.LIST_LIMIT
+            console.print(
+                f"[yellow]Symbolic links are never sent; skipped: {escape(shown)}"
+                + (f" and {more} more" if more > 0 else "")
+                + "[/yellow]"
+            )
+        _gate(
+            project_dir,
+            action=ACTION_DEVELOPMENT,
+            digest=_development_digest(packed, slug=slug, engine=engine, plan=plan, region=region),
+            target=base,
+            what=(
+                f"the working folder of {slug} as a development sandbox\n"
+                f"{packed.files} files, plan {plan}, engine {engine}, region {region or 'the default'}"
+            ),
+            kind="development",
+        )
+        console.print(
+            f"Uploading [bold]{len(packed.data) / 1024:,.0f} KB[/bold] to the development sandbox of {escape(slug)}..."
+        )
+        started = api.start_development(
+            slug,
+            packed.data,
+            engine=engine,
+            files=packed.files,
+            unpacked_bytes=packed.unpacked_bytes,
+            sha256=packed.sha256,
+            plan=plan,
+            region=region,
+        )
+        job_id = started.get("id")
+        if not isinstance(job_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", job_id):
+            raise _fail("The platform's answer was not what a deployment returns.")
+        console.print(f"Deployment [bold]{escape(job_id[:8])}[/bold] started.")
+        if no_follow:
+            console.print("Follow it with the platform's tools; it keeps going there.")
+            return
+        job = api.follow(
+            job_id,
+            lambda name, detail: console.print(
+                f"  [cyan]{escape(deploy_pack.show(name))}[/cyan]"
+                + (f"  {escape(deploy_pack.show(detail))}" if detail else "")
+            ),
+        )
+    except cloud.CloudError as exc:
+        raise _fail(deploy_pack.show(str(exc), 600)) from None
+    if job.get("state") != "succeeded":
+        raise _fail(
+            f"The development deploy failed: {deploy_pack.show(job.get('message') or 'no reason was given', 600)}"
+        )
+    _print_development(job.get("result"), packed)
+
+
+def _print_development(result: Any, packed: deploy_pack.Packed) -> None:
+    """The end of a development deploy. Every value in *result* comes from the platform and is printed escaped."""
+    sandbox = result.get("development") if isinstance(result, dict) else None
+    sandbox = sandbox if isinstance(sandbox, dict) else {}
+
+    def text(key: str) -> str:
+        value = sandbox.get(key)
+        return escape(deploy_pack.show(value)) if isinstance(value, str) else ""
+
+    kept = sandbox.get("kept")
+    names = [k for k in kept if isinstance(k, str)] if isinstance(kept, list) else []
+    lines = [
+        "[green bold]Sent to the development sandbox.[/green bold]  "
+        + f"[bold]{text('url')}[/bold]",
+        f"State: {text('state') or 'unknown'}",
+    ]
+    if names:
+        lines.append(
+            f"[yellow]{len(names)} file{'s' if len(names) != 1 else ''} changed in the sandbox since the last upload "
+            "and were kept aside (in kept/) before the new files replaced them:[/yellow]"
+        )
+        lines += [f"  {escape(deploy_pack.show(n))}" for n in names[:200]]
+        if len(names) > 200:
+            lines.append(f"  and {len(names) - 200} more")
+    lines += [
+        "",
+        "The address opens only through a link from the platform's administrator or the team's tool.",
+        "Only the packages that the engine image has are available in the sandbox.",
+    ]
+    console.print(Panel("\n".join(lines), title="[green]tuvl deploy[/green]", border_style="green"))
+
+
 def _deploy_ui(
     api: cloud.Cloud,
     slug: str,
@@ -989,9 +1242,14 @@ def approve_cmd(
         raise _fail("Not approved.")
     from tuvl_insight.cli.commands.spec import _who
 
+    action = waiting.get("action", ACTION_PRODUCTION)
+    if action not in (ACTION_PRODUCTION, ACTION_DEVELOPMENT):
+        raise _fail(
+            f"The record for {code} names an action this tool does not know; run the deploy again."
+        )
     approvals.record(
         project,
-        "deploy",
+        action,
         waiting["digest"],
         waiting["target"],
         by=_attributed(project, acting) if acting else _who(project),

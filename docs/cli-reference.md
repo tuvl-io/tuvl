@@ -87,12 +87,14 @@ Package the project for production — validate, containerize, and emit a Helm c
 
 ### `tuvl deploy` *(toolchain)*
 
-Deploy this project to a tuvl cloud with a client token (cloud.tuvl.io by default).
+Send this project to a tuvl cloud with a client token (cloud.tuvl.io by default): the working folder to a development sandbox, or with --prod the signed bundle to production.
 
 | Option | Value | Default | What it does |
 |---|---|---|---|
 | `--project-dir`, `-d` | DIRECTORY | `.` | Path to the tuvl project. |
-| `--archive` | FILE |  | Deploy this archive (made by `tuvl ship --format archive`) instead of packaging the project. |
+| `--prod` |  |  | Deploy the project to production: the signed bundle (or archive) the platform takes, as `tuvl deploy` did before development sandboxes. Without it, the working folder goes to the project's development sandbox. --archive and --bundle imply it. |
+| `--region` | TEXT |  | For a development deploy on a platform with several regions: the region of the sandbox. |
+| `--archive` | FILE |  | Deploy this archive (made by `tuvl ship --format archive`) to production instead of packaging the project. |
 | `--bundle` | FILE |  | Deploy this bundle (a .tuvlpkg encrypted to this cloud's key, such as the one a waiting deploy kept) instead of packaging the project. |
 | `--sign-key` | TEXT |  | For a cloud that takes bundles: sign the bundle with this Ed25519 private key (a file holding base64, or env:NAME). Default: TUVL_BUNDLE_SIGN_KEY. |
 | `--url` | TEXT |  | The cloud to deploy to (default: $TUVL_CLOUD_URL, then https://cloud.tuvl.io). |
