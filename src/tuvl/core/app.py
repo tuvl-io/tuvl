@@ -18,7 +18,7 @@ from tuvl.core.api.system_router import router as system_router
 from tuvl.core.auth.federation import admin_router as federation_admin_router
 from tuvl.core.auth.federation import router as federation_router
 from tuvl.core.auth.roles_router import roles_router
-from tuvl.core.auth.router import iam_router
+from tuvl.core.auth.router import bootstrap_router, iam_router
 from tuvl.core.auth.router import router as auth_router
 from tuvl.core.body_limit import BodyLimitMiddleware
 from tuvl.core.bootstrap import run_pre_flight
@@ -251,9 +251,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await sync_model_versions()
 
     # Roles from `kind: RoleSeed` and the TUVL_BOOTSTRAP_ADMIN_* administrator, once per database.
-    from tuvl.core.auth.seed import seed_iam_at_boot
+    from tuvl.core.auth.seed import seed_iam_at_boot, warn_at_boot_if_nobody_can_sign_in
 
     await seed_iam_at_boot()
+    await warn_at_boot_if_nobody_can_sign_in()
 
     # A module of a central tuvl IAM sends it the roles it can be given there, without waiting on it.
     from tuvl.core.oidc.connector import publish_at_boot, tuvl_providers
@@ -410,6 +411,7 @@ def create_app(*, bundle: Any = None) -> FastAPI:
         ("auth", auth_router),
         ("auth", federation_router),
         ("iam", iam_router),
+        *((("iam", bootstrap_router),) if dev_mode else ()),
         ("iam", federation_admin_router),
         ("roles", roles_router),
         ("admin", admin_router),

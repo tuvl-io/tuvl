@@ -147,7 +147,8 @@ def test_production_does_not_mount_iam_administration_or_bootstrap(tmp_path):
 
 def test_the_iam_group_can_be_exposed_on_purpose(tmp_path):
     seen = _probe(tmp_path, TUVL_API_EXPOSE="auth,iam")
-    assert seen["bootstrap"] != 404 and seen["iam_users"] != 404
+    assert seen["iam_users"] != 404
+    assert seen["bootstrap"] == 404  # the one-time setup route is never served in production
 
 
 def test_the_documentation_lists_no_system_route_when_it_is_on(tmp_path):

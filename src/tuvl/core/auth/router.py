@@ -1,7 +1,8 @@
 """tuvl IAM router — authentication and user/role administration.
 
 Covers the standard OAuth2 password flow (POST /auth/token), superadmin
-bootstrap (POST /auth/bootstrap) and full user/role CRUD under /auth/admin/*.
+bootstrap (POST /auth/bootstrap, served by a development server only) and full
+user/role CRUD under /auth/admin/*.
 Federated login (Google, GitHub, Microsoft) and federation-provider admin live
 in :mod:`tuvl.core.auth.federation`.
 """
@@ -40,10 +41,15 @@ from tuvl.core.logger import logger
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
-#: IAM administration: first-admin bootstrap and user/role CRUD (federation-provider admin joins it from
+#: IAM administration: user/role CRUD (federation-provider admin joins it from
 #: ``federation.admin_router``). Mounted as its own API group (``iam``) that a production server leaves
 #: out by default; production IAM is run in the cluster with ``tuvl iam``. Login, refresh and logout stay on ``router``.
 iam_router = APIRouter(prefix="/auth", tags=["iam"])
+
+#: The one-time setup route asks for no token, so it has a router of its own that only a development
+#: server mounts. A production server makes its first administrator with ``TUVL_BOOTSTRAP_ADMIN_*`` or
+#: ``tuvl iam reset-admin``.
+bootstrap_router = APIRouter(prefix="/auth", tags=["iam"])
 
 
 class TokenResponse(BaseModel):
@@ -216,7 +222,7 @@ IamSession = Annotated[AsyncSession, Depends(_get_iam_session)]
 AdminUser = Annotated[TokenUser, Depends(require_scope("iam:admin"))]
 
 
-@iam_router.post(
+@bootstrap_router.post(
     "/bootstrap",
     response_model=TokenResponse,
     summary="Create first superadmin user (one-time setup)",
