@@ -118,6 +118,15 @@ release below is the current one.
   semicolon, a space, a line break) stops the start. **Read before upgrading:** an application that another site shows
   in a frame today stops being shown until its parents are named. (ISS-0393)
 
+### Added
+
+- **A federation provider can ask for the account chooser.** Google signs in the account the browser already uses
+  without asking, so after a sign-out the same account came back and a person with two accounts could not change.
+  `prompt: select_account` in the `spec` of a `FederationProvider` file sends `prompt=select_account` in the
+  authorization request; `login` and `consent` are accepted too, and any other value refuses the file and is an error
+  in `tuvl lint project`. Without the field the request is what it was. See
+  [Federation providers](docs/auth.md#5-federation-providers). (TUVL-FR-0002)
+
 ### Fixed
 
 - **Eight of the engine's variables are in the catalogue.** `TUVL_LOGIN_IP_FAILURES`, `TUVL_OAUTH_STATE_COOKIE`,
