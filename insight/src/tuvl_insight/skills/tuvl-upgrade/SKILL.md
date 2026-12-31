@@ -90,7 +90,7 @@ A missing folder is fine (no finding). Client code (the UI, other services) is r
 
 | Finding | What changed | Do |
 |---|---|---|
-| [iam-api] | `/auth/bootstrap` and `/auth/admin/*` are the `iam` group, off in production | `tuvl iam` inside the deployment, or `iam` in `spec.api.expose` (keep `auth`) |
+| [iam-api] | `/auth/admin/*` is the `iam` group, off in production (for `/auth/bootstrap` see [bootstrap]) | `tuvl iam` inside the deployment, or `iam` in `spec.api.expose` (keep `auth`) |
 | [imports] | tooling moved from `tuvl.<name>` to `tuvl_insight.<name>` | change the import |
 | `secure: true` in `models/` | secure fields are left out of CRUD answers without `<model>:read_secure` | grant that scope to roles that must read them |
 | clients | `PATCH` with `null` clears a field; a JSON body over 1 MiB is `413`; `runs:read` reads every run of its tenant; sign-in answers `429` after wrong passwords | send only changed fields; review who holds `runs:read`; show `Retry-After` |
@@ -149,8 +149,9 @@ New and optional: `tuvl ship --format bundle`, a central IAM (`TUVL_OIDC_ISSUER`
 
 ## 4. Database and deployment (the person's go, backup first)
 
-- Made at start, nothing to do: the `tuvl_system_oidc_*` tables and `email_verified` on users; the database role
-  needs the right to create them.
+- Made at start, nothing to do: the `tuvl_system_oidc_*` tables and `email_verified` on users, and from 2.3 the
+  directory tables (`tuvl_system_iam_directories`, `tuvl_system_oidc_client_directories`), the invitations table and
+  the new columns on users and on a provider's role table; the database role needs the right to create them.
 - [tenant]: before deploying 2.2 or later the person applies `tuvl generate rls -o rls.sql` with `psql`, and the app connects as
   a role that is neither superuser nor `BYPASSRLS`; `tuvl verify rls` checks both. When a release adds a model, the
   first start creates its table and stops: apply the SQL again and start again.

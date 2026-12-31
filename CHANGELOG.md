@@ -55,9 +55,9 @@ client release with this one.
 
 **Read before upgrading**
 
-Run the check with the new tuvl: `uvx --from "tuvl[standard]==2.3.0" tuvl upgrade project --to 2.3.0 --check` reports
-which of the points below apply to the project, with the file and line (the lint warning, the last point, is shown by
-`tuvl lint project` itself).
+Run the check with the new tuvl: `uvx --from "tuvl[standard]==2.3.0" tuvl upgrade project --to 2.3.0 --check` reports,
+with the file and line, the points below that can be read from the project's files. It does not check `tzdata` or the
+signing key, and the lint warning, the last point, is shown by `tuvl lint project` itself.
 
 - **From 2.2.0:** the list of [2.3.0-beta.1](#230-beta1--2026-12-11) applies (run `tuvl generate lock` once; a file
   over 5 MiB under `agents/` stops `tuvl ship --format bundle`; `tzdata` is a new dependency; a bundle deploy needs your

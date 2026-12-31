@@ -141,7 +141,6 @@ model providers and blob storage (S3, Azure, GCS, local) are part of `tuvl` and 
   `tuvl generate code`, `tuvl run tests` and `tuvl serve mcp` on a bare install.
 - **`tuvl deploy` sends the working folder to the project's development sandbox; `tuvl deploy --prod` deploys to production.** Before this
   change plain `tuvl deploy` deployed to production: to get exactly that, add `--prod` (`--archive FILE` and `--bundle FILE` imply it), in scripts and CI too.
-  Everything described below this bullet, up to the next one, is the production deploy.
 - `tuvl deploy` (development): asks the platform what it accepts and, when it offers development sandboxes, packs the folder as it is, without
   `tuvl ship`'s checks, and sends it; a platform without them stops the command before anything is packed or sent (exit 2) and says to use `--prod`.
   What goes up is every file of the folder except what git ignores (git is asked when the folder is a repository, otherwise the `.gitignore` files are read),
