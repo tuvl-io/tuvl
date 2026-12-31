@@ -10,6 +10,17 @@ release below is the current one.
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- **`tuvl upgrade project --to 2.3.0` finds a `tuvl deploy` call that a script makes through a variable** (TUVL-BUG-0001).
+  The point `deploy-prod` looked for the words `tuvl deploy` only, so a script with `$TUVL deploy --set-hostname "$NAME"` was
+  told that nothing applies, and the person met the refusal at the next deploy. A call through a variable is now reported
+  when the variable's name holds `tuvl`, or when the call has an option that only `tuvl deploy` has (`--set-hostname`,
+  `--check-dns`, `--ui-only`, `--sign-key`, `--token-stdin`, `--no-admin`). The `tuvl-upgrade` skill's search does the same and
+  also looks in `deploy/`.
+
 ## [2.3.0] — 2026-12-31
 
 **The 2.3 release: a host can run a signed bundle with its own resources, CI sends a release to a host's version

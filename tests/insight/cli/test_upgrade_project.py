@@ -369,6 +369,17 @@ def test_deploys_that_do_not_say_prod(sample: Path, tmp_path: Path) -> None:
                 "tuvl deploy --logout\n"
             ),
             "Makefile": "live:\n\ttuvl deploy --allow-dirty\nsafe:\n\ttuvl deploy --prod\n",
+            # the CLI named by a variable; another tool's `deploy` is left alone
+            "deploy/cloud.sh": (
+                'TUVL="${TUVL:-uvx --from tuvl==2.2.0 tuvl}"\n'
+                '$TUVL deploy --archive "$ARCHIVE"\n'
+                '$TUVL deploy --set-hostname "$NAME"\n'
+                '"${TUVL_DEPLOY}" deploy --ui-only\n'
+                "$cli deploy --check-dns --set-hostname app.example.com\n"
+                "$KUBECTL deploy web --hostname app.example.com\n"
+                "$TUVL deploy --prod --ui-only\n"
+                "$FLY deploy && $tuvl deploy --plan small\n"
+            ),
         },
     )
     finding = _items_2_3(project)["deploy-prod"]
@@ -377,6 +388,10 @@ def test_deploys_that_do_not_say_prod(sample: Path, tmp_path: Path) -> None:
         (".github/workflows/deploy.yml", 4),
         (".gitlab-ci.yml", 3),
         ("Makefile", 2),
+        ("deploy/cloud.sh", 3),
+        ("deploy/cloud.sh", 4),
+        ("deploy/cloud.sh", 5),
+        ("deploy/cloud.sh", 8),
         ("scripts/deploy.sh", 8),
         ("scripts/deploy.sh", 10),
         ("scripts/deploy.sh", 11),

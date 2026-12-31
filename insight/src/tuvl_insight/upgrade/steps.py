@@ -685,6 +685,12 @@ def check_roles_manage(project: Project) -> Finding:
 #: One `tuvl deploy` call with its arguments, up to the next command on the line (`2>&1` is no end).
 _DEPLOY_CALL = re.compile(r"\btuvl\s+deploy(?![\w-])(?:>&|[^;&|])*")
 _DEPLOY_NAMED = re.compile(r"(?<![\w-])--(?:prod|archive|bundle|login|logout)(?![\w-])")
+#: The same call through a variable (`$TUVL deploy`, `"${TUVL_DEPLOY}" deploy`). Another tool has a `deploy` too, so it
+#: counts only when the variable's name holds `tuvl` or the call has an option that only `tuvl deploy` has.
+_DEPLOY_BY_VARIABLE = re.compile(r"\"?\$\{?(?P<name>\w+)\}?\"?\s+deploy(?![\w-])(?:>&|[^;&|])*")
+_DEPLOY_OWN = re.compile(
+    r"(?<![\w-])--(?:set-hostname|check-dns|ui-only|sign-key|token-stdin|no-admin)(?![\w-])"
+)
 _COMMENT = re.compile(r"(?:^|\s)#.*$")
 
 
@@ -708,6 +714,11 @@ def check_deploy_without_prod(project: Project) -> Finding:
     for path in [*ci_files(project), *script_files(project)]:
         for number, line in _command_lines(path):
             calls = [m.group(0) for m in _DEPLOY_CALL.finditer(line)]
+            calls += [
+                m.group(0)
+                for m in _DEPLOY_BY_VARIABLE.finditer(line)
+                if "tuvl" in m["name"].lower() or _DEPLOY_OWN.search(m.group(0))
+            ]
             if any(not _DEPLOY_NAMED.search(call) for call in calls):
                 out.append(Evidence(project.rel(path), number, line[:160]))
     return _found(out, "without --prod it now goes to the project's development sandbox")
