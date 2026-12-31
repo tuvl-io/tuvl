@@ -789,10 +789,10 @@ def check_federation_enabled(project: Project) -> Finding:
 
 
 def check_agent_resources(project: Project) -> Finding:
-    from tuvl.bundle.collector import MAX_RESOURCE_BYTES, _resource_files
+    from tuvl.bundle.collector import MAX_RESOURCE_BYTES, resource_files
 
     out = []
-    for rel in _resource_files(project.root, project.root / "agents", []):
+    for rel in resource_files(project.root, project.root / "agents", []):
         size = (project.root / rel).stat().st_size
         if size > MAX_RESOURCE_BYTES:
             out.append(Evidence(rel, 0, f"{size / 1024 / 1024:.1f} MiB"))
