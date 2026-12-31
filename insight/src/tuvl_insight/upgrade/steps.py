@@ -7,7 +7,7 @@ cannot tell with evidence, and what to do. ``auto`` steps are applied by ``tuvl 
 the developer or their coding agent (``--agent``); ``person`` steps belong to a person: a database,
 a host, an approval, an environment.
 
-The items follow CHANGELOG.md's "Read before upgrading" lists of 2.1.0, 2.1.1 and 2.2.0.
+The items follow CHANGELOG.md's "Read before upgrading" lists of 2.1.0, 2.1.1, 2.2.0 and 2.3.0.
 """
 
 from __future__ import annotations
@@ -676,6 +676,125 @@ def check_roles_manage(project: Project) -> Finding:
     return _found(out, "roles given in the database are not visible here: `tuvl iam roles list`")
 
 
+# ── 2.3.0 ────────────────────────────────────────────────────────────────────────────────────
+
+#: One `tuvl deploy` call with its arguments, up to the next command on the line (`2>&1` is no end).
+_DEPLOY_CALL = re.compile(r"\btuvl\s+deploy(?![\w-])(?:>&|[^;&|])*")
+_DEPLOY_NAMED = re.compile(r"(?<![\w-])--(?:prod|archive|bundle|login|logout)(?![\w-])")
+_COMMENT = re.compile(r"(?:^|\s)#.*$")
+
+
+def _command_lines(path: Path) -> Iterator[tuple[int, str]]:
+    """Each line without its comment, a line ending in a backslash joined with the ones after it."""
+    start = 0
+    parts: list[str] = []
+    for number, raw in file_line(path, re.compile("")):
+        line = _COMMENT.sub("", raw).strip()
+        start = start if parts else number
+        parts.append(line.removesuffix("\\").strip())
+        if not line.endswith("\\"):
+            yield start, " ".join(parts)
+            parts = []
+    if parts:
+        yield start, " ".join(parts)
+
+
+def check_deploy_without_prod(project: Project) -> Finding:
+    out = []
+    for path in [*ci_files(project), *script_files(project)]:
+        for number, line in _command_lines(path):
+            calls = [m.group(0) for m in _DEPLOY_CALL.finditer(line)]
+            if any(not _DEPLOY_NAMED.search(call) for call in calls):
+                out.append(Evidence(project.rel(path), number, line[:160]))
+    return _found(out, "without --prod it now goes to the project's development sandbox")
+
+
+_BOOTSTRAP_ROUTE = re.compile(r"/auth/bootstrap\b")
+_TEXT_SUFFIXES = frozenset(
+    {".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".vue", ".svelte", ".html"}
+    | {".yaml", ".yml", ".json", ".toml", ".tf", ".md", ".txt", ".http"}
+)
+
+
+def check_bootstrap_route(project: Project) -> Finding:
+    paths = {*ci_files(project), *script_files(project)}
+    for path in project.walk():
+        # `tuvl generate ui-spec` writes ui/specs/ and names the route there itself
+        if project.rel(path).startswith("ui/specs/") or not path.is_file():
+            continue
+        if path.suffix in _TEXT_SUFFIXES or path.name.startswith(("Dockerfile", "Containerfile")):
+            paths.add(path)
+    out = [
+        Evidence(project.rel(path), n, line[:160])
+        for path in sorted(paths)
+        for n, line in file_line(path, _BOOTSTRAP_ROUTE)
+    ]
+    return _found(
+        out, "a development server still serves the route; a production server never does"
+    )
+
+
+def check_ui_framing(project: Project) -> Finding:
+    from tuvl.bundle import ui
+    from tuvl.core.envconfig import load_manifest
+
+    name = "TUVL_UI_FRAME_ANCESTORS"
+    folder = ui.configured(project.root)
+    if folder is None:
+        return Finding("not_applies", "config.yaml names no web UI (spec.ui.dir)")
+    named = re.compile(rf"\b{name}\b")
+    for env in (".env.example", ".env"):
+        if any(True for _ in file_line(project.root / env, named)):
+            return Finding("not_applies", f"{name} is in {env}")
+    if name in load_manifest(project.root):
+        return Finding("not_applies", f"an EnvConfig declares {name}")
+    text = f"spec.ui.dir: {folder}"
+    evidence = next(
+        (d.evidence("ui:", "dir", text=text) for d in project.docs if d.path == "config.yaml"),
+        Evidence("config.yaml", 0, text),
+    )
+    return Finding("applies", "only an application that another site shows in a frame", [evidence])
+
+
+_ENABLED = re.compile(r"""["']?enabled["']?\s*:""")
+
+
+def check_federation_enabled(project: Project) -> Finding:
+    from tuvl.core.auth.federation_loader import enabled_problem
+
+    out = []
+    for doc in project.kind("FederationProvider"):
+        if "enabled" not in doc.data:
+            continue
+        value = doc.data["enabled"]
+        why = ""
+        if enabled_problem(value, as_written=True):
+            why = "the file no longer loads"
+        elif isinstance(value, str) and "${" in value:
+            why = "was on whatever the variable said; it is now read, and must give true or false"
+        elif isinstance(value, str) and value.strip().lower() == "false":
+            why = "was on (text, not a boolean); it is now off"
+        if why:
+            line = next(
+                (n for n, s in enumerate(doc.text.splitlines(), doc.start) if _ENABLED.match(s)),
+                doc.start,
+            )
+            shown = "empty" if value is None else repr(value)
+            out.append(Evidence(doc.path, line, f"{doc.name}: enabled is {shown}: {why}"))
+    return _found(out)
+
+
+def check_agent_resources(project: Project) -> Finding:
+    from tuvl.bundle.collector import MAX_RESOURCE_BYTES, _resource_files
+
+    out = []
+    for rel in _resource_files(project.root, project.root / "agents", []):
+        size = (project.root / rel).stat().st_size
+        if size > MAX_RESOURCE_BYTES:
+            out.append(Evidence(rel, 0, f"{size / 1024 / 1024:.1f} MiB"))
+    return _found(out, "`tuvl ship --format bundle` stops on these with resource_too_large")
+
+
 # ── the list ──────────────────────────────────────────────────────────────────────────────────
 
 STEPS: tuple[Step, ...] = (
@@ -909,6 +1028,52 @@ STEPS: tuple[Step, ...] = (
         "person",
         check_roles_manage,
         "Put each such person in the roles they look after (`tuvl iam roles add-user <role> <email>`).",
+    ),
+    Step(
+        "deploy-prod",
+        "2.3.0",
+        "`tuvl deploy` without --prod no longer deploys to production",
+        "edit",
+        check_deploy_without_prod,
+        "Add `--prod` to each one that means production (before 2.3 every one did); --archive and "
+        "--bundle imply it.",
+    ),
+    Step(
+        "federation-enabled",
+        "2.3.0",
+        "Federation providers whose `enabled` is not true or false",
+        "edit",
+        check_federation_enabled,
+        "Write `enabled: true` or `enabled: false`, or `${VAR:false}` where each deployment decides; "
+        "a file with any other value is refused.",
+    ),
+    Step(
+        "agent-resources",
+        "2.3.0",
+        "Files under agents/ over 5 MiB",
+        "edit",
+        check_agent_resources,
+        "Move each file out of agents/ (a Storage, or a download at start) and change the agent that "
+        "reads it.",
+    ),
+    Step(
+        "bootstrap-route",
+        "2.3.0",
+        "Calls to /auth/bootstrap, which a production server never serves",
+        "person",
+        check_bootstrap_route,
+        "Make the first administrator of a production server with TUVL_BOOTSTRAP_ADMIN_EMAIL and "
+        "TUVL_BOOTSTRAP_ADMIN_PASSWORD (or TUVL_BOOTSTRAP_ADMIN_PASSWORD_FILE) at the first start, or "
+        "with `tuvl iam reset-admin <email>`. A server that has an administrator needs nothing.",
+    ),
+    Step(
+        "ui-framing",
+        "2.3.0",
+        "The web UI can no longer be shown in a frame of another site",
+        "person",
+        check_ui_framing,
+        "If another site shows this application in a frame, set TUVL_UI_FRAME_ANCESTORS where it is "
+        "deployed to that site's origin (comma-separated, scheme://host[:port]); otherwise nothing.",
     ),
 )
 
