@@ -318,6 +318,34 @@ def test_the_2_3_items_are_checked_from_2_2_and_a_new_project_has_none(
     assert not ITEMS_2_3 & set(by_id(check(project, "2.2.1")[1]))
 
 
+@pytest.mark.parametrize(
+    ("current", "target", "told"),
+    [
+        ("2.2.0", "2.3.0", ITEMS_2_3),
+        ("2.3.0b7", "2.3.0", {"deploy-prod", "bootstrap-route", "ui-framing"}),
+        ("2.3.0", "2.3.0", set()),
+        ("2.2.0", "2.3.0b7", {"federation-enabled", "agent-resources"}),
+    ],
+)
+def test_a_beta_is_told_what_came_with_the_final_release(
+    sample: Path, tmp_path: Path, current: str, target: str, told: set[str]
+) -> None:
+    project = make(sample, tmp_path, current)
+    _write(
+        project,
+        {
+            "scripts/live.sh": "tuvl deploy\ncurl -X POST https://app.example.com/auth/bootstrap\n",
+            "config.yaml": "kind: ProjectConfig\nspec:\n  ui:\n    dir: ui\n",
+            "federation/google.yaml": "kind: FederationProvider\nmetadata:\n  name: google\n"
+            "enabled: 1\nspec:\n  provider: google\n",
+            "agents/big.ttf": "x" * (5 * 1024 * 1024 + 1),
+        },
+    )
+    found = by_id(check(project, target)[1])
+    assert {k for k in ITEMS_2_3 & set(found) if found[k]["status"] == "applies"} == told
+    assert ITEMS_2_3 & set(found) == told
+
+
 def test_deploys_that_do_not_say_prod(sample: Path, tmp_path: Path) -> None:
     project = make(sample, tmp_path, "2.2.0")
     _write(

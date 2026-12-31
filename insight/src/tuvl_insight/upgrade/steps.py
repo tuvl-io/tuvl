@@ -63,12 +63,16 @@ class Step:
     check: Callable[[Project], Finding]
     action: str
     fix: str = ""
+    #: no pre-release of ``since`` had the change, so a project on one of them is still before it
+    final_only: bool = False
 
     def in_range(self, current: Version | None, target: Version) -> bool:
         """Whether an upgrade from *current* to *target* crosses this item (always when unknown)."""
         if not self.since:
             return True
         since = Version(self.since)
+        if self.final_only:
+            return target >= since and (current is None or current < since)
         if Version(target.base_version) < since:
             return False
         return current is None or Version(current.base_version) < since
@@ -1037,6 +1041,7 @@ STEPS: tuple[Step, ...] = (
         check_deploy_without_prod,
         "Add `--prod` to each one that means production (before 2.3 every one did); --archive and "
         "--bundle imply it.",
+        final_only=True,
     ),
     Step(
         "federation-enabled",
@@ -1065,6 +1070,7 @@ STEPS: tuple[Step, ...] = (
         "Make the first administrator of a production server with TUVL_BOOTSTRAP_ADMIN_EMAIL and "
         "TUVL_BOOTSTRAP_ADMIN_PASSWORD (or TUVL_BOOTSTRAP_ADMIN_PASSWORD_FILE) at the first start, or "
         "with `tuvl iam reset-admin <email>`. A server that has an administrator needs nothing.",
+        final_only=True,
     ),
     Step(
         "ui-framing",
@@ -1074,6 +1080,7 @@ STEPS: tuple[Step, ...] = (
         check_ui_framing,
         "If another site shows this application in a frame, set TUVL_UI_FRAME_ANCESTORS where it is "
         "deployed to that site's origin (comma-separated, scheme://host[:port]); otherwise nothing.",
+        final_only=True,
     ),
 )
 

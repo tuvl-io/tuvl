@@ -75,8 +75,9 @@ A missing folder is fine (no finding). Client code (the UI, other services) is r
    dev = ["tuvl[standard]>=2.3.0"]
    ```
    A pin written with `==` stays `==`. A project on a 2.3.0 beta moves its own `tuvl-insight` line (such as
-   `>=2.3.0b7`) to `2.3.0` as well, and reads §3 itself: the command counts a beta as 2.3 and skips these points. Delete `prerelease = "allow"` under `[tool.uv]` and the gone extras `codegen`, `test`, `tui`,
-   `review`, `pdf`. Then `uv lock -P tuvl -P tuvl-insight`, `uv sync`; `uv run tuvl --version` shows `2.3.0`.
+   `>=2.3.0b7`) to `2.3.0` as well; from a beta the command reports the three points that came with the
+   final release ([deploy], [bootstrap], [frame]), the others were already in effect there.
+   Delete `prerelease = "allow"` under `[tool.uv]` and the gone extras `codegen`, `test`, `tui`, `review`, `pdf`. Then `uv lock -P tuvl -P tuvl-insight`, `uv sync`; `uv run tuvl --version` shows `2.3.0`.
 4. `tuvl update skills --diff`, then `tuvl update skills`; from here read the project's copy of this skill.
 5. `tuvl generate lock`, once in every project (the automatic group does it): `tuvl.lock` records the tuvl version, so `tuvl verify lock` reports V024
    until it is regenerated. With [artifacts] their hashes change too.

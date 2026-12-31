@@ -88,8 +88,8 @@ uvx --from "tuvl[standard]==2.3.0" tuvl upgrade project --to 2.3.0 --check
 ```
 
 It checks one item per change between the two versions (the "Read before upgrading" lists of the
-changelog) and reports each as applies, does not apply or cannot tell, with the file and line, in
-three groups:
+changelog; from a beta of the target, only what came with the final release) and reports each
+as applies, does not apply or cannot tell, with the file and line, in three groups:
 
 - **Automatic**: the `tuvl` / `tuvl-insight` pins in `pyproject.toml` (released together; the removed
   extras become `standard`; a pre-release target adds `tuvl-insight` beside `tuvl[standard]`), `uv lock`
