@@ -8,6 +8,7 @@ from __future__ import annotations
 import html
 import ipaddress
 import logging
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
@@ -43,6 +44,32 @@ def _is_this_machine(request: Request) -> bool:
         return False
 
 
+_HEADER_NAME = re.compile(r"[A-Za-z0-9-]{1,64}")
+
+
+def _trusted_subject_header() -> str | None:
+    """The configured header name when the feature can act: dev mode, a valid name. Else ``None``.
+
+    A bad name is reported without being echoed."""
+    from tuvl.core.config import settings
+
+    name = settings.tuvl_dev_trusted_subject_header
+    if not name or not settings.tuvl_dev_mode:
+        return None
+    if not _HEADER_NAME.fullmatch(name):
+        logger.warning(
+            "TUVL_DEV_TRUSTED_SUBJECT_HEADER is not a header name (1 to 64 letters, digits and dashes): "
+            "the setting is ignored."
+        )
+        return None
+    return name
+
+
+def _carries_subject(request: Request, header: str) -> bool:
+    values = request.headers.getlist(header)
+    return bool(values) and all(value.strip() for value in values)
+
+
 def mount(app: FastAPI) -> None:
     """Mount the Insight router and pre-compiled static UI onto *app*."""
     from fastapi.responses import FileResponse, JSONResponse
@@ -50,6 +77,14 @@ def mount(app: FastAPI) -> None:
 
     assets_dir = _STATIC_DIR / "assets"
     index_file = _STATIC_DIR / "index.html"
+    subject_header = _trusted_subject_header()
+    if subject_header:
+        logger.warning(
+            "Every request that carries the header %s is trusted with the development key at /insight "
+            "(when auto login is on). Use this only behind a front that removes the header from incoming "
+            "requests and sets it itself after its own sign-in check.",
+            subject_header,
+        )
 
     if index_file.exists():
         if assets_dir.exists():
@@ -70,8 +105,11 @@ def mount(app: FastAPI) -> None:
                 content = index_file.read_text(encoding="utf-8")
 
                 # Inject the dev key only when auto-login is requested via the CLI, and only for a
-                # browser on this machine: anyone else pastes the key.
-                if os.environ.get("TUVL_DEV_AUTO_LOGIN") == "1" and _is_this_machine(request):
+                # browser on this machine or one a trusted front has signed in: anyone else pastes the key.
+                if os.environ.get("TUVL_DEV_AUTO_LOGIN") == "1" and (
+                    _is_this_machine(request)
+                    or (subject_header and _carries_subject(request, subject_header))
+                ):
                     key = html.escape(settings.tuvl_dev_api_key or "", quote=True)
                     meta_tag = f'<meta name="tuvl-dev-key" content="{key}">'
                     if "<head>" in content:

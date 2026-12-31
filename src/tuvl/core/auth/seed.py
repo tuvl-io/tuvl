@@ -246,3 +246,36 @@ async def seed_iam_at_boot() -> SeedResult | None:
             "TUVL_BOOTSTRAP_ADMIN_* apply to a fresh database only",
         )
     return result
+
+
+NO_ADMINISTRATOR_WARNING = (
+    "No user exists and TUVL_BOOTSTRAP_ADMIN_EMAIL and TUVL_BOOTSTRAP_ADMIN_PASSWORD are not set, "
+    "so nobody can sign in: set both and restart, or run `tuvl iam reset-admin` where the database is."
+)
+
+
+async def warn_if_nobody_can_sign_in(session: AsyncSession) -> bool:
+    """Log the one-sentence warning when there is no user and no administrator in the environment."""
+    email, password = read_admin_from_env()
+    if email and password:
+        return False
+    if (await session.exec(select(IAMUser).limit(1))).first() is not None:
+        return False
+    logger.warning("iam.no_administrator", note=NO_ADMINISTRATOR_WARNING)
+    return True
+
+
+async def warn_at_boot_if_nobody_can_sign_in() -> bool:
+    """The check on the primary datasource, for a production server that exposes ``iam``."""
+    from tuvl.core.config import settings
+    from tuvl.core.datasources import postgres
+    from tuvl.core.system_config import exposed_api_groups
+
+    if settings.tuvl_dev_mode or "iam" not in exposed_api_groups():
+        return False
+    if postgres._PRIMARY_DS not in postgres._sessions_rw:
+        return False
+    warned = False
+    async for session in postgres.get_primary_rw_session():
+        warned = await warn_if_nobody_can_sign_in(session)
+    return warned

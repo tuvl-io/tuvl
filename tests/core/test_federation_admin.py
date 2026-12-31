@@ -54,6 +54,14 @@ async def test_an_environment_reference_is_a_valid_secret(folder, monkeypatch) -
     assert FEDERATION_REGISTRY["acme"]["spec"]["client_secret"] == "from-env"
 
 
+async def test_a_prompt_survives_an_edit(folder) -> None:
+    await iam_service.save_federation_provider("acme", doc(prompt="select_account"))
+    edited = await iam_service.get_federation_provider("acme")
+    edited["spec"]["client_id"] = "renamed"
+    await iam_service.save_federation_provider("acme", edited)
+    assert FEDERATION_REGISTRY["acme"]["spec"]["prompt"] == "select_account"
+
+
 async def test_the_masked_secret_keeps_the_one_stored(folder) -> None:
     await iam_service.save_federation_provider("acme", doc())
     edited = await iam_service.get_federation_provider("acme")  # what an admin UI holds
@@ -98,6 +106,8 @@ def broken(**change: Any) -> dict[str, Any]:
         (broken(spec__allowed_users=["someone"]), "allowed_users"),
         (broken(spec__allowed_domains="example.com"), "allowed_domains"),
         (broken(spec__pkce="yes"), "pkce"),
+        (broken(spec__prompt="chooser"), "prompt must be one of"),
+        (broken(spec__prompt=["login"]), "prompt must be one of"),
         (broken(spec__provider="custom"), "auth_url is required for provider: custom"),
         (broken(spec__provider="tuvl"), "issuer"),
         (broken(spec__provider="tuvl", spec__issuer="iam.example.com"), "issuer"),

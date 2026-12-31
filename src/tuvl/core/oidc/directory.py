@@ -379,7 +379,15 @@ async def create_person(
                 raise DirectoryError(409, "this address is taken") from None
         else:
             for role in wanted:
-                db.add(OIDCUserAppRole(user_id=user.id, client_id=client.client_id, role=role))
+                db.add(
+                    OIDCUserAppRole(
+                        user_id=user.id,
+                        client_id=client.client_id,
+                        role=role,
+                        given_by=service.giver("client", client.client_id),
+                        given_at=service.now(),
+                    )
+                )
             invitation = _new_invitation(db, user.id, client.client_id, ttl_hours)
             await db.commit()
             logger.info(
@@ -484,7 +492,9 @@ async def give_role(db: AsyncSession, client: OIDCClient, user_id: uuid.UUID, ro
     _own_role(client, role)
     user = await visible(db, client, user_id)
     try:
-        given = await service.assign_app_role(db, user.id, client.client_id, role)
+        given = await service.assign_app_role(
+            db, user.id, client.client_id, role, given_by=service.giver("client", client.client_id)
+        )
     except LookupError as exc:
         raise DirectoryError(409, str(exc)) from exc
     logger.info(

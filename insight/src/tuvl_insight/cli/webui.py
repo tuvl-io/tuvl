@@ -1,4 +1,4 @@
-"""Package a project's web UI (a folder of static files) for ``tuvl deploy``.
+"""Package a project's web UI (a folder of static files) for ``tuvl deploy --prod``.
 
 The cloud serves the files as they are, to anyone, so the archive is made carefully: only regular files, nothing hidden (so no ``.env`` or ``.git``), none of
 the development helpers a UI folder usually holds (``serve.py``, ``tests``, ``specs``, ``node_modules``), the same bytes for the same files, and ``index.html``

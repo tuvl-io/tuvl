@@ -1,6 +1,6 @@
 ---
 name: tuvl-ship
-description: "Prepare a tuvl project for production: lock, the CI gate, tuvl ship and the extras an image installs, IAM on a fresh database, EnvConfig, probes and tuvl deploy."
+description: "Prepare a tuvl project for production: lock, the CI gate, tuvl ship and the extras an image installs, IAM on a fresh database, EnvConfig, probes and tuvl deploy --prod."
 ---
 # Shipping
 
@@ -68,8 +68,10 @@ runs the same gate and writes `dist/<name>-<version>.tuvlpkg`: the runtime contr
 - A browser app on another origin is blocked unless `spec.api.cors_origins` lists its origin. `.tuvl/system.yaml` goes into the image, so origins written there ship with it;
   `TUVL_CORS_ORIGINS` in the chart's `env:` overrides them per environment. Nothing is allowed by default.
 - A production server mounts only what it needs: no Insight or dev routes, and the OpenAPI pages and admin routes are off unless exposed.
-  The IAM admin API (`/auth/bootstrap`, `/auth/admin/*`) is the `iam` group and is off: manage users and roles with `tuvl iam` inside the
+  The IAM admin API (`/auth/admin/*`) is the `iam` group and is off: manage users and roles with `tuvl iam` inside the
   deployment, or add the group to `spec.api.expose` / `TUVL_API_EXPOSE` (the list replaces the default, so keep `auth`).
+  `POST /auth/bootstrap` is never mounted in production, even with `iam` exposed: make the first administrator with
+  `TUVL_BOOTSTRAP_ADMIN_EMAIL` and `TUVL_BOOTSTRAP_ADMIN_PASSWORD`, or `tuvl iam reset-admin`.
 - A central tuvl IAM (2.2.0+, `docs/sso.md`) needs `TUVL_OIDC_ISSUER` (its public https address), `TUVL_OIDC_RSA_KEY`
   (`tuvl generate key --type oidc-rsa`) and each `OIDCClient` secret in the cluster Secret, and runs single-tenant. An app that signs in
   through one (`provider: tuvl`) needs its client secret, `TUVL_OAUTH_BASE_URL` and `TUVL_OAUTH_UI_REDIRECT_URL`; keep
@@ -88,14 +90,14 @@ runs the same gate and writes `dist/<name>-<version>.tuvlpkg`: the runtime contr
 - `/api/artifacts` with `artifacts:write` uploads prose only (prompt, steering, skill); a guardrail, judge, rules, hook or MCP
   server takes `iam:admin`, and nothing replaces an artifact that ships with the project or a pack (`409`).
 - A `roles:manage` holder without `iam:admin` changes only roles they hold themselves.
-- `tuvl deploy` ships the project as an archive and deploys it to a tuvl cloud (cloud.tuvl.io by default) with a client token
+- `tuvl deploy --prod` ships the project as an archive (or a signed bundle) and deploys it to production on a tuvl cloud (cloud.tuvl.io by default) with a client token; plain `tuvl deploy` sends the working folder to a development sandbox instead, and stops with exit 2, before packing anything, on a platform that has none
   (`TUVL_CLIENT_TOKEN`, standard input or `tuvl deploy --login`; never an argument). The backend is served at `api.<name>`; a `ui/` folder with an `index.html`
   is deployed too, on `<name>` (`--ui FOLDER`, `--no-ui`, `--ui-only`). To run it yourself instead, deploy the chart
   that ship writes with `helm`.
-- From tuvl 2.1.1, `tuvl deploy` run by a coding agent, or with no terminal outside CI, exits 3 and prints
+- From tuvl 2.1.1, `tuvl deploy --prod` (and a plain `tuvl deploy`) run by a coding agent, or with no terminal outside CI, exits 3 and prints
   `tuvl approve deploy <digest>`. A person runs that in their own terminal; relay the line and wait. Never set `CI` or
   change the shell's variables to get past it, and never set `TUVL_AGENT_APPROVALS` or edit `agent_approvals` in
-  `.tuvl/agent.yaml`: only the person hands the deploy approval to an agent, and then `tuvl deploy` goes straight through.
+  `.tuvl/agent.yaml`: only the person hands the deploy approval to an agent, and then both go straight through.
 - `tuvl publish` (from 2.3) sends a signed bundle to a host's version store and deploys nothing, for a release tag's CI:
   a publish key in `TUVL_PUBLISH_TOKEN`, the host in `TUVL_CLOUD_URL`, the host's bundle key in `--encrypt-to` and
   `--recipient-key-id`. A tag must be `v<version>` of `pyproject.toml`, or with `--version-from-tag` the tag is the version

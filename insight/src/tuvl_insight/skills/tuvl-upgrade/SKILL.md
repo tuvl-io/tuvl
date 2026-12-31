@@ -1,23 +1,23 @@
 ---
 name: tuvl-upgrade
-description: "Bring a tuvl project and its deployment from 2.0.x, 2.1.0 or 2.1.1 to 2.2: find what it uses, pin both packages, the changes of every version passed, database steps, verify, roll back."
+description: "Bring a tuvl project and its deployment from 2.0.x, 2.1.x or 2.2.x to 2.3: find what it uses, pin both packages, the changes of every version passed, database steps, verify, roll back."
 ---
 
-# Upgrading a project to tuvl 2.2
+# Upgrading a project to tuvl 2.3
 
 `tuvl-install` moves the tool on this machine; this skill moves a project and its deployment. Work on a branch
-(`git switch -c upgrade/tuvl-2.2`). Reading and checking run freely. Changing pins, installing, deploying and
+(`git switch -c upgrade/tuvl-2.3`). Reading and checking run freely. Changing pins, installing, deploying and
 changing a database each wait for the person's go (stop format in `tuvl-agent`); `tuvl approve spec` and
 `tuvl upgrade self` are theirs to run in their own terminal. The full lists are in `CHANGELOG.md` under
 "Read before upgrading from …" for each version passed.
 
 ## 1. Where the project stands (read-only)
 
-Start with the command, run with the tuvl you are moving to (it reads the engine the project pins, so a 2.2 CLI
-checks a project still on 2.1.0):
+Start with the command, run with the tuvl you are moving to (it reads the engine the project pins, so a 2.3 CLI
+checks a project still on 2.2.0):
 
 ```bash
-uvx --from "tuvl[standard]==2.2.0" tuvl upgrade project --to 2.2.0 --check   # or --json
+uvx --from "tuvl[standard]==2.3.0" tuvl upgrade project --to 2.3.0 --check   # or --json
 ```
 
 It reports every point below that applies, with the file and line, as automatic, a file edit, or for a person.
@@ -53,27 +53,33 @@ grep -rn --include='*.yaml' 'roles:manage' .                            # [roles
 grep -rnE 'tuvl (approve|deploy|ship|generate code)|/dev/specs/' .github/ scripts/ Makefile   # [scripts]
 grep -rnE '/auth/(admin|bootstrap)' ui/ scripts/                        # [iam-api] from 2.0.x
 grep -rnE '^(from|import) tuvl\.(spec|specgen|taskrun|codegen|coding_agents|skills|review|audit|uispec|tui|devmcp|devtelemetry|testing|gitflow|gitutil|shipgate|shiparchive|validate|lock)\b' agents/ tests/ scripts/   # [imports] from 2.0.x
+grep -rnE 'tuvl deploy' .github/ .gitlab-ci.yml scripts/ Makefile       # [deploy] without --prod
+grep -rn --exclude-dir=specs '/auth/bootstrap' .github/ scripts/ docs/ deploy/ ui/ agents/   # [bootstrap]
+grep -n -A3 '^  ui:' config.yaml; grep -n TUVL_UI_FRAME_ANCESTORS .env.example   # [frame] a UI and no such name
+grep -rn '^enabled:' federation/                                        # [enabled] not true or false
+find agents -type f -size +5M ! -name '*.py'                            # [large]
 ```
 
 A missing folder is fine (no finding). Client code (the UI, other services) is read by hand for [crud], [abort] and [iam-api].
 
-## 2. Pin 2.2.0 (the person's go)
+## 2. Pin 2.3.0 (the person's go)
 
-1. Before the first 2.2 start against a database that matters, the person backs it up (`pg_dump -Fc`).
-2. The tool: on 2.1.1 or later the person runs `tuvl upgrade self --to 2.2.0` (`tuvl upgrade self --to 2.2.0 --check`
-   shows the plan); older: `uv tool install --force "tuvl[standard]==2.2.0"`. Undo: the same with the old version.
+1. Before the first 2.3 start against a database that matters, the person backs it up (`pg_dump -Fc`).
+2. The tool: on 2.1.1 or later the person runs `tuvl upgrade self --to 2.3.0` (`tuvl upgrade self --to 2.3.0 --check`
+   shows the plan); older: `uv tool install --force "tuvl[standard]==2.3.0"`. Undo: the same with the old version.
 3. The project: `tuvl` and `tuvl-insight` release together, and the `standard` extra pins the matching
    `tuvl-insight`. In `pyproject.toml`:
    ```toml
-   dependencies = ["tuvl>=2.2.0"]                           # keep extras it had: "tuvl[mcp]>=2.2.0"
+   dependencies = ["tuvl>=2.3.0"]                           # keep extras it had: "tuvl[mcp]>=2.3.0"
    [dependency-groups]
-   dev = ["tuvl[standard]>=2.2.0"]
+   dev = ["tuvl[standard]>=2.3.0"]
    ```
-   A pin written with `==` stays `==`. A project on the 2.2.0 beta moves its own `tuvl-insight==2.2.0b1` line to
-   `2.2.0` as well. Delete `prerelease = "allow"` under `[tool.uv]` and the gone extras `codegen`, `test`, `tui`,
-   `review`, `pdf`. Then `uv lock -P tuvl -P tuvl-insight`, `uv sync`; `uv run tuvl --version` shows `2.2.0`.
+   A pin written with `==` stays `==`. A project on a 2.3.0 beta moves its own `tuvl-insight` line (such as
+   `>=2.3.0b7`) to `2.3.0` as well; from a beta the command reports the three points that came with the
+   final release ([deploy], [bootstrap], [frame]), the others were already in effect there.
+   Delete `prerelease = "allow"` under `[tool.uv]` and the gone extras `codegen`, `test`, `tui`, `review`, `pdf`. Then `uv lock -P tuvl -P tuvl-insight`, `uv sync`; `uv run tuvl --version` shows `2.3.0`.
 4. `tuvl update skills --diff`, then `tuvl update skills`; from here read the project's copy of this skill.
-5. `tuvl generate lock`, in every project: `tuvl.lock` records the tuvl version, so `tuvl verify lock` reports V024
+5. `tuvl generate lock`, once in every project (the automatic group does it): `tuvl.lock` records the tuvl version, so `tuvl verify lock` reports V024
    until it is regenerated. With [artifacts] their hashes change too.
 6. A kept `deploy/Dockerfile` still installs the old version, and `tuvl ship` keeps it. Regenerate it with
    `tuvl ship --no-image --force` (rewrites `deploy/` and `.dockerignore`) and put your own edits back from `git diff`.
@@ -84,7 +90,7 @@ A missing folder is fine (no finding). Client code (the UI, other services) is r
 
 | Finding | What changed | Do |
 |---|---|---|
-| [iam-api] | `/auth/bootstrap` and `/auth/admin/*` are the `iam` group, off in production | `tuvl iam` inside the deployment, or `iam` in `spec.api.expose` (keep `auth`) |
+| [iam-api] | `/auth/admin/*` is the `iam` group, off in production (for `/auth/bootstrap` see [bootstrap]) | `tuvl iam` inside the deployment, or `iam` in `spec.api.expose` (keep `auth`) |
 | [imports] | tooling moved from `tuvl.<name>` to `tuvl_insight.<name>` | change the import |
 | `secure: true` in `models/` | secure fields are left out of CRUD answers without `<model>:read_secure` | grant that scope to roles that must read them |
 | clients | `PATCH` with `null` clears a field; a JSON body over 1 MiB is `413`; `runs:read` reads every run of its tenant; sign-in answers `429` after wrong passwords | send only changed fields; review who holds `runs:read`; show `Retry-After` |
@@ -96,7 +102,7 @@ A missing folder is fine (no finding). Client code (the UI, other services) is r
 
 | Finding | What changed | Do |
 |---|---|---|
-| [scripts] with `tuvl deploy` | without a terminal and outside CI (`CI=true`, `GITHUB_ACTIONS=true`) a deploy exits 3 and waits for `tuvl approve deploy` | a person approves each such deploy |
+| [scripts] with `tuvl deploy --prod` | without a terminal and outside CI (`CI=true`, `GITHUB_ACTIONS=true`) a deploy exits 3 and waits for `tuvl approve deploy` | a person approves each such deploy |
 | `cryptography` pinned in `pyproject.toml` | needs `>=50.0.0` | lift the pin |
 
 **2.1.1 → 2.2**
@@ -128,19 +134,31 @@ A missing folder is fine (no finding). Client code (the UI, other services) is r
 | coding agents | agents and Insight jobs get a chosen environment | variables an agent needs go under a prefix listed in `docs/coding-agents.md` |
 | log queries | `postgres.engine.building` has one `where` field | query `where` |
 
+**2.2 → 2.3**
+
+| Finding | What changed | Do |
+|---|---|---|
+| [deploy] | plain `tuvl deploy` goes to the project's development sandbox, no longer to production | add `--prod` where production is meant; `--archive` and `--bundle` imply it, `--login` and `--logout` need nothing |
+| [bootstrap] | a production server never serves `POST /auth/bootstrap`, even with `iam` exposed | the person sets `TUVL_BOOTSTRAP_ADMIN_EMAIL` with `TUVL_BOOTSTRAP_ADMIN_PASSWORD` (or `…_PASSWORD_FILE`) for the first start, or runs `tuvl iam reset-admin <email>`; nothing when an administrator exists |
+| [frame] | the web UI of a bundle is refused in a frame of another site | only if one shows it: the person sets `TUVL_UI_FRAME_ANCESTORS` to that site's origin (`scheme://host[:port]`, comma-separated) |
+| [enabled] | a `FederationProvider` loads only when `enabled` is `true` or `false`, also as text or from `${VAR:false}`; before, everything but the boolean `false` meant on, `"false"` too | write what is meant |
+| [large] | `tuvl ship --format bundle` packs the non-Python files under `agents/` and stops on one over 5 MiB (`resource_too_large`) | keep large files out of `agents/` |
+| OpenID provider (`kind: OIDCClient` or `TUVL_OIDC_ISSUER`) | `tuvl lint project` warns about a workflow any signed-in person may start, and `--strict` counts it: the gate can turn red | `required_scope` or `required_group` in each workflow's `metadata`; the person says who may start it |
+
 New and optional: `tuvl ship --format bundle`, a central IAM (`TUVL_OIDC_ISSUER`) and `provider: tuvl` (see `tuvl-ship`).
 
 ## 4. Database and deployment (the person's go, backup first)
 
-- Made at start, nothing to do: the `tuvl_system_oidc_*` tables and `email_verified` on users; the database role
-  needs the right to create them.
-- [tenant]: before deploying 2.2 the person applies `tuvl generate rls -o rls.sql` with `psql`, and the app connects as
+- Made at start, nothing to do: the `tuvl_system_oidc_*` tables and `email_verified` on users, and from 2.3 the
+  directory tables (`tuvl_system_iam_directories`, `tuvl_system_oidc_client_directories`), the invitations table and
+  the new columns on users and on a provider's role table; the database role needs the right to create them.
+- [tenant]: before deploying 2.2 or later the person applies `tuvl generate rls -o rls.sql` with `psql`, and the app connects as
   a role that is neither superuser nor `BYPASSRLS`; `tuvl verify rls` checks both. When a release adds a model, the
   first start creates its table and stops: apply the SQL again and start again.
-- [columns]: start 2.2 (staging first). The log has one `models.column_type.differs` per column, with a `hint` such
+- [columns]: start the new version (staging first). The log has one `models.column_type.differs` per column, with a `hint` such
   as `ALTER TABLE "ledger_entries" ALTER COLUMN "views" TYPE BIGINT`. Run each in a maintenance window: it rewrites
   the table under an exclusive lock. Until then the app runs on the old types.
-- Deploy after §5 passes: `tuvl ship`, or `tuvl deploy` (it waits for `tuvl approve deploy`).
+- Deploy after §5 passes: `tuvl ship`, or `tuvl deploy --prod` (it waits for `tuvl approve deploy`; plain `tuvl deploy` only tries the working folder in a development sandbox).
 
 ## 5. Verify
 
@@ -165,6 +183,6 @@ the file or setting. Report what passed and what waits for the person.
 ## 6. Roll back
 
 - Code and pins: revert the upgrade commits (`pyproject.toml`, `uv.lock`, `tuvl.lock`, `deploy/`, specs, skills) and
-  `uv sync`; the tool: `uv tool install --force "tuvl[standard]==<old>"`. Approvals made under 2.2 go with the revert.
+  `uv sync`; the tool: `uv tool install --force "tuvl[standard]==<old>"`. Approvals made since go with the revert.
 - Database: 2.1 ignores the new tables and the `email_verified` column (it has a default). After an
   `ALTER … TYPE` or applied RLS policies, the way back is the backup from §2.

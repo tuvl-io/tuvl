@@ -470,7 +470,8 @@ async def _project_state(project: Path, *, run_tests: bool) -> ProjectState:
         test_names=set(TESTS),
     )
     for issue in result.issues:
-        state.add_issue(issue.severity, issue.file, issue.message)
+        if issue.severity != "note":
+            state.add_issue(issue.severity, issue.file, issue.message)
     try:
         current = lock.read(project)
         fresh = lock.build(lock.inventory(dict(WORKFLOWS), TESTS.values()))

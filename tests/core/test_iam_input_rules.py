@@ -95,6 +95,7 @@ def rest(engine, monkeypatch):
     app = FastAPI()
     app.include_router(auth_router.router)
     app.include_router(auth_router.iam_router)
+    app.include_router(auth_router.bootstrap_router)
 
     async def call(method: str, path: str, **kwargs):
         headers = {

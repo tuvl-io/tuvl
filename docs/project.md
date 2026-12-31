@@ -80,16 +80,16 @@ installed, never in a production install. There is no account and no sign-in; se
 `tuvl upgrade project --to VERSION` brings a project to a newer tuvl. The CLI and the project's engine
 are separate installs: the command reads the engine the project pins (`uv.lock` first, then `.venv`,
 then the lowest version `pyproject.toml` allows) and says so when it cannot tell. Run it with the tuvl
-you are moving to, so it knows that version's upgrade items. A project on 2.1.0, checked against
-2.2.0:
+you are moving to, so it knows that version's upgrade items. A project on 2.2.0, checked against
+2.3.0:
 
 ```bash
-uvx --from "tuvl[standard]==2.2.0" tuvl upgrade project --to 2.2.0 --check
+uvx --from "tuvl[standard]==2.3.0" tuvl upgrade project --to 2.3.0 --check
 ```
 
 It checks one item per change between the two versions (the "Read before upgrading" lists of the
-changelog) and reports each as applies, does not apply or cannot tell, with the file and line, in
-three groups:
+changelog; from a beta of the target, only what came with the final release) and reports each
+as applies, does not apply or cannot tell, with the file and line, in three groups:
 
 - **Automatic**: the `tuvl` / `tuvl-insight` pins in `pyproject.toml` (released together; the removed
   extras become `standard`; a pre-release target adds `tuvl-insight` beside `tuvl[standard]`), `uv lock`
@@ -99,14 +99,16 @@ three groups:
   `deploy/Dockerfile` kept from an older `tuvl ship` (regenerate it with `tuvl ship --no-image --force`),
   documents under `deploy/` or `data/`, `deploy/Dockerfile.dockerignore`, symbolic links in shipped
   folders, guardrail keywords the engine refuses, http tool URLs built from values, Tests that expect
-  `source: shadow`, scripts that approve specs.
+  `source: shadow`, scripts that approve specs, scripts and CI that run `tuvl deploy` without `--prod`,
+  a `FederationProvider` whose `enabled` is not `true` or `false`, files over 5 MiB under `agents/`.
 - **For a person**, printed and never done: `ALTER TABLE` for `bigint` and `numeric` columns, local
   store roots outside `./data/`, specs to approve again, row-level security in multi-tenant mode,
-  `roles:manage` holders, `token_env` in `.tuvl/dev-telemetry.yaml`.
+  `roles:manage` holders, `token_env` in `.tuvl/dev-telemetry.yaml`, calls to `/auth/bootstrap` (a production
+  server never serves it), a web UI that another site may show in a frame (`TUVL_UI_FRAME_ANCESTORS`).
 
 Without `--check` it shows the plan, asks (or `--yes`), and applies the automatic group only; it
 refuses a git working tree with uncommitted changes unless `--allow-dirty`, so the upgrade is one diff
-to review (a branch such as `upgrade/tuvl-2.2.0` is a good place). The automatic steps that need the
+to review (a branch such as `upgrade/tuvl-2.3.0` is a good place). The automatic steps that need the
 new engine, and the verification after them (`tuvl lint project`, `tuvl lint spec`,
 `tuvl verify lock --no-mcp`, `tuvl run tests`, all offline), run as `uv run tuvl …` in the project's
 own environment after `uv sync`; without `uv` and a `uv.lock` the command prints them instead. It never

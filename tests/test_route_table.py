@@ -66,6 +66,7 @@ DEV = {
 }
 DEV_WITHOUT_INSIGHT = {**DEV, "TUVL_TEST_HIDE_INSIGHT": "1"}
 PRODUCTION = {"TUVL_ENV": "production", "TUVL_SIGNING_KEY": "k" * 40}
+PRODUCTION_WITH_IAM = {**PRODUCTION, "TUVL_API_EXPOSE": "auth,iam"}
 
 
 def _routes(mode: dict[str, str], cwd: Path) -> dict[str, str | None]:
@@ -85,6 +86,7 @@ def _routes(mode: dict[str, str], cwd: Path) -> dict[str, str | None]:
         pytest.param("dev", DEV, marks=pytest.mark.requires_insight),
         ("dev_without_insight", DEV_WITHOUT_INSIGHT),
         ("production", PRODUCTION),
+        ("production_iam", PRODUCTION_WITH_IAM),
     ],
 )
 def test_the_route_table_is_unchanged(name: str, mode: dict[str, str], tmp_path: Path) -> None:
@@ -99,3 +101,9 @@ def test_the_route_table_is_unchanged(name: str, mode: dict[str, str], tmp_path:
     )
     moved = {k: (expected[k], current[k]) for k in expected if expected[k] != current[k]}
     assert not moved, f"a different handler now answers: {moved}"
+
+
+def test_a_production_server_that_exposes_iam_serves_no_setup_route(tmp_path: Path) -> None:
+    current = _routes(PRODUCTION_WITH_IAM, tmp_path)
+    assert "GET /auth/admin/users" in current
+    assert not [route for route in current if route.endswith("/auth/bootstrap")]

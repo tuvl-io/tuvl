@@ -42,7 +42,7 @@ workflows and answer their approvals. Route every request through skill `tuvl-ag
 
 Installing or upgrading software, deploying, publishing, signing a bundle, tagging, merging and touching shared servers each wait for
 the person: show what you found, the exact command, what it changes and how to undo it, then stop. tuvl enforces the
-same from your shell: `tuvl approve …` and `tuvl upgrade self` refuse to run there, and `tuvl deploy` waits for
+same from your shell: `tuvl approve …` and `tuvl upgrade self` refuse to run there, and `tuvl deploy --prod` (like a plain `tuvl deploy`, which goes to a development sandbox) waits for
 `tuvl approve deploy <digest>`. Print the line for the person to run in their own terminal. From tuvl 2.2.0 a person may
 hand the spec and deploy approvals to you (`TUVL_AGENT_APPROVALS` in their shell, or `agent_approvals` in
 `.tuvl/agent.yaml`); then those commands run. When they have not, never set that variable or edit that file yourself.
@@ -52,7 +52,7 @@ hand the spec and deploy approvals to you (`TUVL_AGENT_APPROVALS` in their shell
 |---|---|
 | `tuvl-agent` | **always first** — which route a request takes, which skills to read, when it is done, what waits for the person |
 | `tuvl-install` | checking the machine, installing or upgrading tuvl |
-| `tuvl-upgrade` | moving this project and its deployment from an older tuvl to 2.2: pins, the changes per version, database steps |
+| `tuvl-upgrade` | moving this project and its deployment from an older tuvl to 2.3: pins, the changes per version, database steps |
 | `tuvl-spec` | writing or changing `specs/<name>.md` |
 | `tuvl-plan` | writing and maintaining the task list from a checked spec |
 | `tuvl-task-loop` | **always** — the core loop for implementing tasks |

@@ -118,7 +118,7 @@ spec:
 ```
 
 `tuvl ship --format bundle --ui DIR` takes another folder (relative to the project) and `--no-ui` leaves the UI
-out. The folder ships as it is, with no build step, and the same files `tuvl deploy` would send: every regular file
+out. The folder ships as it is, with no build step, and the same files `tuvl deploy --prod` would send: every regular file
 except hidden files, links, `serve.py` (the dev proxy), `tests/`, `specs/`, `node_modules/`, `__pycache__/` and
 `Thumbs.db`. In the payload the files sit under `ui/`, whatever the folder is called; they are hashed in
 `file_hashes`, count toward the 2000-file and 50 MiB limits like any file (ship checks both before it writes), text
@@ -145,11 +145,23 @@ A bundle app serves the UI on the API's own origin, so the page calls the API wi
 - a path that is no file is `index.html` when the request asks for `text/html` (a page the browser opens), and the
   engine's 404 otherwise, always under the segments listed above;
 - each file goes out with the content type of its extension (an unknown one is `application/octet-stream`),
-  `X-Content-Type-Options: nosniff`, `Cache-Control: no-cache` and its sha256 as `ETag`, so a browser revalidates
-  and gets a 304 for a file it holds;
+  `X-Content-Type-Options: nosniff`, `Cache-Control: no-cache`, its sha256 as `ETag` (so a browser revalidates
+  and gets a 304 for a file it holds) and the framing headers below;
 - at start the engine logs `ui.file.shadowed` for each UI file a route answers instead.
 
 `TUVL_SERVE_UI=false` turns this off, for a host that serves the files itself (from `ui_dir`).
+
+**Framing.** Every file the engine serves from the UI, the 304 answers included, carries `X-Frame-Options: DENY` and
+`Content-Security-Policy: frame-ancestors 'none'`, so no other site can show the UI in a frame. An application that is
+meant to be embedded names the parents that may frame it in `TUVL_UI_FRAME_ANCESTORS`, comma-separated origins
+(`https://portal.example.com,https://admin.example.com:8443`). Then the files carry `Content-Security-Policy:
+frame-ancestors` followed by exactly those origins, and no `X-Frame-Options` (it cannot name several parents, and a
+browser that reads both obeys the policy). An origin is `http://` or `https://`, a host name or an IPv4 address and
+an optional port, nothing else: no path, wildcard, quote, semicolon, space or control character. A value that breaks
+this stops the start with a message naming the setting, and the values of the headers are built from the checked
+setting only: nothing a request sends changes them. The engine sends no other `Content-Security-Policy` with a UI
+file, so a policy of the application's own (a `<meta http-equiv>` tag in `index.html`, or the host's) still applies
+beside this one. The sign-in pages of an OpenID provider are never framed whatever the setting says.
 
 ## Wire format `tuvl.bundle/v1`
 
@@ -562,7 +574,7 @@ admin@example.com` (also `--decrypt-key`; the key rules are those of `serve app 
 
 ## Deploying to a tuvl cloud
 
-`tuvl deploy` sends a bundle to a cloud whose `GET /client/v1/me` lists `bundle` in `accepts`; a cloud that answers
+`tuvl deploy --prod` sends a bundle to a cloud whose `GET /client/v1/me` lists `bundle` in `accepts` (plain `tuvl deploy` sends the working folder to a development sandbox instead; see [the CLI page](cli.md)); a cloud that answers
 without `accepts` gets the archive, as before. The bundle is built the way `tuvl ship --format bundle` builds it (the same
 gate, in the same process), signed with your key and encrypted to the key the cloud publishes:
 
@@ -570,7 +582,7 @@ gate, in the same process), signed with your key and encrypted to the key the cl
 tuvl generate key --type bundle-sign --write                        # once: ~/.tuvl/keys/bundle-sign.key and .pub
 export TUVL_BUNDLE_SIGN_KEY="$(cat ~/.tuvl/keys/bundle-sign.key)"   # or pass --sign-key FILE
 # register ~/.tuvl/keys/bundle-sign.pub in the cloud's console: Settings, Bundle signing keys
-tuvl deploy
+tuvl deploy --prod
 ```
 
 Without a signing key the deploy stops and prints these steps; it never makes a key. The web UI travels inside the bundle
@@ -587,7 +599,7 @@ bundle leaves your machine: no private key and no secret value.
 | `POST /client/v1/deployments` | the file field `bundle` (the `.tuvlpkg`) in place of `archive`; `plan`, `hostname`, `admin_email` and `admin_envelope` as for an archive; `202` with the job |
 | the job's `result` | `release` and `unset` (names still without a value) are printed when present |
 
-A refusal is `422` with `{"detail": "<message>", "code": "<code>"}`; `tuvl deploy` prints the message, what to do, and
+A refusal is `422` with `{"detail": "<message>", "code": "<code>"}`; `tuvl deploy --prod` prints the message, what to do, and
 exits 1:
 
 | `code` | Also printed |
@@ -598,7 +610,7 @@ exits 1:
 | `cannot-decrypt`, `bad-bundle` | the recipient key id, and how to build the bundle again |
 
 A new project cannot hold secrets before it exists, so for one the cloud registers the project and ends the job as
-failed, naming what is missing; `tuvl deploy` prints that message and exits 1.
+failed, naming what is missing; `tuvl deploy --prod` prints that message and exits 1.
 
 ## Publishing a version
 

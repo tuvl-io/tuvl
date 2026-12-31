@@ -112,6 +112,21 @@ def _user_config_folder(
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "xdg"))
 
 
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_teardown(item: pytest.Item) -> Any:
+    """pytest and pytest-timeout both stop their timers when a test fails, so the teardown of a failed test has
+    none: start one again, that prints the stacks and ends the process."""
+    import faulthandler
+
+    from _pytest.faulthandler import fault_handler_stderr_fd_key
+
+    timeout = float(item.config.getini("faulthandler_timeout") or 0)
+    stderr = item.config.stash.get(fault_handler_stderr_fd_key, None)
+    if timeout > 0 and stderr is not None:
+        faulthandler.dump_traceback_later(timeout, file=stderr, exit=True)
+    return (yield)
+
+
 # ── In-memory session mock ────────────────────────────────────────────────────
 
 
