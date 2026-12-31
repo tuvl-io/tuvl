@@ -315,13 +315,6 @@ def _models_md(models: list[dict[str, Any]]) -> str:
 #: ``tests/insight/uispec`` compares this list with the routers, so a route cannot be added or dropped without it.
 IAM_ROUTES: tuple[tuple[str, str, str, str, bool], ...] = (
     (
-        "POST",
-        "/auth/bootstrap",
-        "`email`, `password`; only while no user exists (`409` after)",
-        "`{access_token}`",
-        False,
-    ),
-    (
         "GET",
         "/auth/admin/users",
         "`limit`, `offset`, `q`, `state`, `client`, `directory`, `role`, `made_by`, `include=app_roles`; `X-Total-Count` with `limit`",
@@ -452,9 +445,11 @@ def _iam_md() -> str:
     ]
     return (
         "\n### Administration routes (group `iam`)\n\n"
-        "Every route here needs the scope `iam:admin` (a `403` without it, a `401` without a token), except "
-        "`POST /auth/bootstrap`, which works once on an empty user table. Only an administrator's UI calls them; "
-        "a signed-in person who is not an administrator reads their own profile and client roles at `GET /auth/me`.\n\n"
+        "Every route here needs the scope `iam:admin` (a `403` without it, a `401` without a token). Only an "
+        "administrator's UI calls them. The first administrator is made at the server's first start "
+        "(`TUVL_BOOTSTRAP_ADMIN_EMAIL`, `TUVL_BOOTSTRAP_ADMIN_PASSWORD`) or with `tuvl iam reset-admin`: "
+        "`POST /auth/bootstrap` exists on a development server only. "
+        "A signed-in person who is not an administrator reads their own profile and client roles at `GET /auth/me`.\n\n"
         + _table(["Call", "Takes", "Answers", "OpenID provider only"], rows)
         + "\n"
         + _IAM_SHAPES
@@ -464,7 +459,7 @@ def _iam_md() -> str:
 
 _GROUP_USE = {
     "auth": "`/auth/*`: sign in, refresh, who am I (`GET /auth/me`: the token's scopes and groups, the profile, and on an OpenID provider the person's own client roles)",
-    "iam": "`/auth/admin/*` and `/auth/bootstrap`: administer users, roles, federation providers and, on an OpenID provider, directories, applications and client roles (`iam:admin`; listed below)",
+    "iam": "`/auth/admin/*`: administer users, roles, federation providers and, on an OpenID provider, directories, applications and client roles (`iam:admin`; listed below)",
     "runs": "`/api/runs/*`, `/api/approvals/*` and `POST /api/workflows/{name}/runs`: start, follow and decide runs",
     "admin": "`/admin/*`: engine administration",
     "artifacts": "`/api/artifacts/*`: artifact list and upload",

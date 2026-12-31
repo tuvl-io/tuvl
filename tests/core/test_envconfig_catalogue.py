@@ -18,6 +18,7 @@ LEFT_OUT = {
     "TUVL_DEV_API_KEY": "set by `tuvl dev`",
     "TUVL_DEV_PORT": "set by `tuvl dev`",
     "TUVL_DEV_EXPOSE_ALL": "dev-only; production mounts only what `TUVL_API_EXPOSE` names",
+    "TUVL_DEV_TRUSTED_SUBJECT_HEADER": "dev-only; set by the front that signs the person in, never by a project",
     "TUVL_TEST_JUDGE": "read by `tuvl run tests` on a developer's machine",
     "TUVL_OAUTH_GOOGLE_CLIENT_ID": "older provider setting; a `FederationProvider` document names its own variables",
     "TUVL_OAUTH_GOOGLE_CLIENT_SECRET": "older provider setting; a `FederationProvider` document names its own variables",

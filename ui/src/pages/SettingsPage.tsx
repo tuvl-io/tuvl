@@ -1016,7 +1016,7 @@ const DEFAULT_API_ACCESS: ApiAccessFormState = {
 
 const PRODUCTION_BASE = ['auth', 'runs']
 const OPTIONAL_GROUPS: { key: string; label: string; hint: string }[] = [
-  { key: 'iam', label: 'iam', hint: '/auth/bootstrap, /auth/admin/* — users, roles, federation; production uses `tuvl iam` instead' },
+  { key: 'iam', label: 'iam', hint: '/auth/admin/* — users, roles, federation; production uses `tuvl iam` instead' },
   { key: 'roles', label: 'roles', hint: '/auth/roles/* — role membership for your own screen (needs roles:manage)' },
   { key: 'admin', label: 'admin', hint: '/admin/* — engine administration' },
   { key: 'artifacts', label: 'artifacts', hint: '/api/artifacts/* — artifact list and upload' },
