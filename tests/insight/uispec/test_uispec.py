@@ -72,6 +72,47 @@ def test_the_surface_follows_the_project_settings(sample_project: Path) -> None:
     assert "workflow routes only" in text
 
 
+def test_the_surface_lists_the_administration_routes_when_iam_is_exposed(
+    sample_project: Path,
+) -> None:
+    before = (sample_project / SPECS_DIR / "README.md").read_text()
+    assert "Administration routes" not in before and "/auth/admin/users" not in before
+    (sample_project / ".tuvl" / "system.yaml").write_text(
+        "kind: SystemConfig\nspec:\n  api:\n    expose: [auth, iam]\n"
+    )
+    assert ui(sample_project).exit_code == 0
+    text = (sample_project / SPECS_DIR / "README.md").read_text()
+    surface = text.split("## Backend surface")[1].split("## Shared behaviour")[0]
+    assert "### Administration routes (group `iam`)" in surface and "`iam:admin`" in surface
+    assert "`GET /auth/admin/users`" in surface and "`include=app_roles`" in surface
+    assert "`GET /auth/admin/oidc/users/{user_id}/role-details`" in surface
+    assert "never holds a password, a hash, a token or a secret" in surface
+
+
+def test_the_listed_administration_routes_are_the_routes_there_are() -> None:
+    from tuvl.core.auth.federation import admin_router as federation_admin_router
+    from tuvl.core.auth.router import iam_router
+    from tuvl.core.oidc.admin import admin_router, directories_router
+    from tuvl_insight.uispec.render import IAM_ROUTES
+
+    real = {
+        (method, route.path)  # type: ignore[attr-defined]
+        for router in (iam_router, federation_admin_router, admin_router, directories_router)
+        for route in router.routes
+        for method in route.methods  # type: ignore[attr-defined]
+    }
+    listed = [(method, path) for method, path, *_ in IAM_ROUTES]
+    assert len(listed) == len(set(listed))
+    assert set(listed) == real
+    provider_only = {(m, p) for m, p, _, _, only in IAM_ROUTES if only}
+    assert provider_only == {
+        (method, route.path)  # type: ignore[attr-defined]
+        for router in (admin_router, directories_router)
+        for route in router.routes
+        for method in route.methods  # type: ignore[attr-defined]
+    }
+
+
 def test_the_surface_says_whether_a_browser_on_another_origin_may_call(
     sample_project: Path,
 ) -> None:

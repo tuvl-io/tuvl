@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 import yaml
 
 from tuvl_insight.cli.commands.validate import ValidateResult, _validate_federation
@@ -68,3 +69,33 @@ def test_unknown_spec_fields_are_a_warning(tmp_path: Path) -> None:
     assert [w.message for w in result.warnings] == [
         "[old] unknown spec field(s): role_mapping — the engine ignores them"
     ]
+
+
+@pytest.mark.parametrize(
+    ("prompt", "errors"),
+    [
+        ("select_account", []),
+        ("${SIGN_IN_PROMPT}", []),
+        ("chooser", ["[g] spec.prompt must be one of login, consent, select_account"]),
+    ],
+)
+def test_a_prompt_is_checked(tmp_path: Path, prompt: str, errors: list[str]) -> None:
+    path = tmp_path / "g.yaml"
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "kind": "FederationProvider",
+                "metadata": {"name": "g"},
+                "spec": {
+                    "provider": "google",
+                    "client_id": "x",
+                    "client_secret": "y",
+                    "prompt": prompt,
+                },
+            }
+        )
+    )
+    result = ValidateResult()
+    _validate_federation([path], tmp_path, result)
+    assert [e.message for e in result.errors] == errors
+    assert not result.warnings

@@ -10,6 +10,197 @@ release below is the current one.
 
 ---
 
+## [2.3.0] — 2026-12-31
+
+**The 2.3 release: a host can run a signed bundle with its own resources, CI sends a release to a host's version
+store, the central sign-in becomes a directory in which applications manage their own people, and `tuvl deploy` gets
+a development deploy.** `tuvl` and `tuvl-insight` release together as `2.3.0`. Everything since `2.2.0` is recorded in
+the seven beta sections below, from [2.3.0-beta.1](#230-beta1--2026-12-11) to
+[2.3.0-beta.7](#230-beta7--2026-12-26); this section is the summary to read before upgrading, and what changed since
+`2.3.0b7`: plain `tuvl deploy` sends the working folder to a development sandbox and `tuvl deploy --prod` is the
+production deploy, a production server no longer serves the one-time setup route, a bundle's web UI is not shown in a
+frame of another site, an OpenID provider tells who holds which client role, and a federation provider can ask for
+the account chooser.
+
+```bash
+uv tool install "tuvl[standard]==2.3.0"           # the CLI and Insight
+pip install "tuvl[standard]==2.3.0"               # or into an environment
+pip install "tuvl==2.3.0"                         # the production engine only
+```
+
+**`@tuvl/client` 2.2.0** stays the current browser client. It works with a 2.3 server unchanged, and there is no
+client release with this one.
+
+**What 2.3 is**
+
+- **Bundles a host can run.** A bundle names every resource the app needs and carries its migrations, the files its
+  code agents read and its web UI. A host supplies the datasources, stores and models at start, re-seals a verified
+  bundle for its own workers, runs `tuvl iam` and `tuvl db migrate` on it without a project folder, sends webhooks
+  through an outbound proxy and asks the app when it may sleep. ([beta.1](#230-beta1--2026-12-11))
+- **Releases from CI.** `tuvl publish` sends a signed bundle to a host's version store without deploying it, a
+  release's version can come from its git tag, and a bundle records the commit and tag it was built from.
+  ([beta.3](#230-beta3--2026-12-21), [beta.7](#230-beta7--2026-12-26))
+- **A central sign-in that applications build on.** A client of the OpenID provider creates, invites and manages its
+  own users, and `require_role` turns away a person who holds none of its roles. An application can show the sign-in
+  form on its own page, an administrator registers applications while the provider runs, and people are split into
+  directories that each application is given access to. ([beta.4](#230-beta4--2026-12-24),
+  [beta.5](#230-beta5--2026-12-24), [beta.6](#230-beta6--2026-12-26))
+- **A development deploy.** On a platform that offers one, `tuvl deploy` sends the working folder to the project's
+  development sandbox. `tuvl deploy --prod` is the production deploy, and `--region` names the region for both.
+  (this release)
+- **Schedules and operations.** Scheduled workflows follow a time zone and can catch up after a late start,
+  `TUVL_TELEMETRY_EXPORTER=none` keeps trace ids in the logs without exporting, `TUVL_REDIS_KEY_PREFIX` sets the start
+  of every key in Redis, and `tuvl check storage` tests the two behaviours that differ between S3-compatible services.
+  ([beta.1](#230-beta1--2026-12-11))
+
+**Read before upgrading**
+
+Run the check with the new tuvl: `uvx --from "tuvl[standard]==2.3.0" tuvl upgrade project --to 2.3.0 --check` reports,
+with the file and line, the points below that can be read from the project's files. It does not check `tzdata` or the
+signing key, and the lint warning, the last point, is shown by `tuvl lint project` itself.
+
+- **From 2.2.0:** the list of [2.3.0-beta.1](#230-beta1--2026-12-11) applies (run `tuvl generate lock` once; a file
+  over 5 MiB under `agents/` stops `tuvl ship --format bundle`; `tzdata` is a new dependency; a bundle deploy needs your
+  signing key), and a `FederationProvider` file whose `enabled` is neither `true` nor `false` no longer loads
+  ([beta.4](#230-beta4--2026-12-24)). Nothing to run for the database: at its first start the engine adds the tables
+  and columns of the central sign-in. Then the four points below.
+- **From 2.2.0 and from every 2.3.0 beta:**
+  - **Plain `tuvl deploy` is a development deploy.** Anything that runs `tuvl deploy` and means production (a CI job,
+    a script, a runbook) must now say `tuvl deploy --prod` (see *Changed*).
+  - **A production server does not serve `POST /auth/bootstrap`.** Make the first administrator with
+    `TUVL_BOOTSTRAP_ADMIN_EMAIL` and `TUVL_BOOTSTRAP_ADMIN_PASSWORD` at the first start, or with
+    `tuvl iam reset-admin <email>`. A server that already has an administrator needs nothing (see *Security*).
+  - **A web UI served from a bundle is not shown in a frame of another site** until `TUVL_UI_FRAME_ANCESTORS` names
+    its parents (see *Changed*).
+  - **On an OpenID provider, `tuvl lint project --strict` can turn red.** A workflow that any signed-in person may
+    start is now a warning: give it a `required_scope` or a `required_group`, or mark it `public` (see *Added*).
+- **The pins and the database:** `tuvl upgrade project --to 2.3.0` moves the pins (a pin written with `==` stays `==`,
+  and a beta's own `tuvl-insight` line moves too), runs `tuvl update skills` and regenerates `tuvl.lock`. Nothing to
+  run for the database from a beta either: an OpenID provider's role table gets `given_by` and `given_at` at the next
+  start.
+
+### Security
+
+- **A production server never serves `POST /auth/bootstrap`.** The one-time setup route makes the first administrator
+  and asks for no token. It was part of the `iam` API group, so a production server that exposed `iam` served it, and
+  until the first administrator existed anyone who reached the server could become administrator. The route now has a
+  router of its own that only a development server mounts (a bundle never runs in development mode); the rest of the
+  `iam` group is unchanged, and so is the development server, which Insight and the browser client use to make the
+  first administrator. A production server that exposes `iam`, has no user and has neither bootstrap variable set now
+  logs one warning at start saying that nobody can sign in and naming the two ways below. **Before upgrading:** an
+  operator who made the first administrator with `POST /auth/bootstrap` on a production server makes it with
+  `TUVL_BOOTSTRAP_ADMIN_EMAIL` and `TUVL_BOOTSTRAP_ADMIN_PASSWORD` (or `TUVL_BOOTSTRAP_ADMIN_PASSWORD_FILE`) at the first
+  start, or with `tuvl iam reset-admin <email>` where the database is reachable. A server that already has an
+  administrator needs nothing. (ISS-0397)
+
+### Added
+
+- **A development deploy.** `tuvl deploy` packs the working folder as it is, as a reproducible `tar.gz` (the same folder
+  gives the same bytes), checks the platform's limits (size, file count, name length) before the upload and prints the
+  largest folders when one is exceeded, uploads it, follows the job and prints the address, the state, the files the
+  platform kept aside because they had changed there, and two notes: the address opens only through a link from the
+  platform's administrator or the team's tool, and only the packages the engine image has are available in the sandbox.
+  Never packed, whatever the options: files git ignores (read from git, or from the `.gitignore` files when git cannot
+  answer), caches and environments, version-control folders, `.tuvl`, `dist`, `build`, environment files and key
+  files, and symbolic links (not followed, listed as skipped). A secret-named file that nothing ignores stops the
+  command and is named. Names that come back from the platform are printed escaped. `--region` names the region of a
+  new sandbox, `--plan` and `--no-follow` apply. A run by an agent, or with no terminal outside CI, waits for a person
+  as the production deploy does (exit 3, `tuvl approve deploy DIGEST`), with the kind `development` inside what is
+  approved: an approval of a development deploy never starts a production deploy, and the other way round.
+  (TUVL-FR-0001)
+- **`tuvl deploy --region NAME`, for both kinds of deploy.** The region of a platform that has several. The project can
+  keep it in `config.yaml` as `spec.deploy.region` (the flag wins over the setting, and `tuvl lint project` checks the
+  setting); with neither, no region is sent and the platform uses its default, so older platforms keep working. A name is
+  lower case letters, digits and hyphens, starts with a letter and has at most 40 characters; another name is refused
+  before anything is sent. A platform that does not know or does not offer the region refuses the deploy with its reason
+  and, when it sends one, the list of regions it offers. The region is part of what an agent's waiting deploy asks a
+  person to approve. (TUVL-FR-0001)
+- **Insight can open behind a front that has signed the person in** (TUVL-FR-0001). The new setting
+  `TUVL_DEV_TRUSTED_SUBJECT_HEADER` names a request header; in development mode, with `--auto-login` on, a request that
+  carries it with a non-empty value gets the Insight index with the key, as a request from the machine itself does.
+  The setting is empty by default, is ignored outside development mode, and an invalid name (1 to 64 letters, digits
+  and dashes) turns it off with a warning at start. The server logs a warning at start when it is on, because it trusts
+  every request that carries the header: use it only behind a front that removes the header from incoming requests.
+  The header's value is never shown or logged. The refusal of development mode in a production environment is
+  unchanged.
+- **A federation provider can ask for the account chooser.** Google signs in the account the browser already uses
+  without asking, so after a sign-out the same account came back and a person with two accounts could not change.
+  `prompt: select_account` in the `spec` of a `FederationProvider` file sends `prompt=select_account` in the
+  authorization request; `login` and `consent` are accepted too, and any other value refuses the file and is an error
+  in `tuvl lint project`. Without the field the request is what it was. See
+  [Federation providers](docs/auth.md#5-federation-providers). (TUVL-FR-0002)
+- **The people list of an OpenID provider filters by the kind of person.** `GET /auth/admin/users` takes `role=<role
+  of the provider>` (the staff: members of that role, disabled or not) and `made_by=<client id>` (the people that client
+  made; `none`: the people no client made), next to `q`, `state`, `client` and `directory`, and `X-Total-Count` counts the
+  filtered list. A `role` that is not a valid role name is a `422`; the route stays behind `iam:admin`. (ISS-0398)
+- **The people list of an OpenID provider can carry each person's client roles.** `GET /auth/admin/users?include=app_roles`
+  adds `app_roles` (`{client_id: [role]}`, directly held or through a role) to every row, from one set of queries for the
+  page and not one request per person. Without `include` the field is `null`; any other `include` value is a `422`.
+  (ISS-0398)
+- **A signed-in person reads their own client roles.** On an OpenID provider `GET /auth/me` gives `app_roles`
+  (`{client_id: [role]}`), read on every call; it needs a valid token and no scope, and answers the caller's own roles
+  only. (ISS-0398)
+- **An OpenID provider records who gave a client role and when.** `GET /auth/admin/oidc/users/{id}/role-details` lists
+  each client role a person holds with `direct`, `carried_by` (the roles of the provider that carry it), `given_by`,
+  `given_by_kind` (`administrator`, `client` or `command_line`) and `given_at`; it needs `iam:admin`. The role table gets
+  the columns `given_by` and `given_at` at the next start (existing rows keep `null`). The answer of
+  `GET /auth/admin/oidc/users/{id}/roles` is unchanged. (ISS-0398)
+- **`tuvl generate ui-spec` lists the administration routes when `iam` is exposed.** The "Backend surface" of
+  `ui/specs/README.md` then holds a table of the routes of the `iam` group (users, roles, federation and, on an OpenID
+  provider, directories, applications and client roles) with what each takes and answers, the scope they need
+  (`iam:admin`) and what a user answer never holds; a test keeps the table equal to the routes there are. (ISS-0398)
+- **`tuvl lint project` warns about a workflow that anyone signed in may start, on an OpenID provider.** On a provider
+  people of every application sign in, and a workflow that names no `required_scope` and no `required_group` (and is
+  not `public`) can be started by any of them through `POST /api/workflows/{name}/runs`. A project is a provider when
+  it holds `OIDCClient` documents or `TUVL_OIDC_ISSUER` is set in the environment or the project's `.env`. The rule
+  for the runs route is unchanged. (ISS-0393)
+- **`tuvl upgrade project` knows what changed in 2.3.** Checked against 2.3.0, a project on 2.2 or older is told, with
+  the file and line where there is one, about each `tuvl deploy` in a CI file or a script that does not say `--prod`,
+  calls to `/auth/bootstrap`, a web UI that names no `TUVL_UI_FRAME_ANCESTORS`, a `FederationProvider` whose `enabled`
+  is refused or now read differently, and files over 5 MiB under `agents/`. A project on a 2.3.0 beta is told about
+  the first three, which came with this release. The `tuvl-upgrade` skill covers 2.2 to 2.3.
+
+### Changed
+
+- **`tuvl deploy` no longer deploys to production by default: it sends the working folder to the project's development
+  sandbox, and `tuvl deploy --prod` does what plain `tuvl deploy` did before.** Anything that runs `tuvl deploy` and
+  means production (a CI job, a script, a runbook) must now say `--prod`; `--archive FILE` and `--bundle FILE` imply it,
+  and `--login` and `--logout` need nothing. Without `--prod` the command first asks the platform what it accepts; a
+  platform that does not list `development` (an older one, or one that has none switched on) stops the command with exit
+  code 2 before anything is packed or sent, and the message says to use `--prod`. Options that only the production
+  deploy reads (`--sign-key`, `--hostname`, `--set-hostname`, `--check-dns`, `--project`, `--ui`, `--no-ui`,
+  `--ui-only`, `--admin-email`, `--no-admin`, `--allow-dirty`, `--allow-incomplete`, `--strict`) are refused in a
+  development deploy with a message that says so. (TUVL-FR-0001)
+- **The web UI a bundle serves can no longer be shown in a frame of another site.** Every UI file now goes out with
+  `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`, 304 answers included. An application
+  that is meant to be embedded names the parents that may frame it in the new `TUVL_UI_FRAME_ANCESTORS`
+  (comma-separated origins, `scheme://host[:port]`): the files then carry a `frame-ancestors` directive listing exactly
+  those origins and no `X-Frame-Options`. A value that is not a list of plain origins (a path, a wildcard, a quote, a
+  semicolon, a space, a line break) stops the start. **Read before upgrading:** an application that another site shows
+  in a frame today stops being shown until its parents are named. (ISS-0393)
+- **`tuvl lint project --strict` no longer fails a project that has no model.** "No ModelDefinition YAML files found
+  anywhere in the project" was a warning, so an untouched `tuvl init` project and any application that needs no table
+  failed the documented gate. It is now a note: it is shown (`NOTE`) and listed under `notes` in `--json`, and
+  `--strict` does not count it. (ISS-0393)
+
+### Fixed
+
+- **Signing out, removing a person or removing an application no longer fails with a server error while the same
+  sign-in is refreshed.** A refresh of a token held the token's row and then needed the session's row, the sign-out
+  held the session's row and then needed the token's, and the database ended the wait with a deadlock: one of the two
+  got an error 500, and a sign-out that failed left the session signed in. The refresh now takes the person's and the
+  session's rows first, so a sign-out waits for a refresh under way and revokes the tokens it issued, and a refresh
+  that meets a sign-out under way is refused. Ending a session and ending every session of a person now delete the
+  codes before they revoke the tokens, as removing an application does, so that these cannot wait for each other
+  either. (ISS-0384)
+- **Eight of the engine's variables are in the catalogue.** `TUVL_LOGIN_IP_FAILURES`, `TUVL_OAUTH_STATE_COOKIE`,
+  `TUVL_SESSION_CACHE_SECONDS`, `TUVL_RUN_RETENTION_DAYS`, `TUVL_WORKER_STALL_SECONDS`, `TUVL_MAX_BODY_BYTES`,
+  `TUVL_EXPOSE_ERRORS` and `TUVL_HTTP_TOOL_MAX_BYTES` were read by the engine and named in the docs, but a project that
+  declared one got V047 and Insight's Environment page showed it without a description. A test now holds the catalogue
+  to the settings: a setting that is not catalogued must be on a named list of what is left out on purpose. (ISS-0393)
+
+---
+
 ## [2.3.0-beta.7] — 2026-12-26
 
 **The seventh beta of 2.3.0: a release's version can come from its git tag, and a bundle records the commit and tag it

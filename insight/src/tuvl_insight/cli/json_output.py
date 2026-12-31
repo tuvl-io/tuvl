@@ -24,12 +24,22 @@ class Issue(_Out):
     message: str
 
 
+class Note(_Out):
+    severity: Literal["note"]
+    file: str
+    line: int | None
+    code: str | None
+    message: str
+
+
 class ValidateReport(_Out):
     """``tuvl lint project --json``"""
 
     valid: bool
     errors: list[Issue]
     warnings: list[Issue]
+    #: Findings that are shown but never fail, not even under ``--strict``.
+    notes: list[Note] = []
     profiles: dict[str, dict[str, Any]]
     #: Models the workflows use: provider, model, env variables, problems, users (V028/V029).
     models: dict[str, dict[str, Any]] = {}

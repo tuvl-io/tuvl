@@ -359,7 +359,7 @@ def is_text(data: bytes) -> bool:
     return True
 
 
-def _resource_files(root: Path, start: Path, skipped: list[str]) -> list[str]:
+def resource_files(root: Path, start: Path, skipped: list[str]) -> list[str]:
     """Regular non-Python files under *start* that are not development files or caches."""
     out = []
     for rel in _walk(root, start, ("",)):
@@ -623,7 +623,7 @@ def collect(
         trees[rel] = _parse(root, rel)
     files.update(_local_helpers(root, trees, out.skipped))
 
-    resources = _resource_files(root, root / "agents", out.skipped)
+    resources = resource_files(root, root / "agents", out.skipped)
     for rel in resources:
         _check_path(root, rel)
         size = (root / rel).stat().st_size

@@ -107,3 +107,15 @@ def test_sentinel_inert_when_dev_mode_off() -> None:
         f"Production-without-dev-mode should boot. "
         f"stdout: {result.stdout!r}, stderr: {result.stderr!r}"
     )
+
+
+def test_sentinel_still_refuses_production_when_a_trusted_subject_header_is_set() -> None:
+    result = _spawn(
+        {
+            "TUVL_ENV": "production",
+            "TUVL_DEV_MODE": "true",
+            "TUVL_ALLOW_DEV_AUTH": "true",
+            "TUVL_DEV_TRUSTED_SUBJECT_HEADER": "X-Authenticated-Subject",
+        }
+    )
+    assert result.returncode == 1

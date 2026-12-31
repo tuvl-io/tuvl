@@ -173,6 +173,13 @@ def _pkce_enabled(provider: str) -> bool:
     return bool(spec["pkce"]) if "pkce" in spec else _provider_type(provider) in _PKCE_BY_DEFAULT
 
 
+def _prompt(provider: str) -> str | None:
+    from tuvl.core.auth.federation_loader import FEDERATION_REGISTRY
+
+    prompt: str | None = (FEDERATION_REGISTRY.get(provider) or {}).get("spec", {}).get("prompt")
+    return prompt
+
+
 def _state_binding(state: str) -> str:
     return hashlib.sha256(state.encode()).hexdigest()
 
@@ -496,6 +503,8 @@ async def oauth_start(
         params["code_challenge_method"] = "S256"
     if payload.get("nonce"):
         params["nonce"] = payload["nonce"]
+    if prompt := _prompt(provider):
+        params["prompt"] = prompt
     qs = urlencode(params, quote_via=quote_plus)
     response = RedirectResponse(url=f"{urls['auth_url']}?{qs}", status_code=302)
     if settings.tuvl_oauth_state_cookie:

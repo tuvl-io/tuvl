@@ -100,7 +100,7 @@ def exposed_api_groups(production: bool | None = None) -> frozenset[str]:
     The dev server mounts all of them (Insight needs them) unless ``spec.api.dev_expose_all`` is
     false, when it follows the production rules. A production server mounts only ``auth`` unless
     ``TUVL_API_EXPOSE`` (comma-separated) or ``spec.api.expose`` (a list) says otherwise, so IAM
-    administration (``iam``: bootstrap, users, roles, federation), artifact storage and the
+    administration (``iam``: users, roles, federation), artifact storage and the
     introspection API are not reachable where nobody asked for them. Production IAM is run with
     ``tuvl iam`` inside the cluster. ``production=True`` answers for a production server whatever
     mode this process runs in.

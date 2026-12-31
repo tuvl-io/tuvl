@@ -8,7 +8,7 @@ import hashlib
 import secrets
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -153,10 +153,11 @@ async def end_session(db: AsyncSession, session_id: str) -> None:
     row = await db.get(OIDCSession, session_id)
     if row is not None and row.ended_at is None:
         row.ended_at = now()
+    # codes before tokens, the order removing an application takes them in
+    await db.exec(delete(OIDCCode).where(col(OIDCCode.session_id) == session_id))
     await db.exec(
         update(OIDCToken).where(col(OIDCToken.session_id) == session_id).values(revoked=True)
     )
-    await db.exec(delete(OIDCCode).where(col(OIDCCode.session_id) == session_id))
     await db.commit()
     logger.info("oidc.session.ended")
 
@@ -196,8 +197,9 @@ async def end_user_sessions(db: AsyncSession, user_id: uuid.UUID) -> None:
         .where(col(OIDCSession.user_id) == user_id, col(OIDCSession.ended_at).is_(None))
         .values(ended_at=now())
     )
-    await db.exec(update(OIDCToken).where(col(OIDCToken.user_id) == user_id).values(revoked=True))
+    # codes before tokens, as in end_session
     await db.exec(delete(OIDCCode).where(col(OIDCCode.user_id) == user_id))
+    await db.exec(update(OIDCToken).where(col(OIDCToken.user_id) == user_id).values(revoked=True))
     logger.info("oidc.session.ended_for_user", user_id=str(user_id))
 
 
@@ -392,6 +394,15 @@ async def _hold_family(db: AsyncSession, family: str) -> None:
     await connection.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": key - (1 << 63)})
 
 
+async def _hold_sign_in(db: AsyncSession, user_id: uuid.UUID, session_id: str) -> None:
+    """Take the person's row and the session's row, the order a sign-out or the removal of the person takes
+    them in, before the refresh claims a token: otherwise it holds that token while it waits for them."""
+    await db.exec(
+        select(IAMUser.id).where(IAMUser.id == user_id).with_for_update(read=True, key_share=True)
+    )
+    await db.exec(select(OIDCSession.id).where(OIDCSession.id == session_id).with_for_update())
+
+
 async def _revoke_family(db: AsyncSession, family: str) -> None:
     await db.exec(update(OIDCToken).where(col(OIDCToken.family) == family).values(revoked=True))
     await db.commit()
@@ -407,10 +418,16 @@ async def refresh_grant(db: AsyncSession, *, client: OIDCClient, refresh_token: 
     await hold(db, client)
     invalid = OAuthError("invalid_grant", "the refresh token is not valid")
     token_hash = digest(refresh_token)
-    named = await db.exec(select(OIDCToken.family).where(col(OIDCToken.token_hash) == token_hash))
-    family_named = named.first()
-    if family_named is not None:
+    named = await db.exec(
+        select(OIDCToken.family, OIDCToken.user_id, OIDCToken.session_id).where(
+            col(OIDCToken.token_hash) == token_hash
+        )
+    )
+    found = named.first()
+    if found is not None:
+        family_named, user_named, session_named = found
         await _hold_family(db, family_named)
+        await _hold_sign_in(db, user_named, session_named)
     row = await db.get(OIDCToken, token_hash, populate_existing=True)
     at = now()
     if row is None or row.kind != "refresh" or row.client_id != client.client_id:
@@ -588,12 +605,45 @@ async def _known_role(db: AsyncSession, client_id: str, role: str) -> None:
         raise LookupError(f"{client_id} has not published a role named {role!r}")
 
 
-async def assign_app_role(db: AsyncSession, user_id: uuid.UUID, client_id: str, role: str) -> bool:
-    """True when the user did not hold it yet."""
+GIVER_KINDS = ("administrator", "client", "command_line")
+
+
+def giver(kind: str, who: str) -> str:
+    """What ``given_by`` stores: who gave a role, with the kind of giver, so an administrator's id and a
+    client's id cannot be mistaken for each other."""
+    if kind not in GIVER_KINDS:
+        raise ValueError(f"unknown giver kind {kind!r}")
+    return f"{kind}:{who}"
+
+
+def split_giver(value: str | None) -> tuple[str | None, str | None]:
+    """``(kind, who)`` of a stored ``given_by``; ``(None, None)`` when it is unknown."""
+    kind, _, who = (value or "").partition(":")
+    return (kind, who) if kind in GIVER_KINDS and who else (None, None)
+
+
+async def assign_app_role(
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    client_id: str,
+    role: str,
+    *,
+    given_by: str | None = None,
+) -> bool:
+    """True when the user did not hold it yet. *given_by* (see :func:`giver`) is recorded with the time;
+    a role already held keeps its first giver."""
     await _known_role(db, client_id, role)
     if await db.get(OIDCUserAppRole, (user_id, client_id, role)) is not None:
         return False
-    db.add(OIDCUserAppRole(user_id=user_id, client_id=client_id, role=role))
+    db.add(
+        OIDCUserAppRole(
+            user_id=user_id,
+            client_id=client_id,
+            role=role,
+            given_by=given_by,
+            given_at=now() if given_by else None,
+        )
+    )
     await db.commit()
     return True
 
@@ -607,19 +657,102 @@ async def revoke_app_role(db: AsyncSession, user_id: uuid.UUID, client_id: str, 
     return True
 
 
+_IN_CHUNK = 5000  # ids per IN (...) list
+
+
+async def app_roles_for_users(
+    db: AsyncSession, user_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, dict[str, list[str]]]:
+    """Per user: client id -> the roles held there, directly or through an active provider role, as
+    :func:`roles_for` answers. Retired roles are left out, and so are users who hold none. A query per few
+    thousand users, not one each."""
+    live = {
+        (client_id, name)
+        for client_id, name in (
+            await db.exec(
+                select(OIDCAppRole.client_id, OIDCAppRole.name).where(
+                    col(OIDCAppRole.retired).is_(False)
+                )
+            )
+        ).all()
+    }
+    held: dict[uuid.UUID, set[tuple[str, str]]] = {}
+    for start in range(0, len(user_ids), _IN_CHUNK):
+        chunk = user_ids[start : start + _IN_CHUNK]
+        direct = await db.exec(
+            select(OIDCUserAppRole.user_id, OIDCUserAppRole.client_id, OIDCUserAppRole.role).where(
+                col(OIDCUserAppRole.user_id).in_(chunk)
+            )
+        )
+        through = await db.exec(
+            select(IAMUserRole.user_id, OIDCRoleGrant.client_id, OIDCRoleGrant.app_role)
+            .join(OIDCRoleGrant, col(OIDCRoleGrant.role_id) == IAMUserRole.role_id)
+            .join(IAMRole, col(IAMRole.id) == IAMUserRole.role_id)
+            .where(col(IAMUserRole.user_id).in_(chunk), col(IAMRole.is_active).is_(True))
+        )
+        for user_id, client_id, role in (*direct.all(), *through.all()):
+            if (client_id, role) in live:
+                held.setdefault(user_id, set()).add((client_id, role))
+    out: dict[uuid.UUID, dict[str, list[str]]] = {}
+    for user_id, pairs in held.items():
+        by_client: dict[str, list[str]] = {}
+        for client_id, role in sorted(pairs):
+            by_client.setdefault(client_id, []).append(role)
+        out[user_id] = by_client
+    return out
+
+
 async def user_app_roles(db: AsyncSession, user_id: uuid.UUID) -> dict[str, list[str]]:
     """Client id -> the roles the user holds there (direct and through provider roles)."""
-    clients = set(
-        (
-            await db.exec(select(OIDCAppRole.client_id).where(col(OIDCAppRole.retired).is_(False)))
+    return (await app_roles_for_users(db, [user_id])).get(user_id, {})
+
+
+@dataclass
+class AppRoleHolding:
+    """One client role a user holds, and how."""
+
+    client_id: str
+    role: str
+    #: held directly (and then ``given_by`` and ``given_at`` say by whom and since when, when known)
+    direct: bool = False
+    #: the active provider roles that carry it
+    carried_by: list[str] = field(default_factory=list)
+    given_by: str | None = None
+    given_at: datetime.datetime | None = None
+
+
+async def app_role_holdings(db: AsyncSession, user_id: uuid.UUID) -> list[AppRoleHolding]:
+    """Every client role the user holds (the ones :func:`user_app_roles` names), each marked as held
+    directly, carried by provider roles, or both."""
+    live = {
+        (client_id, name)
+        for client_id, name in (
+            await db.exec(
+                select(OIDCAppRole.client_id, OIDCAppRole.name).where(
+                    col(OIDCAppRole.retired).is_(False)
+                )
+            )
         ).all()
+    }
+    found: dict[tuple[str, str], AppRoleHolding] = {}
+    direct = await db.exec(select(OIDCUserAppRole).where(OIDCUserAppRole.user_id == user_id))
+    for row in direct.all():
+        if (row.client_id, row.role) in live:
+            found[(row.client_id, row.role)] = AppRoleHolding(
+                row.client_id, row.role, True, [], row.given_by, row.given_at
+            )
+    through = await db.exec(
+        select(OIDCRoleGrant.client_id, OIDCRoleGrant.app_role, IAMRole.name)
+        .join(IAMUserRole, col(IAMUserRole.role_id) == OIDCRoleGrant.role_id)
+        .join(IAMRole, col(IAMRole.id) == OIDCRoleGrant.role_id)
+        .where(IAMUserRole.user_id == user_id, col(IAMRole.is_active).is_(True))
+        .order_by(col(IAMRole.name))
     )
-    out: dict[str, list[str]] = {}
-    for client_id in sorted(clients):
-        roles = await roles_for(db, user_id, client_id)
-        if roles:
-            out[client_id] = roles
-    return out
+    for client_id, app_role, via in through.all():
+        if (client_id, app_role) in live:
+            found.setdefault((client_id, app_role), AppRoleHolding(client_id, app_role))
+            found[(client_id, app_role)].carried_by.append(via)
+    return [found[key] for key in sorted(found)]
 
 
 async def grant_to_role(

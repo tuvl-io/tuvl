@@ -278,6 +278,198 @@ def test_requirements_and_url_parts() -> None:
     ]
 
 
+# ── 2.3.0 ─────────────────────────────────────────────────────────────────────────────────────
+
+
+def _write(project: Path, files: dict[str, str]) -> None:
+    for rel, text in files.items():
+        (project / rel).parent.mkdir(parents=True, exist_ok=True)
+        (project / rel).write_text(text)
+
+
+ITEMS_2_3 = {
+    "deploy-prod",
+    "federation-enabled",
+    "agent-resources",
+    "bootstrap-route",
+    "ui-framing",
+}
+
+
+def _items_2_3(project: Path) -> dict[str, dict[str, Any]]:
+    return {k: v for k, v in by_id(check(project, "2.3.0")[1]).items() if k in ITEMS_2_3}
+
+
+def _lines(finding: dict[str, Any]) -> list[tuple[str, int | None]]:
+    return [(e["path"], e["line"]) for e in finding["evidence"]]
+
+
+def test_the_2_3_items_are_checked_from_2_2_and_a_new_project_has_none(
+    sample: Path, tmp_path: Path
+) -> None:
+    project = make(sample, tmp_path, "2.2.0")
+    found = _items_2_3(project)
+    assert set(found) == ITEMS_2_3
+    assert {v["status"] for v in found.values()} == {"not_applies"}
+    assert {k for k, v in found.items() if v["kind"] == "person"} == {
+        "bootstrap-route",
+        "ui-framing",
+    }
+    assert not ITEMS_2_3 & set(by_id(check(project, "2.2.1")[1]))
+
+
+@pytest.mark.parametrize(
+    ("current", "target", "told"),
+    [
+        ("2.2.0", "2.3.0", ITEMS_2_3),
+        ("2.3.0b7", "2.3.0", {"deploy-prod", "bootstrap-route", "ui-framing"}),
+        ("2.3.0", "2.3.0", set()),
+        ("2.2.0", "2.3.0b7", {"federation-enabled", "agent-resources"}),
+    ],
+)
+def test_a_beta_is_told_what_came_with_the_final_release(
+    sample: Path, tmp_path: Path, current: str, target: str, told: set[str]
+) -> None:
+    project = make(sample, tmp_path, current)
+    _write(
+        project,
+        {
+            "scripts/live.sh": "tuvl deploy\ncurl -X POST https://app.example.com/auth/bootstrap\n",
+            "config.yaml": "kind: ProjectConfig\nspec:\n  ui:\n    dir: ui\n",
+            "federation/google.yaml": "kind: FederationProvider\nmetadata:\n  name: google\n"
+            "enabled: 1\nspec:\n  provider: google\n",
+            "agents/big.ttf": "x" * (5 * 1024 * 1024 + 1),
+        },
+    )
+    found = by_id(check(project, target)[1])
+    assert {k for k in ITEMS_2_3 & set(found) if found[k]["status"] == "applies"} == told
+    assert ITEMS_2_3 & set(found) == told
+
+
+def test_deploys_that_do_not_say_prod(sample: Path, tmp_path: Path) -> None:
+    project = make(sample, tmp_path, "2.2.0")
+    _write(
+        project,
+        {
+            ".github/workflows/deploy.yml": (
+                "jobs:\n  d:\n    steps:\n"
+                "      - run: uv run tuvl deploy --plan small\n"
+                "      - run: uv run tuvl deploy --prod\n"
+            ),
+            ".gitlab-ci.yml": "deploy:\n  script:\n    - tuvl deploy\n",
+            "scripts/deploy.sh": (
+                "# tuvl deploy goes to the cloud\n"
+                "tuvl deploy --login\n"
+                "tuvl deploy --archive app.tar.gz\n"
+                "tuvl deploy --bundle=app.tuvl 2>&1 | tee log\n"
+                "tuvl deploy \\\n  --plan small \\\n  --prod\n"
+                "tuvl deploy \\\n  --plan small\n"
+                "tuvl deploy --login && tuvl deploy 2>&1 | tee log\n"
+                "tuvl deploy  # --prod\n"
+                "tuvl deploy --logout\n"
+            ),
+            "Makefile": "live:\n\ttuvl deploy --allow-dirty\nsafe:\n\ttuvl deploy --prod\n",
+        },
+    )
+    finding = _items_2_3(project)["deploy-prod"]
+    assert finding["status"] == "applies"
+    assert sorted(_lines(finding)) == [
+        (".github/workflows/deploy.yml", 4),
+        (".gitlab-ci.yml", 3),
+        ("Makefile", 2),
+        ("scripts/deploy.sh", 8),
+        ("scripts/deploy.sh", 10),
+        ("scripts/deploy.sh", 11),
+    ]
+
+
+def test_calls_to_the_bootstrap_route(sample: Path, tmp_path: Path) -> None:
+    project = make(sample, tmp_path, "2.2.0")
+    call = "curl -X POST https://app.example.com/auth/bootstrap\n"
+    _write(
+        project,
+        {
+            "scripts/first-admin.sh": call,
+            ".github/workflows/setup.yml": f"steps:\n  - run: {call}",
+            "docs/runbook.md": f"First start:\n\n    {call}",
+            "ui/setup.ts": "fetch('/auth/bootstrap')\n",
+            "ui/specs/README.md": "`POST /auth/bootstrap`\n",  # generated
+            "ui/users.ts": "fetch('/auth/admin/users')\n",
+        },
+    )
+    finding = _items_2_3(project)["bootstrap-route"]
+    assert sorted(_lines(finding)) == [
+        (".github/workflows/setup.yml", 2),
+        ("docs/runbook.md", 3),
+        ("scripts/first-admin.sh", 1),
+        ("ui/setup.ts", 1),
+    ]
+
+
+def test_a_web_ui_that_names_no_frame_ancestors(sample: Path, tmp_path: Path) -> None:
+    project = make(sample, tmp_path, "2.2.0")
+    config = "kind: ProjectConfig\nspec:\n  ui:\n    dir: ui\n"
+    _write(project, {"config.yaml": config})
+    finding = _items_2_3(project)["ui-framing"]
+    assert finding["status"] == "applies" and _lines(finding) == [("config.yaml", 4)]
+
+    env = project / ".env.example"
+    before = env.read_text()
+    env.write_text(before + "TUVL_UI_FRAME_ANCESTORS=https://portal.example.com\n")
+    assert _items_2_3(project)["ui-framing"]["status"] == "not_applies"
+    env.write_text(before)
+    _write(
+        project,
+        {
+            "env.yaml": "kind: EnvConfig\nmetadata:\n  name: app\nspec:\n  variables:\n"
+            "    - name: TUVL_UI_FRAME_ANCESTORS\n      description: who may frame the app\n"
+        },
+    )
+    assert _items_2_3(project)["ui-framing"]["status"] == "not_applies"
+
+
+@pytest.mark.parametrize(
+    ("value", "said"),
+    [
+        ("true", ""),
+        ("false", ""),
+        ('"True"', ""),
+        ('"false"', "now off"),
+        ("${SIGN_IN:false}", "now read"),
+        ("1", "no longer loads"),
+        ("", "no longer loads"),
+        ('"off"', "no longer loads"),
+    ],
+)
+def test_a_federation_provider_with_another_enabled(
+    sample: Path, tmp_path: Path, value: str, said: str
+) -> None:
+    project = make(sample, tmp_path, "2.2.0")
+    _write(
+        project,
+        {
+            "federation/google.yaml": "# enabled: see below\nkind: FederationProvider\nmetadata:\n"
+            f"  name: google\nenabled: {value}\nspec:\n  provider: google\n"
+        },
+    )
+    finding = _items_2_3(project)["federation-enabled"]
+    if not said:
+        assert finding["status"] == "not_applies"
+        return
+    assert _lines(finding) == [("federation/google.yaml", 5)]
+    assert said in finding["evidence"][0]["text"]
+
+
+def test_a_large_file_under_agents(sample: Path, tmp_path: Path) -> None:
+    project = make(sample, tmp_path, "2.2.0")
+    limit = 5 * 1024 * 1024
+    (project / "agents" / "fonts").mkdir()
+    (project / "agents" / "fonts" / "fits.ttf").write_bytes(b"x" * limit)
+    (project / "agents" / "fonts" / "big.ttf").write_bytes(b"x" * (limit + 1))
+    finding = _items_2_3(project)["agent-resources"]
+    assert _lines(finding) == [("agents/fonts/big.ttf", None)]
+
+
 # ── applying ──────────────────────────────────────────────────────────────────────────────────
 
 

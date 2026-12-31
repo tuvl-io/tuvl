@@ -8,7 +8,7 @@ the same knowledge, the same tools and the same gates:
   `tuvl-upgrade` moves a project and its deployment to a newer tuvl.
 - **Tools:** the CLI (`--json` on every read command) and the development MCP server, `tuvl serve mcp`.
 - **Gates:** `tuvl approve spec`, `tuvl approve deploy` and `tuvl upgrade self` run only for a person at a terminal;
-  `tuvl deploy` from an agent's shell waits (exit 3) for `tuvl approve deploy <digest>`. You can
+  `tuvl deploy --prod` (and a plain `tuvl deploy`, which goes to a development sandbox) from an agent's shell waits (exit 3) for `tuvl approve deploy <digest>`. You can
   [hand the spec and deploy approvals to your own agent](#letting-your-agent-approve).
 - **Models:** `tuvl use agent <agent> --tier light=… --tier standard=… --tier deep=…` sets the model per kind of task
   for the tasks tuvl runs (`tuvl generate code --spec`).
@@ -25,7 +25,7 @@ the same knowledge, the same tools and the same gates:
 | Antigravity | `AGENTS.md` | `.agents/skills/` | no terminal in its shell |
 | any agent tuvl starts | the prompt tuvl gives it | as above | `TUVL_AGENT_SESSION`, set by tuvl |
 
-`tuvl upgrade self` and `tuvl approve deploy` need a terminal, so every agent above is held at them. `tuvl deploy` is
+`tuvl upgrade self` and `tuvl approve deploy` need a terminal, so every agent above is held at them. `tuvl deploy` (with or without `--prod`) is
 held for every agent that sets one of the variables above, whether or not `CI` is set. An agent recognised only by
 having no terminal is held **unless `CI=true` (or `GITHUB_ACTIONS=true`) is set in its shell**: it then counts as CI,
 and the deploy goes through. Do not set `CI` in an agent's shell, and check that the agent does not set it itself.
@@ -60,7 +60,7 @@ agent_approvals: [spec, deploy]
 | Name | Hands over |
 |---|---|
 | `spec` | `tuvl approve spec`. `tuvl ship` needs no approval of its own: its gate passes once every spec is approved and unchanged |
-| `deploy` | `tuvl approve deploy`, and `tuvl deploy` goes straight through instead of exiting 3 |
+| `deploy` | `tuvl approve deploy`, and `tuvl deploy --prod` and the development `tuvl deploy` go straight through instead of exiting 3 |
 | `all` | both |
 
 Names are separated by commas or spaces; a name that is no gate allows nothing, and `tuvl check system` says so. `tuvl

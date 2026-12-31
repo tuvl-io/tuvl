@@ -118,6 +118,20 @@ ENGINE_CATALOG: dict[str, EnvVar] = dict(
             group="database",
         ),
         _v(
+            "TUVL_LOGIN_IP_FAILURES",
+            "Failed password attempts one client address may make in 15 minutes before it waits; 0 turns the "
+            "per-address limit off (the per-login wait stays). Behind a proxy, set `--forwarded-allow-ips`.",
+            default="30",
+            group="iam",
+        ),
+        _v(
+            "TUVL_SESSION_CACHE_SECONDS",
+            'Seconds a worker trusts its own answer to "is this token still good?" when revocations and session '
+            "ends are kept in Postgres (no Redis datasource); 0 asks the database on every request.",
+            default="5.0",
+            group="iam",
+        ),
+        _v(
             "TUVL_REQUIRE_REDIS",
             "Refuse to start when a configured Redis is unreachable, instead of keeping sessions and sign-in "
             "state in Postgres.",
@@ -140,6 +154,18 @@ ENGINE_CATALOG: dict[str, EnvVar] = dict(
             default="all",
         ),
         _v("TUVL_WORKER_CONCURRENCY", "Runs one worker executes at once.", default="8"),
+        _v(
+            "TUVL_RUN_RETENTION_DAYS",
+            "Runs that ended more than this many days ago are removed, with their journal, checkpoints, approvals, "
+            "webhook deliveries and drafts, by the worker's sweep. 0: never. Uploaded files are not touched.",
+            default="0",
+        ),
+        _v(
+            "TUVL_WORKER_STALL_SECONDS",
+            "`/health` fails when the worker (or the webhook dispatcher) has made no poll attempt for this many "
+            "seconds.",
+            default="300.0",
+        ),
         _v(
             "TUVL_SCHEDULER_ENABLED",
             "Run the cron scheduler for workflows with `trigger.schedule`.",
@@ -187,9 +213,32 @@ ENGINE_CATALOG: dict[str, EnvVar] = dict(
             example="https://app.example.com",
         ),
         _v(
+            "TUVL_MAX_BODY_BYTES",
+            "Largest request body in bytes; a larger one is `413`. An upload to a trigger is bounded by the "
+            "trigger's upload settings instead. 0 turns the cap off.",
+            default="1048576",
+        ),
+        _v(
+            "TUVL_EXPOSE_ERRORS",
+            "Whether a run's error text goes to an anonymous caller (no token, public trigger). Unset: only in "
+            "development; otherwise the caller gets the error type and the run id and the text stays in the journal.",
+            example="false",
+        ),
+        _v(
+            "TUVL_HTTP_TOOL_MAX_BYTES",
+            "Largest response body in bytes a `tool: http` step reads; a larger one ends the step with `too_large`.",
+            default="10485760",
+        ),
+        _v(
             "TUVL_SERVE_UI",
             "Serve the web UI a bundle carries on the API's origin; `false` when the host serves the files itself.",
             default="true",
+        ),
+        _v(
+            "TUVL_UI_FRAME_ANCESTORS",
+            "Comma-separated origins (`scheme://host[:port]`) that may show the served web UI in a frame; none: "
+            "no site may (`X-Frame-Options: DENY`, `frame-ancestors 'none'`).",
+            example="https://portal.example.com",
         ),
         _v(
             "TUVL_API_EXPOSE",
@@ -274,6 +323,13 @@ ENGINE_CATALOG: dict[str, EnvVar] = dict(
         _v(
             "TUVL_OAUTH_UI_REDIRECT_URL",
             "Where the browser goes after an OAuth2 login, with `?token=` appended.",
+            group="federation",
+        ),
+        _v(
+            "TUVL_OAUTH_STATE_COOKIE",
+            "A browser sign-in through a provider must finish in the browser that started it (a cookie bound to the "
+            "state). Turn it off only for a client that cannot keep cookies between the two requests.",
+            default="true",
             group="federation",
         ),
         _v(

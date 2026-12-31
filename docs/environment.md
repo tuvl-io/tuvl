@@ -33,10 +33,10 @@ resolution is the engine's own: the real environment, then `.env`, then the decl
 Knobs that `.tuvl/system.yaml` already holds (`spec.api.*`) stay there; the manifest describes a variable, it
 does not replace a setting.
 
-The engine's own variables (about sixty, among them `TUVL_ENV`, `APP_NAME`, `TUVL_SIGNING_KEY`, `POSTGRES_*`,
-`TUVL_CORS_ORIGINS`, the first-boot `TUVL_BOOTSTRAP_ADMIN_*` and the OpenID provider's `TUVL_OIDC_*`, of which
+The engine's own variables (about seventy, among them `TUVL_ENV`, `APP_NAME`, `TUVL_SIGNING_KEY`, `POSTGRES_*`,
+`TUVL_CORS_ORIGINS`, the limits `TUVL_MAX_BODY_BYTES`, `TUVL_HTTP_TOOL_MAX_BYTES`, `TUVL_RUN_RETENTION_DAYS` and `TUVL_WORKER_STALL_SECONDS`, the sign-in settings `TUVL_LOGIN_IP_FAILURES`, `TUVL_OAUTH_STATE_COOKIE` and `TUVL_SESSION_CACHE_SECONDS`, `TUVL_EXPOSE_ERRORS`, the first-boot `TUVL_BOOTSTRAP_ADMIN_*` and the OpenID provider's `TUVL_OIDC_*`, of which
 `TUVL_OIDC_RSA_KEY` is secret) are built in, with a description and whether they are secret, so you declare only
-your own. You may still declare one of them, for example as `required`, so that a deployment asks for it.
+your own. A test holds the list to the engine's settings: a setting that is not in it must be left out on purpose, with a reason (the `TUVL_DEV_*` ones that `tuvl dev` sets, and the older `TUVL_OAUTH_<PROVIDER>_*` ones). You may still declare one of them, for example as `required`, so that a deployment asks for it.
 
 ## What the project is checked against
 

@@ -1,7 +1,7 @@
 """A project's web UI: which files of its folder travel, and how a bundle describes them.
 
 ``tuvl ship --format bundle`` carries the folder ``spec.ui.dir`` in ``config.yaml`` names under ``ui/``, and
-``tuvl deploy`` uploads a UI folder; both pick the files with :func:`collect`, so the two cannot drift apart.
+``tuvl deploy --prod`` uploads a UI folder; both pick the files with :func:`collect`, so the two cannot drift apart.
 Nothing in the folder is built or run.
 """
 

@@ -269,6 +269,61 @@ async def test_a_tuvl_provider_always_uses_pkce() -> None:
         del FEDERATION_REGISTRY["central"]
 
 
+# ── prompt ─────────────────────────────────────────────────────────────────────
+
+
+async def test_no_prompt_is_sent_unless_the_file_says_so(api) -> None:
+    client, _, _ = api
+    _, params = await start(client, "google")
+    assert list(params) == [
+        "client_id",
+        "redirect_uri",
+        "response_type",
+        "scope",
+        "state",
+        "code_challenge",
+        "code_challenge_method",
+    ]
+
+
+async def test_a_provider_can_ask_for_the_account_chooser(api) -> None:
+    client, _, _ = api
+    FEDERATION_REGISTRY["google"]["spec"]["prompt"] = "select_account"
+    res, params = await start(client, "google")
+    assert params["prompt"] == "select_account"
+    assert res.headers["location"].endswith("&prompt=select_account")
+    done = await client.get(
+        "/auth/oauth/google/callback", params={"code": "c", "state": params["state"]}
+    )
+    assert done.status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("value", "loads"), [("select_account", True), ("none", False), ("", False), (True, False)]
+)
+async def test_the_prompt_is_checked_when_the_provider_loads(
+    api, monkeypatch, value, loads
+) -> None:
+    FEDERATION_REGISTRY.clear()
+    if isinstance(value, str):
+        monkeypatch.setenv("SIGN_IN_PROMPT", value)
+        value = "${SIGN_IN_PROMPT}"
+    _register_federation_from_dict(
+        {
+            "kind": "FederationProvider",
+            "metadata": {"name": "google"},
+            "spec": {
+                "provider": "google",
+                "client_id": "cid",
+                "client_secret": "csecret",
+                "prompt": value,
+            },
+        },
+        "prompt-google.yaml",
+    )
+    assert ("google" in FEDERATION_REGISTRY) is loads
+
+
 async def test_a_custom_provider_without_its_scope_is_not_fully_configured(api) -> None:
     client, _, _ = api
     FEDERATION_REGISTRY["sso"] = {

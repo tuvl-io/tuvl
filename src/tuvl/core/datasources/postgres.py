@@ -762,7 +762,8 @@ async def ensure_iam_columns(conn: AsyncConnection) -> None:
 
     Idempotent. Roles can be disabled since 2.1; an older database has no ``is_active`` on its roles.
     Users carry ``email_verified`` since 2.2, ``last_sign_in_at``, ``created_by_client`` and ``directory``
-    since 2.3; everyone already there is in the built-in directory ``default``.
+    since 2.3; everyone already there is in the built-in directory ``default``. The roles a user holds directly
+    at a client of an OpenID provider record who gave them and when (``given_by``, ``given_at``) since 2.3.
     """
     from tuvl.core.auth.models import IAMRole, IAMUser
 
@@ -797,6 +798,15 @@ async def ensure_iam_columns(conn: AsyncConnection) -> None:
                 )
             )
     await _ensure_default_directory(conn)
+    from tuvl.core.oidc.models import OIDCUserAppRole
+
+    held = table_of(OIDCUserAppRole).name
+    if await _has_column(conn, held, "role"):
+        for column, kind in (("given_by", "VARCHAR"), ("given_at", "TIMESTAMP")):
+            if not await _has_column(conn, held, column):
+                await conn.execute(
+                    text(f'ALTER TABLE "{held}" ADD COLUMN IF NOT EXISTS {column} {kind}')
+                )
     roles = table_of(IAMRole).name
     if not await _has_column(conn, roles, "is_active"):
         await conn.execute(

@@ -33,6 +33,9 @@ Each YAML in the project's ``federation/`` directory must have:
       # PKCE (S256) on the authorization-code flow. On by default for google and microsoft; GitHub
       # only when set to true. Set false for a custom provider that rejects it.
       # pkce: true
+      # Sent as the authorization request's `prompt`: login, consent or select_account (the account
+      # chooser). Omit to send none.
+      # prompt: select_account
 
 A central tuvl IAM (another tuvl app with ``TUVL_OIDC_ISSUER`` set) is ``provider: tuvl``:
 
@@ -69,6 +72,8 @@ FEDERATION_FAILED: dict[str, list[str]] = {}
 _ENV_PATTERN = re.compile(r"\$\{([^}:]+)(?::([^}]*))?\}")
 
 PROVIDER_TYPES = ("google", "github", "microsoft", "custom", "tuvl")
+#: OpenID Connect's ``none`` is left out: its usual answer is an error, which the callback cannot finish.
+PROMPTS = ("login", "consent", "select_account")
 _TOP_FIELDS = frozenset({"kind", "version", "metadata", "enabled", "spec"})
 _SPEC_FIELDS = frozenset(
     {
@@ -84,6 +89,7 @@ _SPEC_FIELDS = frozenset(
         "allowed_users",
         "default_role",
         "pkce",
+        "prompt",
         "issuer",
         "publish_roles",
         "sync_roles",
@@ -177,6 +183,13 @@ def provider_problems(
             problems.append("spec.local_login must be off, admins or all")
     elif any(k in spec_map for k in ("issuer", "publish_roles", "sync_roles", "local_login")):
         problems.append("issuer, publish_roles, sync_roles and local_login are for provider: tuvl")
+    prompt = spec_map.get("prompt")
+    if (
+        prompt is not None
+        and prompt not in PROMPTS
+        and not (as_written and isinstance(prompt, str) and _ENV_PATTERN.search(prompt))
+    ):
+        problems.append(f"spec.prompt must be one of {', '.join(PROMPTS)}")
     if "enabled" in data and (problem := enabled_problem(data["enabled"], as_written=as_written)):
         problems.append(problem)
     if not strict:

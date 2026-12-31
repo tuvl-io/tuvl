@@ -41,6 +41,14 @@ async def hub(
         await conn.run_sync(lambda c: SQLModel.metadata.create_all(c, tables=TABLES))
     yield pg_engine
     async with pg_engine.begin() as conn:
+        # a test that failed leaves its transactions open, and dropping the tables would wait for them for ever
+        await conn.execute(
+            text(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                "WHERE datname = current_database() AND pid <> pg_backend_pid() "
+                "AND (state LIKE 'idle in transaction%' OR wait_event_type = 'Lock')"
+            )
+        )
         await conn.run_sync(lambda c: SQLModel.metadata.drop_all(c, tables=TABLES))
     oidc_keys.reset()
 
@@ -135,6 +143,8 @@ async def _a_request_waits_for_a_lock(engine: AsyncEngine) -> None:
             )
             if waiting:
                 return
+            # a transaction keeps the list of connections it saw first; the request may connect after that
+            await conn.rollback()
             await asyncio.sleep(0.02)
     raise AssertionError("no request is waiting for a lock")
 

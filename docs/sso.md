@@ -536,10 +536,28 @@ with `source` (`file` or `stored`), `enabled`, `people` (how many users hold one
 the entry comes from), `assignable_roles` and `max_invitations_per_hour`. A stored application also shows `created_at`, `updated_at`,
 `has_old_secret` and `old_secret_expires_at`, and `shadowed: true` when a file declares its id. A stored
 application that is switched off is listed. `GET /auth/admin/oidc/clients/{client_id}` reads one.
-`GET /auth/admin/users?client=hr` lists those users, and `?directory=partners` the people of one directory
+`GET /auth/admin/users?client=hr` lists those users, `?directory=partners` the people of one directory,
+`?role=staff` the members of a role of the central IAM itself (the staff) and `?made_by=hr` the people the client
+`hr` made (`?made_by=none`: the people no client made; a client whose id is `none` cannot be filtered this way).
+With `limit` the answer carries `X-Total-Count`. `?include=app_roles` puts each person's client roles in the rows
+(`{"hr": ["manager"]}`), so a page needs no request per person.
 ([Authentication](auth.md#6-the-iam-model) has the other filters and what a user carries: how they sign in,
-when they last did, which client created them, their directory). `GET /auth/admin/directories` lists the
+when they last did, which client created them, their directory.) `GET /auth/admin/directories` lists the
 directories with how many people each holds.
+
+`tuvl generate ui-spec` lists these routes in the "Backend surface" of `ui/specs/README.md` when the project exposes
+the `iam` group, so a UI built on the provider's pages calls only what is listed.
+
+A person reads their own client roles, with whatever scopes they hold, at `GET /auth/me` (`app_roles`); an
+administrator reads another person's at `GET /auth/admin/oidc/users/{id}/roles`.
+
+`GET /auth/admin/oidc/users/{id}/role-details` says how each of a person's client roles is held and since when:
+`direct` (given to them), `carried_by` (the active roles of the central IAM that carry it, a person may have
+both), and, for a direct role, `given_by` with `given_by_kind` (`administrator`: the administrator's user id;
+`client`: the application's id, when it gave the role or made the person with it; `command_line`: the address of the
+administrator who ran `tuvl iam app-roles assign`) and `given_at`. A role given before this was recorded, or by a
+`tuvl iam` call without an administrator's sign-in, has no giver and no time; a role that is only carried has none either. Giving a
+role again changes neither. A database made by an earlier release gets the two columns at its next start.
 
 `GET /auth/admin/oidc/users/{id}/sessions` lists a user's live single sign-on sessions (`started_at`,
 `last_seen_at`, `expires_at` and the `clients` signed in under each; never a cookie or a token).

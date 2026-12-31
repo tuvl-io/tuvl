@@ -172,7 +172,7 @@ def _discover_by_kind(
 
 @dataclass
 class Issue:
-    severity: str  # "error" | "warning"
+    severity: str  # "error" | "warning" | "note" (a note never fails, even under --strict)
     file: str
     message: str
     code: str = ""
@@ -202,6 +202,9 @@ class ValidateResult:
     def warn(self, file: str, msg: str) -> None:
         self.issues.append(Issue("warning", file, msg))
 
+    def note(self, file: str, msg: str) -> None:
+        self.issues.append(Issue("note", file, msg))
+
     @property
     def errors(self) -> list[Issue]:
         return [i for i in self.issues if i.severity == "error"]
@@ -209,6 +212,10 @@ class ValidateResult:
     @property
     def warnings(self) -> list[Issue]:
         return [i for i in self.issues if i.severity == "warning"]
+
+    @property
+    def notes(self) -> list[Issue]:
+        return [i for i in self.issues if i.severity == "note"]
 
 
 def _load_yaml(path: Path) -> tuple[dict | None, str | None]:
@@ -282,6 +289,12 @@ def _validate_project_config(project_dir: Path, result: ValidateResult) -> None:
     if data.get("kind") != "ProjectConfig":
         result.error("config.yaml", f"Expected kind='ProjectConfig', got '{data.get('kind')}'")
         return
+    from tuvl_insight.cli import cloud
+
+    try:
+        cloud.project_region(project_dir)
+    except cloud.CloudError as exc:
+        result.error("config.yaml", str(exc))
     spec = data.get("spec")
     if isinstance(spec, dict) and "egress" in spec:
         from tuvl.bundle.collector import parse_egress
@@ -374,7 +387,11 @@ def _validate_models(files: list[Path], project_dir: Path, result: ValidateResul
     known_models: set[str] = set()
 
     if not files:
-        result.warn("models/", "No ModelDefinition YAML files found anywhere in the project")
+        result.note(
+            "models/",
+            "No ModelDefinition YAML files found anywhere in the project: fine for a project with no table "
+            "(--strict does not count this note)",
+        )
         return known_models
 
     for yf in files:
@@ -1186,6 +1203,7 @@ def _validate_v2_documents(
     used_artifacts: set[str] | None = None,
     code_agents: set[str] | None = None,
     collections: set[str] | None = None,
+    oidc_provider: bool = False,
 ) -> None:
     """Validate 2.0 documents: schema shape, then the Appendix B rules
     (graph, signals, data flow, types, expressions, references) for each
@@ -1264,7 +1282,39 @@ def _validate_v2_documents(
             "summary": report.profile.summary(),
             **report.profile.to_json(),
         }
+        if oidc_provider:
+            _warn_open_workflow(label, item, result)
     _check_model_needs(parsed, model_specs, result)
+
+
+def _is_oidc_provider(project_dir: Path, client_files: list[Path]) -> bool:
+    """Whether the project is an OpenID provider: it holds ``OIDCClient`` documents, or ``TUVL_OIDC_ISSUER`` is set
+    in the environment or the project's ``.env``. A provider that only gets the issuer where it is deployed is not
+    seen."""
+    if client_files:
+        return True
+    from tuvl.core import env as runtime_env
+    from tuvl.core.envconfig import read_dotenv
+
+    name = "TUVL_OIDC_ISSUER"
+    return bool(runtime_env.environ().get(name) or read_dotenv(project_dir).get(name))
+
+
+def _warn_open_workflow(label: str, doc: Any, result: ValidateResult) -> None:
+    """On an OpenID provider people of every application can sign in, so a workflow that names no scope and no
+    group (and is not ``public``) is open to all of them through ``POST /api/workflows/{name}/runs``."""
+    if not doc.enabled:
+        return
+    http = doc.spec.trigger.active_http
+    if (http and http.public) or doc.metadata.required_scope or doc.metadata.required_group:
+        return
+    name = doc.metadata.name
+    result.warn(
+        label,
+        f"workflow '{name}' names no required_scope and no required_group: this project is an OpenID provider, "
+        f"where people of every application can sign in, so any of them may start it "
+        f"(POST /api/workflows/{name}/runs). Name a scope or a group in its metadata",
+    )
 
 
 def _check_model_needs(
@@ -1495,6 +1545,7 @@ def run_validation(
                 used_artifacts=used_artifacts,
                 code_agents=known_agents,
                 collections=known_collections,
+                oidc_provider=_is_oidc_provider(project_dir, by_kind.get(_OIDC_CLIENT_KIND, [])),
             )
 
             # Dead prose is debt — surface artifacts nothing references.
@@ -1542,6 +1593,7 @@ def validate_cmd(
                     "valid": not failed,
                     "errors": [i.to_json() for i in result.errors],
                     "warnings": [i.to_json() for i in result.warnings],
+                    "notes": [i.to_json() for i in result.notes],
                     "profiles": result.profiles,
                     "models": result.models,
                 },
@@ -1614,7 +1666,7 @@ def _print_report(
     console.print(f"  [bold]needs models:[/bold] {_models_line(result.models)}")
     console.print()
 
-    if errors or warnings:
+    if result.issues:
         table = Table(
             show_header=True,
             header_style="bold",
@@ -1629,6 +1681,8 @@ def _print_report(
         for issue in result.issues:
             if issue.severity == "error":
                 sev = Text("ERR", style="bold red")
+            elif issue.severity == "note":
+                sev = Text("NOTE", style="dim")
             else:
                 sev = Text("WARN", style="yellow")
             table.add_row(sev, Text(issue.file), Text(issue.message))
