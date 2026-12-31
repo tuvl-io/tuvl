@@ -227,4 +227,9 @@ asyncio_mode = "auto"
 testpaths = ["tests"]
 # A hung test fails and is named, instead of stalling the run (TD-60).
 timeout = 180
+# That timeout raises in the test, which an event loop's callback can swallow, and it is off once a test has failed.
+# This one prints every thread's stack and ends the process; pytest-xdist then names the test. tests/conftest.py
+# starts it again for the teardown of a failed test.
+faulthandler_timeout = 240
+faulthandler_exit_on_timeout = true
 markers = ["requires_insight: needs the tuvl-insight package (the developer toolchain); skipped on a bare install"]
