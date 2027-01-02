@@ -169,10 +169,43 @@ async def test_crashing_executor_fails_the_run(engine: AsyncEngine) -> None:
     run = await get(engine, run_id)
     assert run.status == "failed" and run.error == {
         "error_type": "executor_crashed",
-        "message": "boom",
+        "message": "RuntimeError: boom",
     }
     async with AsyncSession(engine) as s:
-        assert [e.type for e in await journal.events(s, run_id)] == ["run_queued", "run_failed"]
+        events = await journal.events(s, run_id)
+    assert [e.type for e in events] == ["run_queued", "run_failed"]
+    assert events[-1].payload == {"error": "RuntimeError: boom"}
+
+
+@pytest.mark.parametrize("reuse_session", [False, True])
+async def test_a_crash_on_a_database_error_records_the_constraint_and_no_values(
+    pg_engine: AsyncEngine, reuse_session: bool
+) -> None:
+    (run_id,) = await enqueue(pg_engine)
+
+    async def executor(run_id: uuid.UUID, lease: Lease) -> None:
+        async with AsyncSession(pg_engine) as s:
+            s.add(SystemRun(id=run_id, workflow="private-value", workflow_hash="h", trigger="api"))
+            try:
+                await s.flush()
+            except sa.exc.IntegrityError:
+                if not reuse_session:
+                    raise
+            await s.execute(sa.text("SELECT 1"))
+
+    worker = Worker(pg_engine, executor, owner="w1")
+    assert await worker.claim_some() == 1
+    await worker.drain()
+    run = await get(pg_engine, run_id)
+    async with AsyncSession(pg_engine) as s:
+        event = (await journal.events(s, run_id))[-1]
+    assert run.status == "failed" and run.error is not None and event.type == "run_failed"
+    message = run.error["message"]
+    assert event.payload == {"error": message}
+    assert message.startswith("PendingRollbackError: " if reuse_session else "IntegrityError: ")
+    assert 'unique constraint "tuvl_system_runs_pkey"' in message
+    for hidden in ("DETAIL", "SQL", "parameters", "private-value", str(run_id)):
+        assert hidden not in message
 
 
 async def test_heartbeat_keeps_a_long_run_alive(pg_engine: AsyncEngine) -> None:
