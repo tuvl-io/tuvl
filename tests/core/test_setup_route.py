@@ -121,6 +121,36 @@ async def _sign_in(app: FastAPI, password: str = PASSWORD):
     return await _call(app, "POST", "/auth/token", data={"username": ADMIN, "password": password})
 
 
+async def test_a_session_store_that_is_down_answers_503_and_changes_nothing(db_url, monkeypatch):
+    from redis.asyncio import Redis
+    from redis.asyncio.retry import Retry
+    from redis.backoff import NoBackoff
+
+    from tuvl.core.auth import iam_service
+    from tuvl.core.infra import redis as redis_infra
+
+    async for session in postgres.get_primary_rw_session():
+        user, _ = await iam_service.create_user(session, email=ADMIN, password=PASSWORD)
+        link, _ = await iam_service.issue_password_token(session, user.id)
+    app = _server(monkeypatch, production=True)
+    with monkeypatch.context() as down:
+        down.setattr(
+            redis_infra,
+            "_redis_client",
+            Redis(host="127.0.0.1", port=1, retry=Retry(NoBackoff(), 0)),
+        )
+        down.setattr(redis_infra, "_redis_available", True)
+        # signing in asks the store nothing; using a token does, and so does ending sessions
+        token = (await _sign_in(app)).json()["access_token"]
+        me = await _call(app, "GET", "/auth/me", headers={"Authorization": f"Bearer {token}"})
+        assert me.status_code == 503, me.text
+        body = {"token": link, "password": "another-password-1"}
+        refused = await _call(app, "POST", "/auth/password/set", json=body)
+        assert refused.status_code == 503, refused.text
+    assert (await _sign_in(app)).status_code == 200
+    assert (await _call(app, "POST", "/auth/password/set", json=body)).status_code == 204
+
+
 async def test_a_production_server_that_exposes_iam_has_no_setup_route(db_url, monkeypatch):
     app = _server(monkeypatch, production=True)
     paths = {(m, r.path) for r in app.routes for m in getattr(r, "methods", ())}

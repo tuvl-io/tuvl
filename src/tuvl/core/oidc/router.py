@@ -404,9 +404,10 @@ async def login(request: Request, db: IamSession) -> Response:
             status=429,
             retry_after=int(exc.retry_after),
         )
-    except AuthenticationError:
+    except (AuthenticationError, iam_service.ValidationError):
+        shown = email if iam_service.is_plain_text(email) else ""
         return _login_form(
-            params, client, email=email, error="Incorrect email or password.", status=401
+            params, client, email=shown, error="Incorrect email or password.", status=401
         )
     await iam_service.note_sign_in(db, user)
     cookie, session = await service.start_session(db, user)
