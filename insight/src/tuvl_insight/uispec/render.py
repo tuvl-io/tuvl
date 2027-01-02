@@ -332,7 +332,7 @@ IAM_ROUTES: tuple[tuple[str, str, str, str, bool], ...] = (
     (
         "PATCH",
         "/auth/admin/users/{user_id}",
-        "`is_active`, `first_name`, `last_name`, `phone_number`, `password`, `directory`",
+        "`is_active`, `first_name`, `last_name`, `phone_number`, `password`, `email_verified`, `directory`",
         "user",
         False,
     ),
@@ -458,7 +458,7 @@ def _iam_md() -> str:
 
 
 _GROUP_USE = {
-    "auth": "`/auth/*`: sign in, refresh, who am I (`GET /auth/me`: the token's scopes and groups, the profile, and on an OpenID provider the person's own client roles)",
+    "auth": "`/auth/*`: sign in, refresh, who am I (`GET /auth/me`: the token's scopes and groups, the profile, and on an OpenID provider the person's own client roles), and passwords: `POST /auth/password/set` (a set-password link), `POST /auth/password/change` (the signed-in person's own; every session ends) and `POST /auth/password/forgot` (public; `409` when this backend sends no links)",
     "iam": "`/auth/admin/*`: administer users, roles, federation providers and, on an OpenID provider, directories, applications and client roles (`iam:admin`; listed below)",
     "runs": "`/api/runs/*`, `/api/approvals/*` and `POST /api/workflows/{name}/runs`: start, follow and decide runs",
     "admin": "`/admin/*`: engine administration",
@@ -535,7 +535,7 @@ def _index_md(facts: dict[str, Any], base: str, shown: list[str]) -> str:
         f'const client = new TuvlClient<Workflows>({{ baseUrl: "{base}", token }});\n```\n',
         "## Rules for whoever builds the UI (developer or coding agent)\n",
         "1. Call only the endpoints in these files; do not guess routes or fields. If something is missing, the backend does not have it yet.\n"
-        "2. Use `@tuvl/client` for runs, events, approvals, CRUD and sign-in rather than hand-written `fetch`.\n"
+        "2. Use `@tuvl/client` for runs, events, approvals, CRUD and sign-in rather than hand-written `fetch` (`@tuvl/client` 2.2 has no function for `POST /auth/password/change` and `/auth/password/forgot`: call those with `fetch`).\n"
         "3. Handle every status each workflow can return, including `202`, `401`, `403`, `409` and `422`.\n"
         "4. Never put a signing key, a token or a `secure` field into the repository, the bundle, logs or analytics.\n"
         "5. Authorization is the backend's job; the UI only decides what to show. Hide actions the token's scopes do not allow, "

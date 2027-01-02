@@ -7,7 +7,7 @@ cannot tell with evidence, and what to do. ``auto`` steps are applied by ``tuvl 
 the developer or their coding agent (``--agent``); ``person`` steps belong to a person: a database,
 a host, an approval, an environment.
 
-The items follow CHANGELOG.md's "Read before upgrading" lists of 2.1.0, 2.1.1, 2.2.0 and 2.3.0.
+The items follow CHANGELOG.md's "Read before upgrading" lists of 2.1.0, 2.1.1, 2.2.0, 2.3.0 and 2.3.1.
 """
 
 from __future__ import annotations
@@ -810,6 +810,78 @@ def check_agent_resources(project: Project) -> Finding:
     return _found(out, "`tuvl ship --format bundle` stops on these with resource_too_large")
 
 
+# ── 2.3.1 ────────────────────────────────────────────────────────────────────────────────────
+
+_ALLOWED_DOMAINS = re.compile(r"""\s*["']?allowed_domains["']?\s*:""")
+#: Provider types whose sign-in says by itself whether the address is verified.
+_SAYS_VERIFIED = frozenset({"google", "github", "tuvl"})
+
+
+def check_federation_verified(project: Project) -> Finding:
+    from tuvl.core.auth.federation_loader import names_one_tenant
+
+    out = []
+    for doc in project.kind("FederationProvider"):
+        spec = doc.spec
+        if not spec.get("allowed_domains") or str(doc.data.get("enabled")).lower() == "false":
+            continue
+        provider = str(spec.get("provider") or doc.name)
+        tenant = spec.get("tenant_id")
+        why = ""
+        if provider == "microsoft":
+            if isinstance(tenant, str) and "${" in tenant:
+                why = "tenant_id comes from the environment: it must name one tenant there"
+            elif not names_one_tenant(spec):
+                shown = repr(tenant) if tenant else "not set (common)"
+                why = f"tenant_id is {shown}: every sign-in is refused until it names one tenant"
+        elif provider not in _SAYS_VERIFIED:
+            why = "sign-ins are refused unless the provider sends email_verified"
+        if why:
+            line = next(
+                (
+                    n
+                    for n, s in enumerate(doc.text.splitlines(), doc.start)
+                    if _ALLOWED_DOMAINS.match(s)
+                ),
+                doc.start,
+            )
+            out.append(Evidence(doc.path, line, f"{doc.name}: {why}"))
+    return _found(out)
+
+
+_RUN_CALL = re.compile(
+    r"(?:\btuvl|\"?\$\{?\w*tuvl\w*\}?\"?)\s+(?:run\s+workflow|follow\s+run)(?![\w-])", re.IGNORECASE
+)
+
+
+def check_run_exit_codes(project: Project) -> Finding:
+    out = [
+        Evidence(project.rel(path), number, line[:160])
+        for path in [*ci_files(project), *script_files(project)]
+        for number, line in _command_lines(path)
+        if _RUN_CALL.search(line)
+    ]
+    return _found(
+        out, "exit 1 for an aborted or rolled-back run too; before, only for a failed one"
+    )
+
+
+_TAKES_INVITATION = re.compile(r"\btake_invitation\s*\(")
+_READS_REASON = re.compile(r"\breason\b")
+
+
+def check_delivery_reason(project: Project) -> Finding:
+    out = []
+    for path in project.walk():
+        if path.suffix != ".py" or not project.rel(path).startswith("agents/"):
+            continue
+        calls = list(file_line(path, _TAKES_INVITATION))
+        if calls and not any(True for _ in file_line(path, _READS_REASON)):
+            number, line = calls[0]
+            out.append(Evidence(project.rel(path), number, line[:160]))
+    return _found(out, "it now also gets the links of people who have a password")
+
+
 # ── the list ──────────────────────────────────────────────────────────────────────────────────
 
 STEPS: tuple[Step, ...] = (
@@ -1092,6 +1164,35 @@ STEPS: tuple[Step, ...] = (
         "If another site shows this application in a frame, set TUVL_UI_FRAME_ANCESTORS where it is "
         "deployed to that site's origin (comma-separated, scheme://host[:port]); otherwise nothing.",
         final_only=True,
+    ),
+    Step(
+        "federation-verified",
+        "2.3.1",
+        "Providers with `allowed_domains` need an address the provider verified",
+        "person",
+        check_federation_verified,
+        "For Microsoft, set `tenant_id` to your organization's tenant (its id or domain): with `common`, "
+        "`organizations` or `consumers` every sign-in is refused while `allowed_domains` is set. A "
+        "provider of your own must send `email_verified`: ask whoever runs it.",
+    ),
+    Step(
+        "run-exit-codes",
+        "2.3.1",
+        "`tuvl run workflow` and `tuvl follow run` exit 1 for every run that did not complete",
+        "edit",
+        check_run_exit_codes,
+        "Where a script goes on after an aborted or rolled-back run on purpose, write that "
+        "(`|| true`, or read the status from `tuvl show run --json`); otherwise nothing.",
+    ),
+    Step(
+        "delivery-reason",
+        "2.3.1",
+        "Delivery agents that do not read why a set-password link is sent",
+        "edit",
+        check_delivery_reason,
+        "Read `reason` from `take_invitation` (`invitation`, `reset` or `forgot`) and word the message "
+        "for each; an agent that does not sends its invitation text to people who asked for a new "
+        "password.",
     ),
 )
 

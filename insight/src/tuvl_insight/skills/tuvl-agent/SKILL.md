@@ -19,7 +19,7 @@ Pick one route, read only its skills (inside a project: `.agents/skills/<name>/S
 | upgrade project | move to latest tuvl, upgrade from 2.0, 2.1 or 2.2 | `tuvl-install` for the tool, then `tuvl update skills` and `tuvl-upgrade` | build gate plus `tuvl verify lock` | yes, before changing pins and before any database change |
 | ship | package, image, production build, signed plugin bundle | `tuvl-ship` | `tuvl ship` succeeds | for a bundle: yes, it is signed with their key |
 | deploy | deploy, go live, push to cloud | `tuvl-ship` | the deploy reports the address and it answers | yes: from your shell `tuvl deploy --prod` waits (exit 3) and prints the approval command; plain `tuvl deploy` only tries the working folder in a development sandbox and waits the same way |
-| run | run a workflow, what happened in run X | `ui-run`, `ui-approve` | the run's status is reported | approving a run's step |
+| run | run a workflow, what happened in run X | `ui-run`, `ui-approve` | the run's status is reported (`tuvl run workflow` and `tuvl follow run` exit 1 unless it ended `completed`) | approving a run's step |
 
 ## Stop format
 

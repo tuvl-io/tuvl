@@ -10,7 +10,79 @@ release below is the current one.
 
 ---
 
-## [Unreleased]
+## [2.3.1] — 2027-01-02
+
+**A person who forgot their password gets a new one without asking anybody, a signed-in user changes their own, and
+the first seventeen fixes from a review of the whole engine are in.** `tuvl` and `tuvl-insight` release together as
+`2.3.1`.
+
+```bash
+uv tool install "tuvl[standard]==2.3.1"           # the CLI and Insight
+pip install "tuvl[standard]==2.3.1"               # or into an environment
+pip install "tuvl==2.3.1"                         # the production engine only
+```
+
+**`@tuvl/client` 2.2.0** stays the current browser client. It works with a 2.3.1 server unchanged, and there is no
+client release with this one.
+
+**Read before upgrading from 2.3.0** (nothing in your workflows has to change; a federation file may):
+
+- **A sign-in through a provider with `allowed_domains` needs an address the provider verified.** A `custom` provider
+  must send `email_verified`. For Microsoft, which sends no such claim, set `tenant_id` to your organization's tenant:
+  with `common` (the default), `organizations` or `consumers` every Microsoft sign-in is refused (403) while
+  `allowed_domains` is set, and `auth.federation.domains_need_tenant` is logged when the file loads.
+- **A verified sign-in joins an existing account only when the account's own address is verified.** Accounts made by
+  an administrator, an invitation or the seed are. An account that a sign-in with an unverified address made is not:
+  a sign-in with the same address through another provider gets a 403 until an administrator vouches for the account
+  (`PATCH /auth/admin/users/{id}` with `{"email_verified": true}`) or deletes it.
+- **A caller gives a `file` input as an upload, never as a reference.** A reference sent as a value is refused in
+  an MCP call and nested in a list too, as it already was in a REST body. Workflows, schedules and code agents pass
+  references on as before.
+- **The shared HTTP clients keep no cookies.** `ctx.http` and the `http` tool no longer send a cookie that an earlier
+  response set: pass a `Cookie` header where a call needs one.
+- **A coding agent gets no variable that only the project's `.env` sets**, its own account variables included, as
+  `docs/coding-agents.md` says. Set the agent's key in your shell, or sign in to the agent.
+- **Exit codes.** `tuvl serve app --bundle` exits 3 when the startup fails. `tuvl follow run` and `tuvl run workflow`
+  exit 1 for every end state other than `completed` (`failed`, `aborted`, `compensated`).
+- **`tuvl init` in a folder that holds a project changes no file that is there.** It no longer brings `AGENTS.md`, the
+  skills or the developer settings up to date: `tuvl update skills`, `tuvl use agent` and `tuvl set dev-telemetry` do.
+- **`tuvl deploy` shows a new administrator's password when the deployment starts**, not in the closing panel.
+- **A password an administrator sets**, or `tuvl iam reset-admin`, ends the person's open set-password links and the
+  invitations not sent yet.
+- **Two answers changed their status.** A call that must record a session end or a revocation answers `503` when
+  Redis, as the session store, cannot be reached (it was `500`). `POST /auth/token` answers `422` to a login with
+  control characters or text that is not valid UTF-8 (it was `401` or `500`).
+- **The message of `executor_crashed`** starts with the exception's type, and for a database error holds its first
+  line only.
+- **An OpenID provider's table of invitations gets a `reason` column** at the first start on 2.3.1. There is nothing to
+  run, and every invitation already there is an `invitation`.
+- **A delivery agent that words its mail as an invitation** now also gets the links of people who have a password:
+  the one an administrator has delivered to such a user (it carries the reason `reset`), a client's password link and
+  a person's own ask (`forgot`). Read `reason` from `take_invitation` and say the right thing; an agent that does not
+  read it sends the invitation text for all of them.
+- **A provider with a delivery shows "Forgot password?"** on its sign-in page, and gives an application's own sign-in
+  page `forgot=1`. A provider without `TUVL_OIDC_INVITE_WORKFLOW` shows nothing new.
+- **Setting a password with a link** now ends the user's other set-password links and the invitations not delivered
+  yet, and lifts the wait that wrong passwords earned the login.
+
+### Security
+
+- **A provider sign-in counts an address only when it is verified** (TUVL-BUG-0003). `email_verified` counts when it is
+  `true` or the text `"true"`. `allowed_domains` needs a verified address at every sign-in, before an account is
+  matched or made; for Microsoft a `tenant_id` that names one tenant stands in for the claim. A public GitHub address
+  is looked up in the account's list of verified addresses. A verified sign-in joins an existing account only when
+  the account's own address is verified too.
+- **A password an administrator sets ends the person's open links** (TUVL-BUG-0005). `PATCH /auth/admin/users/{id}`
+  with a `password` and `tuvl iam reset-admin` end the set-password links the person still has and the invitations not
+  sent yet, in the same transaction. The other two ways to set a password already did.
+- **The shared HTTP clients keep no cookies between requests** (TUVL-BUG-0018). What one response sets is readable on
+  that response and is sent with no later request.
+- **A caller's `file` input is an upload at every trigger** (TUVL-BUG-0034): a reference sent as a value is refused
+  over MCP and nested in a list too. A `json` input is the caller's data and is not checked for references: declare
+  a file as `file`.
+- **`tuvl upgrade self` and the coding agents tuvl starts take their settings from your own environment**, not from
+  a project's `.env` (TUVL-BUG-0045). The upgrade names the package index when the environment sets another than PyPI.
+- **A crashed run records a database error without its statement and values** (TUVL-BUG-0023).
 
 ### Added
 
@@ -42,6 +114,14 @@ release below is the current one.
   "Forgot password" signs in at once.
 - The table of invitations has a `reason` column. A database that exists gets it at the next start; every invitation
   already there is an `invitation`.
+- **`tuvl upgrade project --to 2.3.1` checks three of the points above**: a federation provider with
+  `allowed_domains` that does not get a verified address (`federation-verified`), scripts and CI that run
+  `tuvl run workflow` or `tuvl follow run` (`run-exit-codes`), and a delivery agent that does not read `reason`
+  (`delivery-reason`). The `tuvl-upgrade` skill lists the others.
+- **The skills and the guide that `tuvl generate ui-spec` writes know this release** (`tuvl update skills` brings a
+  project's copy up to date): `ui-auth` has forgot and change password, which `@tuvl/client` 2.2 has no function
+  for, `agent-code` the delivery agent, `tuvl-ship` the delivery variable and `allowed_domains`, and the guide
+  lists the password routes.
 
 ### Fixed
 
@@ -55,6 +135,41 @@ release below is the current one.
   and `tuvl renumber idea` wrote such a hash without quotes, so YAML read a number: `tuvl lint spec` refused the task
   list and `tuvl generate ui-spec` ended in a traceback. The hash is now written as `tuvl generate tasks` writes it, lint
   names that command as the repair for a file that already has the number, and `generate ui-spec` says what is wrong.
+- **`tuvl init` in a folder that already holds a project keeps every file that is there** (TUVL-BUG-0046). It wrote
+  `.env`, `.env.example` and the configuration files without looking, so the values in them were gone. It now creates a
+  file only when nothing is at that path, lists what it kept and prints the names a kept `.env` lacks. As before,
+  `.gitignore` gets the lines it lacks and `CLAUDE.md` or `GEMINI.md` the line that reads `AGENTS.md`. A new folder
+  gets the same files as before.
+- **Insight's Embeddings and Collections pages keep the file's entries** (TUVL-BUG-0059). A save could write the page's
+  list over entries the file had. The list now comes from the file as it was last read, a save waits until the file
+  has been read, a read or save that fails shows its reason, and an embedding without a provider can be saved.
+- **Half-typed text no longer blanks Insight** (TUVL-BUG-0060). A workflow text that is not complete is reported beside
+  the editor, and an engine name that is not known is drawn as unknown. An error while drawing stays in its page, or
+  in the canvas or the side panel, with a way on, and the drafts of the Workflows page are kept. The fields of an
+  approval form keep the text as typed; it is read on submit, and a field that does not parse says so.
+- **An open run in Insight shows each approval with its own arguments** (TUVL-BUG-0063). The next approval of the same
+  run could show the form of the one before.
+- **A hook with the action `log` or `notify` no longer ends the run** (TUVL-BUG-0017). A `log` hook writes the log
+  line `workflow.hook`, with the event in `hook_event`; a `notify` hook has nothing to send with in a run and logs
+  `hook.notify_unavailable`.
+- **A streamed model answer keeps line separators that stand inside its text** (TUVL-BUG-0031). An answer that held
+  U+2028, U+2029 or U+0085 lost the piece it stood in.
+- **A bundle that cannot start and a run that was rolled back exit non-zero** (TUVL-BUG-0039). `tuvl serve app --bundle`
+  exits 3 when the startup fails, as it does for a project directory; `tuvl follow run` and `tuvl run workflow` exit 1
+  for `aborted` and `compensated` too.
+- **An unreachable Redis answers `503` and a malformed login `422`** (TUVL-BUG-0012). With Redis as the session store, a
+  check, a revocation or a session end that cannot reach it is answered like one that cannot reach Postgres, and the
+  change is not made. `POST /auth/token` and `POST /auth/password/forgot` answer `422` to control characters and to
+  text that is not valid UTF-8, whoever has an account.
+- **`tuvl deploy` shows a new administrator's password as soon as the cloud accepts the deployment** (TUVL-BUG-0049),
+  also with `--no-follow` and when following fails afterwards: nobody else has it. A status request that gets no usable
+  answer is repeated up to four times, and the command printed for a deploy that waits for approval names the cloud
+  (`--url`) and is quoted for a shell.
+- **The CI file that `tuvl init --ci` writes passes on a checkout without a `.env`** (TUVL-BUG-0066). Both the GitHub
+  and the GitLab file set a placeholder for `POSTGRES_PASSWORD`; the gate opens no connection. An existing project
+  adds the block by hand (`docs/authoring.md`).
+- **The repository's fresh-install check fails when a module does not import** (TUVL-BUG-0064). The step passed
+  whatever its import sweep found.
 
 ---
 

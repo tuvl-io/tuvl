@@ -22,7 +22,8 @@ description: "Implement a tool agent: db (model operations), http (external API)
 - `read`/`delete` require a `not_found` route; `create`/`update`/`upsert` a `conflict` route.
 - http: `tool: { use: http, method: POST, url: "${ENV:default}", body: {...}, map: { out: response.body.x }, idempotency: auto }`.
   POST/PUT/PATCH/DELETE are writes unless you declare `effect: read` on the agent. Route `http_4xx`
-  signals as needed; outages go to `error` — route them somewhere safe.
+  signals as needed; outages go to `error` — route them somewhere safe. No cookie is kept between calls:
+  send one with `headers: { Cookie: … }`.
 - storage: `tool: { use: storage, store: invoices, op: put, key: "{{ id }}.pdf", body: "{{ pdf_b64 }}", encoding: base64 }`
   on a store declared in `storage/*.yaml` (`kind: Storage`: `s3`, `azure`, `gcs` or `local`; secrets as
   `${ENV}`, never literal). A `local` store's `root` is under `./data/` (default `./data/storage`), hidden, or outside

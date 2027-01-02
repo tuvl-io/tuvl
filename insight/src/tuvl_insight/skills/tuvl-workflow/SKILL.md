@@ -50,7 +50,8 @@ trigger:
 - The run receives a **reference**, never the bytes: `{ store, key, name, size, content_type, sha256 }`. Use `{{ invoice.key }}` in expressions,
   a `storage` tool with `key: "{{ invoice.key }}"` to read it, or `await ctx.read_file(inp.invoice)` in a code agent. A child workflow or a human form
   may receive it too.
-- A JSON body or query cannot name a file (422): the only way to get a reference is to upload. Limits answer 413 (size), 400 (count), 415 (type).
+- A JSON body or query cannot name a file (422): the only way to get a reference is to upload. A `json` input is not checked for references:
+  declare a file as `file`. Limits answer 413 (size), 400 (count), 415 (type).
 - V037: `upload` with no `file` input is an error, and so are an unknown or read-only store, a `file` nested deeper than `file` / `list[file]`, and a `file`
   input on a workflow exported over MCP; a `file` input on a route with no `upload`, or a public upload, only warns.
 - Only an upload route may take more than `TUVL_MAX_BODY_BYTES`; elsewhere a larger body is `413`, whatever its content type.

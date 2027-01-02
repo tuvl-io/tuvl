@@ -476,9 +476,11 @@ A value that is not 64 hex characters stops the boot naming the variable. Revoca
 | 401 / `UNAUTHENTICATED` | Not (or no longer) authenticated | missing/malformed token; bad signature; expired token; `alg` other than `EdDSA`; wrong issuer; revoked (blacklisted) token; token issued before its user's sessions were ended; token missing `sub`/`iat` or carrying a malformed claim; wrong password (generic message, timing-equalised) |
 | 403 / `PERMISSION_DENIED` | Authenticated but not allowed | missing required scope or group; federated email domain not in `allowed_domains`, or an unverified address where it is set; auto-link refusal because the sign-in's or the account's address is unverified; disabled account at federated login |
 | 404 / `NOT_FOUND` | Resource absent — or deliberately indistinguishable from absent | unknown user/role id in admin CRUD; unknown workflow; another principal's or tenant's run (existence not leaked) |
-| 409 / `ALREADY_EXISTS` | State conflict | bootstrap after first user exists; duplicate user email (in any case) or role name |
-| 429 | Too many failed sign-ins | `POST /auth/token` for a login (or an address) that has to wait; `Retry-After` says how long |
-| 422 | Input the IAM rules refuse | a password under 8 characters or over 72 bytes; a role name or scope a token cannot carry |
+| 400 | A proof that does not hold | a wrong present password at `POST /auth/password/change`; a set-password link that is wrong, used or expired |
+| 409 / `ALREADY_EXISTS` | State conflict | bootstrap after first user exists; duplicate user email (in any case) or role name; `POST /auth/password/forgot` on an application that sends no links; `POST /auth/password/change` for an account without a password here |
+| 429 | Too many tries | `POST /auth/token` or `POST /auth/password/change` for a login (or an address) that has to wait after wrong passwords; `POST /auth/password/forgot` after ten asks in 15 minutes from one network address; `Retry-After` says how long |
+| 422 | Input the IAM rules refuse | a password under 8 characters or over 72 bytes; a new password equal to the present one; a login with control characters or text that is not valid UTF-8; something that is not an email address at `POST /auth/password/forgot`; a role name or scope a token cannot carry |
+| 503 | The session store cannot be reached | Redis (or Postgres, without Redis) does not answer: a token cannot be checked, or a session end or a revocation cannot be recorded, and nothing is changed |
 | 501 | Provider declared but unusable | federation provider missing `client_id`/`client_secret` |
 
 Rules of thumb: 401 always carries `WWW-Authenticate: Bearer` and means "re-authenticate"; 403 means "re-authenticating as yourself won't help"; login failures never distinguish unknown-user from wrong-password.
@@ -496,7 +498,7 @@ Rules of thumb: 401 always carries `WWW-Authenticate: Bearer` and means "re-auth
 | `tuvl/core/auth/crypto.py` | bcrypt hashing/verification + threadpool wrappers |
 | `tuvl/core/auth/blacklist.py` | Token revocation and session-end store (Redis, or Postgres when no Redis is deployed) |
 | `tuvl/core/auth/iam_service.py` | Transport-neutral IAM service — the one implementation of bootstrap, login, refresh/logout, user & role CRUD, and federation-provider admin; `router.py` is a thin adapter over it |
-| `tuvl/core/auth/router.py` | `/auth` REST surface: bootstrap, login, me/refresh/logout, user & role admin — a thin adapter over `iam_service.py` |
+| `tuvl/core/auth/router.py` | `/auth` REST surface: bootstrap, login, me/refresh/logout, passwords (set, forgot, change), user & role admin — a thin adapter over `iam_service.py` |
 | `tuvl/core/auth/federation.py` | Federated login (OAuth authorization-code and device flows) and the `/auth/admin/federation` provider admin |
 | `tuvl/core/auth/seed.py` | `kind: RoleSeed` and the once-only first-boot seed (roles + `TUVL_BOOTSTRAP_ADMIN_*` administrator) |
 | `tuvl/cli/commands/iam.py` | `tuvl iam`: the production IAM command line |
