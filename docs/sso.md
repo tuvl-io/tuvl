@@ -633,8 +633,9 @@ What happens at sign-in:
 1. The ID token is checked against the provider's keys: signature, issuer, audience, expiry and the nonce of
    this sign-in. PKCE is always used.
 2. The user is found by their id at the provider, or linked to an existing account with the same address when
-   the provider says `email_verified` (otherwise the sign-in is refused with `403`), or created without a
-   password. A name changed at the provider, or a verified new address, is taken over at the next sign-in.
+   the provider says `email_verified` and the account's own address is verified (otherwise the sign-in is
+   refused with `403`), or created without a password. A name changed at the provider, or a verified new
+   address, is taken over at the next sign-in.
 3. **Roles.** The roles this application published are the provider's to give: the user gets exactly those
    the ID token names, and loses the others. Roles it never published (a local service role) are left alone.
    A name the application does not know is logged and ignored.

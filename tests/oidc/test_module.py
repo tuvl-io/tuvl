@@ -267,6 +267,19 @@ async def test_an_address_the_hub_verified_links_the_account(world: World) -> No
     assert claims["sub"] == str(admin.id)
 
 
+async def test_an_address_the_hub_verified_does_not_join_an_unverified_account(
+    world: World,
+) -> None:
+    FEDERATION_REGISTRY["central"] = federation(publish_roles=False)
+    async with await world.module_session() as db:
+        db.add(IAMUser(email="root@hr.test", federated_provider="other", federated_sub="other-1"))
+        await db.commit()
+    hub_user = await _hub_user_from_upstream(world, verified=True)
+
+    callback = await _module_callback_with_hub_session(world, hub_user)
+    assert callback.status_code == 403 and "never verified" in callback.json()["detail"]
+
+
 async def test_local_sign_in_is_off_by_default(hr: World) -> None:
     async with await hr.module_session() as db:
         await iam_service.create_user(db, email="ops@hr.test", password="pw-123456!")

@@ -16,6 +16,7 @@ import secrets
 from typing import Annotated, Any
 from urllib.parse import quote_plus, urlencode, urlparse
 
+import httpx
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
@@ -191,6 +192,26 @@ def _pkce_pair() -> tuple[str, str]:
     return verifier, base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
 
 
+def _says_verified(claim: Any) -> bool:
+    """Whether an ``email_verified`` claim says yes: ``true``, or the text some providers send for it."""
+    return claim is True or (isinstance(claim, str) and claim.strip().lower() == "true")
+
+
+async def _github_emails(urls: dict[str, str], access_token: str | None) -> list[dict[str, Any]]:
+    """The account's addresses, each with GitHub's ``primary`` and ``verified``; empty when it gives none."""
+    profile_url = urls.get("userinfo_url") or _BUILTIN_URLS["github"]["userinfo_url"]
+    try:
+        resp = await get_http_client(timeout=15.0).get(
+            f"{profile_url.rstrip('/')}/emails",
+            headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json"},
+        )
+        entries: list[dict[str, Any]] = resp.json() if resp.status_code == 200 else []
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("auth.federation.emails_unavailable", error=type(exc).__name__)
+        return []
+    return entries
+
+
 async def _login_with_access_token(
     provider: str, urls: dict[str, str], access_token: str, session: AsyncSession
 ) -> str:
@@ -242,10 +263,10 @@ async def _federated_user(
     # Normalize email + subject across providers
     email: str | None = profile.get("email")
     # Whether the identity provider asserts this email is verified. OIDC carries
-    # the standard ``email_verified`` claim; for GitHub we only trust the email
-    # fetched from the verified /user/emails path below. Defaults to False so an
-    # unverified email can never auto-link to an existing account.
-    email_verified: bool = bool(profile.get("email_verified", False))
+    # the standard ``email_verified`` claim; for GitHub the /user/emails list below
+    # says it. Defaults to False so an unverified email can never auto-link to an
+    # existing account.
+    email_verified = _says_verified(profile.get("email_verified"))
     if not email and provider_type == "microsoft":
         # Graph's /me has no ``email``: the mailbox address is ``mail``; a work or school account without
         # one is still signed in as its principal name, when that is an address.
@@ -264,31 +285,18 @@ async def _federated_user(
         first_name = parts[0]
         if len(parts) > 1:
             last_name = parts[1]
-    if not email and provider_type == "github":
-        # GitHub users with private email settings don't expose email in the
-        # primary profile endpoint.  Fall back to the /user/emails API which
-        # lists all addresses including the primary/verified private one.
-        emails_client = get_http_client(timeout=15.0)
-        emails_resp = await emails_client.get(
-            "https://api.github.com/user/emails",
-            headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json"},
-        )
-        if emails_resp.status_code == 200:
-            email_entries: list[dict[str, Any]] = emails_resp.json()
-            # Prefer the primary+verified address; fall back to first verified.
-            primary = next(
-                (e["email"] for e in email_entries if e.get("primary") and e.get("verified")),
-                None,
+    if provider_type == "github" and not email_verified:
+        # The profile holds the public address, if any, without saying whether it is
+        # verified; the list of addresses says it, and holds the private ones too.
+        verified = [e for e in await _github_emails(urls, access_token) if e.get("verified")]
+        if email:
+            email_verified = any(
+                iam_service.normalize_email(e["email"]) == iam_service.normalize_email(email)
+                for e in verified
             )
-            if primary is None:
-                primary = next(
-                    (e["email"] for e in email_entries if e.get("verified")),
-                    None,
-                )
-            email = primary
-            # ``primary`` was selected only from entries with verified=True.
-            if primary is not None:
-                email_verified = True
+        elif verified:
+            email = next((e for e in verified if e.get("primary")), verified[0])["email"]
+            email_verified = True
 
     if not email:
         raise HTTPException(
@@ -298,6 +306,7 @@ async def _federated_user(
 
     # Domain restriction: check allowed_domains from FEDERATION_REGISTRY
     from tuvl.core.auth.federation_loader import FEDERATION_REGISTRY as _FED_REG
+    from tuvl.core.auth.federation_loader import names_one_tenant
 
     _reg_entry = _FED_REG.get(provider)
     if _reg_entry is not None:
@@ -313,6 +322,21 @@ async def _federated_user(
                     detail=(
                         f"Your email domain '{_email_domain}' is not permitted for this provider. "
                         f"Contact your administrator."
+                    ),
+                )
+            # Microsoft sends no claim: an organization's own tenant answers for its people's addresses
+            vouched = email_verified or (
+                provider_type == "microsoft"
+                and "email_verified" not in profile
+                and names_one_tenant(_reg_entry.get("spec", {}))
+            )
+            if not vouched:
+                logger.warning("auth.federation.address_unverified", provider=provider)
+                raise HTTPException(
+                    status_code=403,
+                    detail=(
+                        "This sign-in is limited to certain email domains, and the identity provider "
+                        "did not confirm that your email address is verified. Contact your administrator."
                     ),
                 )
 
@@ -342,6 +366,22 @@ async def _federated_user(
                         "An account with this email already exists, but the identity "
                         "provider did not verify the email address. Sign in with your "
                         "existing credentials and link this provider from account settings."
+                    ),
+                )
+            if not existing_by_email.email_verified:
+                # an administrator, an invitation and the seed make verified accounts: this one
+                # belongs to an identity whose provider did not verify the address
+                logger.warning(
+                    "auth.federation.account_unverified",
+                    user_id=str(existing_by_email.id),
+                    provider=provider,
+                )
+                raise HTTPException(
+                    status_code=403,
+                    detail=(
+                        "An account with this email already exists, but its email address was never "
+                        "verified. Sign in the way you did before, or ask an administrator to check "
+                        "the account."
                     ),
                 )
             user = existing_by_email

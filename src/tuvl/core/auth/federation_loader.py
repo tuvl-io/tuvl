@@ -20,7 +20,8 @@ Each YAML in the project's ``federation/`` directory must have:
       # Microsoft-only
       tenant_id: common
       # Restrict login to users whose email domain is in this list.
-      # Omit to allow any email address from the provider.
+      # Omit to allow any email address from the provider. The provider must have verified the
+      # address; for microsoft, a tenant_id that names one tenant stands in for that.
       # allowed_domains:
       #   - example.com
       # Role to assign automatically when a new federated user logs in for the
@@ -96,6 +97,11 @@ _SPEC_FIELDS = frozenset(
         "local_login",
     }
 )
+#: Microsoft ``tenant_id`` values that accept accounts of more than one organization; the last is the id of
+#: the tenant that holds all personal accounts.
+_SHARED_TENANTS = frozenset(
+    {"", "common", "organizations", "consumers", "9188040d-6c67-4c5b-b112-36a304b66dad"}
+)
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
@@ -139,6 +145,22 @@ def read_enabled(data: dict[str, Any]) -> bool:
     if problem:
         raise ValueError(problem)
     return value if isinstance(value, bool) else value.strip().lower() == "true"
+
+
+def names_one_tenant(spec: dict[str, Any]) -> bool:
+    """Whether a Microsoft provider's ``spec`` signs in the accounts of one named tenant only. An
+    ``auth_url`` or ``token_url`` of its own must name that tenant too."""
+    tenant = str(spec.get("tenant_id") or "").strip().lower()
+    if tenant in _SHARED_TENANTS:
+        return False
+    try:
+        return all(
+            urlsplit(str(spec[key])).path.lower().startswith(f"/{tenant}/")
+            for key in ("auth_url", "token_url")
+            if spec.get(key)
+        )
+    except ValueError:  # not an address
+        return False
 
 
 def unknown_spec_fields(data: Any) -> list[str]:
@@ -327,7 +349,16 @@ def _register_federation_from_dict(data: dict[str, Any], filename: str = "<unkno
         return
     FEDERATION_REGISTRY[name] = resolved
     FEDERATION_SOURCES[name] = filename
-    provider_type = resolved.get("spec", {}).get("provider", name)
+    spec = resolved.get("spec", {})
+    provider_type = spec.get("provider", name)
+    if provider_type == "microsoft" and spec.get("allowed_domains") and not names_one_tenant(spec):
+        logger.warning(
+            "auth.federation.domains_need_tenant",
+            provider=name,
+            file=filename,
+            hint="Microsoft does not say whether it verified an address, so allowed_domains refuses "
+            "these sign-ins; set tenant_id to your organization's tenant",
+        )
     logger.info("Federation provider loaded", name=name, type=provider_type)
 
 
