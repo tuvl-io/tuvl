@@ -402,19 +402,19 @@ class Worker:
         try:
             await self._until_revoked(run_id, lease)
         except Exception as exc:
+            from tuvl.runtime.runner import exception_message
+
             logger.exception("runtime.run.crashed", run_id=str(run_id))
+            message = runtime_env.redact(exception_message(exc))
             async with AsyncSession(self.engine) as s:
                 if await release(
                     s,
                     run_id,
                     self.owner,
                     "failed",
-                    error={
-                        "error_type": "executor_crashed",
-                        "message": runtime_env.redact(str(exc)),
-                    },
+                    error={"error_type": "executor_crashed", "message": message},
                 ):
-                    await journal.append_event(s, run_id, "run_failed", payload={"error": str(exc)})
+                    await journal.append_event(s, run_id, "run_failed", payload={"error": message})
                 await s.commit()
         finally:
             beat.cancel()

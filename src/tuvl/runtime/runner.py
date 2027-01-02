@@ -1038,11 +1038,14 @@ def exception_message(exc: Exception) -> str:
     """The text a run records for an exception. A database error carries the statement and its
     parameters, which can hold other people's data: keep the driver's first line, the constraint
     and not the values."""
-    from sqlalchemy.exc import DBAPIError
+    from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 
     if isinstance(exc, DBAPIError) and exc.orig is not None:
         first = (str(exc.orig).splitlines() or [""])[0]
         return f"{type(exc).__name__}: {first}"
+    if isinstance(exc, SQLAlchemyError):
+        # A PendingRollbackError quotes the whole text of the database error before it.
+        return f"{type(exc).__name__}: {(str(exc).splitlines() or [''])[0]}"
     return f"{type(exc).__name__}: {exc}"
 
 
