@@ -50,6 +50,7 @@ INVITATION, RESET, FORGOT = "invitation", "reset", "forgot"
 #: how long the link a person asked for works, and how many one person is sent in an hour
 FORGOT_LINK_HOURS = 1
 FORGOT_LINKS_PER_HOUR = 3
+FORGOT_LINKS_PER_DAY = 10
 
 
 def is_address(value: str) -> bool:
@@ -177,10 +178,16 @@ def state_of(user: IAMUser) -> str:
     return "invited" if pending(user) else "active"
 
 
-async def latest_invitation(db: AsyncSession, user_id: uuid.UUID) -> OIDCInvitation | None:
+async def latest_invitation(
+    db: AsyncSession, user_id: uuid.UUID, *, forgot: bool = False
+) -> OIDCInvitation | None:
+    """The newest invitation a client or an administrator asked for; with *forgot* the newest the person
+    asked for themself. The two never replace each other: an ask that needs nothing but an address must
+    not stop a link someone with authority had sent."""
+    asked = col(OIDCInvitation.reason) == FORGOT
     rows = await db.exec(
         select(OIDCInvitation)
-        .where(OIDCInvitation.user_id == user_id)
+        .where(OIDCInvitation.user_id == user_id, asked if forgot else ~asked)
         .order_by(col(OIDCInvitation.created_at).desc(), col(OIDCInvitation.id).desc())
         .limit(1)
     )
@@ -614,8 +621,9 @@ async def forgot_password(db: AsyncSession, email: str, client_id: str | None = 
     Nothing is sent, and the caller is told nothing, when the address has no account, the account is
     switched off or has no password (a person who was invited and has not signed in asks whoever invited
     them; one who signs in through another provider has none here), or the person was sent
-    ``FORGOT_LINKS_PER_HOUR`` already. The present password works until the link is used. *client_id*
-    is the application the person came from, for the delivery to say and to return them to.
+    ``FORGOT_LINKS_PER_HOUR`` already in this hour or ``FORGOT_LINKS_PER_DAY`` in this day. The present
+    password and every link the person already has work until one link is used. *client_id* is the
+    application the person came from, for the delivery to say and to return them to.
     """
     who = hashlib.sha256(iam_service.normalize_email(email).encode()).hexdigest()[:16]
     user = await iam_service.get_user_by_login(db, email) if is_address(email) else None
@@ -633,16 +641,30 @@ async def forgot_password(db: AsyncSession, email: str, client_id: str | None = 
         return False
     user_id = user.id
     await _one_at_a_time(db, f"oidc-forgot:{user_id}")
-    sent = (
-        await db.exec(
+    at = service.now()
+    waiting = await latest_invitation(db, user_id, forgot=True)
+    if waiting is not None and waiting.started_at is None and waiting.created_at > at - _HOUR:
+        # an earlier ask that delivery could not take (the queue was down): it is counted, send that one
+        waiting.expires_at = at + datetime.timedelta(hours=FORGOT_LINK_HOURS)
+        db.add(waiting)
+        await db.commit()
+        await _hand_over(db, waiting)
+        return True
+
+    async def sent_since(since: datetime.datetime) -> int:
+        count = await db.exec(
             select(func.count()).where(
                 OIDCInvitation.user_id == user_id,
                 OIDCInvitation.reason == FORGOT,
-                col(OIDCInvitation.created_at) > service.now() - _HOUR,
+                col(OIDCInvitation.created_at) > since,
             )
         )
-    ).one()
-    if int(sent) >= FORGOT_LINKS_PER_HOUR:
+        return int(count.one())
+
+    if (
+        await sent_since(at - _HOUR) >= FORGOT_LINKS_PER_HOUR
+        or await sent_since(at - datetime.timedelta(days=1)) >= FORGOT_LINKS_PER_DAY
+    ):
         await db.commit()
         logger.warning(
             "oidc.forgot.nothing_sent", login_hash=who, reason="limit", user_id=str(user_id)
@@ -684,7 +706,8 @@ class InvitationLink:
 
 async def take_link(db: AsyncSession, invitation_id: uuid.UUID) -> InvitationLink | None:
     """Make the set-password link of an invitation and say whom to send it to. Earlier links of the
-    person stop working; taking it again makes a new one.
+    person stop working (not for a link the person asked for themself, which ends no other); taking it
+    again makes a new one.
 
     ``None`` when there is nothing to send: the invitation is unknown, expired or replaced by a newer
     one, the person is gone or switched off, or (an invitation a client asked for) has signed in since.
@@ -694,16 +717,19 @@ async def take_link(db: AsyncSession, invitation_id: uuid.UUID) -> InvitationLin
     at = service.now()
     if invitation is None or invitation.user_id is None or invitation.expires_at <= at:
         return None
-    latest = await latest_invitation(db, invitation.user_id)
+    asked = invitation.reason == FORGOT
+    latest = await latest_invitation(db, invitation.user_id, forgot=asked)
     user = await iam_service.get_user_by_id(db, invitation.user_id)
     if latest is None or latest.id != invitation.id or user is None or not user.is_active:
         return None
     if invitation.reason == INVITATION and invitation.client_id is not None and not pending(user):
         return None
-    if invitation.reason == FORGOT and user.hashed_password is None:
+    if asked and user.hashed_password is None:
         return None
     try:
-        token, _ = await iam_service.issue_password_token(db, user.id, until=invitation.expires_at)
+        token, _ = await iam_service.issue_password_token(
+            db, user.id, until=invitation.expires_at, keep_earlier=asked
+        )
     except (iam_service.ValidationError, iam_service.NotFoundError):
         return None  # it ended, or the person went, in this very moment
     client = await find_client(db, invitation.client_id or "")

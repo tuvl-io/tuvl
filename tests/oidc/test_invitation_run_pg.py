@@ -245,8 +245,10 @@ async def test_asks_arriving_together_cannot_pass_a_persons_hour(provider: Provi
     assert [a.status_code for a in answers] == [202] * 8
     async with AsyncSession(provider.engine, expire_on_commit=False) as db:
         invitations = (await db.exec(select(OIDCInvitation))).all()
-        assert [i.reason for i in invitations] == ["forgot"] * 3
-        assert len((await db.exec(select(SystemRun))).all()) == 3
+        # an ask that finds the one before it still on its way to delivery joins it
+        assert 1 <= len(invitations) <= 3 and {i.reason for i in invitations} == {"forgot"}
+        assert all(i.started_at is not None for i in invitations)
+        assert len((await db.exec(select(SystemRun))).all()) == len(invitations)
     # the run of the newest ask sends the link, and it sets a new password
     await provider.work()
     (mail,) = provider.outbox

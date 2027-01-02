@@ -36,6 +36,8 @@ router = APIRouter(tags=["oidc"])
 
 SSO_COOKIE = "tuvl_sso"
 CSRF_COOKIE = "tuvl_oidc_csrf"
+#: its own, so that opening the forgot page leaves a sign-in form in another tab working
+FORGOT_CSRF_COOKIE = "tuvl_oidc_forgot_csrf"
 #: what the sign-in form carries back unchanged, to repeat the authorization request after it
 REQUEST_FIELDS = (
     "client_id",
@@ -251,9 +253,9 @@ def _login_form(
     return response
 
 
-def _set_csrf_cookie(response: Response, csrf: str) -> None:
+def _set_csrf_cookie(response: Response, csrf: str, name: str = CSRF_COOKIE) -> None:
     response.set_cookie(
-        CSRF_COOKIE,
+        name,
         csrf,
         max_age=1800,
         path="/oidc",
@@ -429,7 +431,7 @@ def _forgot_form(
         error=error,
         status=status,
     )
-    _set_csrf_cookie(response, csrf)
+    _set_csrf_cookie(response, csrf, FORGOT_CSRF_COOKIE)
     return response
 
 
@@ -456,7 +458,7 @@ async def forgot(request: Request, tasks: BackgroundTasks) -> Response:
     form = await request.form()
     fields = _sign_in_fields(form)
     csrf = str(form.get("csrf", ""))
-    cookie_csrf = request.cookies.get(CSRF_COOKIE, "")
+    cookie_csrf = request.cookies.get(FORGOT_CSRF_COOKIE, "")
     if not (csrf and hmac.compare_digest(csrf.encode(), cookie_csrf.encode())):
         return _forgot_form(fields, error="The form expired. Try again.", status=400)
     if directory.delivery_problem():
@@ -477,7 +479,7 @@ async def forgot(request: Request, tasks: BackgroundTasks) -> Response:
         return _forgot_form(fields, error="Enter an email address.", status=422)
     tasks.add_task(send_forgot_link, email, fields.get("client_id"))
     response = pages.forgot_sent_page(sign_in=_back_to_sign_in(fields))
-    response.delete_cookie(CSRF_COOKIE, path="/oidc")
+    response.delete_cookie(FORGOT_CSRF_COOKIE, path="/oidc")
     return response
 
 

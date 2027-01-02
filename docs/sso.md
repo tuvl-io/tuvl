@@ -556,7 +556,8 @@ whether the address has an account ([Authentication](auth.md#6-the-iam-model) ha
   from the central IAM's own web UI.
 
 The mail's link opens the same set-password page as an invitation. With the reason `forgot` the agent can
-name the application in `client_id` and send the person back to it afterwards.
+name the application in `client_id` and send the person back to it afterwards. A link the person asked for
+ends no link a client or an administrator had sent, and is not counted in a client's hour.
 
 ### What an administrator sees
 

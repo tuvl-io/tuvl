@@ -180,16 +180,120 @@ async def test_one_person_is_sent_three_links_an_hour(hub: World, delivery: Deli
     assert len(delivery.runs) == 4
 
 
-async def test_a_new_link_ends_the_earlier_one(hub: World, delivery: Delivery) -> None:
+async def test_a_later_ask_ends_no_link_and_using_one_ends_the_rest(
+    hub: World, delivery: Delivery
+) -> None:
     await hub.hub_user()
     await ask(hub)
     first = await take(hub, delivery.invitations[0])
     await ask(hub)
-    assert await take(hub, delivery.invitations[0]) is None  # replaced by the newer ask
+    assert await take(hub, delivery.invitations[0]) is None  # only the newest ask is sent
     second = await take(hub, delivery.invitations[1])
     assert first is not None and second is not None
-    assert await set_password(hub, first.token) == 400
-    assert await set_password(hub, second.token) == 204
+    assert await set_password(hub, first.token) == 204
+    assert await set_password(hub, second.token, "another-password-2") == 400
+
+
+async def test_an_ask_ends_no_link_an_administrator_or_a_client_had_sent(
+    hub: World, delivery: Delivery
+) -> None:
+    ada = await hub.hub_user()
+    handed = await hub.hub.post(f"/auth/admin/users/{ada.id}/invite", headers=admin())
+    assert handed.status_code == 200, handed.text
+    user_id = await made_by_hr(hub, delivery)
+    assert (await hub.hub.post(f"/oidc/users/{user_id}/password-link", auth=HR)).status_code == 200
+    queued = delivery.invitations[-1]
+    # anyone who knows the two addresses asks, and both asks are sent
+    for address in (ADA, "mira@customer.test"):
+        assert (await ask(hub, address)).status_code == 202
+    for invitation_id in delivery.invitations[-2:]:
+        assert await take(hub, invitation_id) is not None
+    # the administrator's link still sets the password, and the client's is still sent
+    assert await set_password(hub, handed.json()["token"]) == 204
+    link = await take(hub, queued)
+    assert link is not None and link.reason == "reset"
+
+
+async def test_no_link_is_made_once_the_password_was_changed_or_a_link_was_used(
+    hub: World, delivery: Delivery
+) -> None:
+    await hub.hub_user()
+    await ask(hub)  # on its way, not taken yet
+    assert (await change(hub, await token_of(hub), PASSWORD, NEW_PASSWORD)).status_code == 204
+    assert await take(hub, delivery.invitations[0]) is None
+    # a delivery step that runs again after its link was used sends no second one
+    await ask(hub)
+    link = await take(hub, delivery.invitations[1])
+    assert link is not None and await set_password(hub, link.token, "another-password-2") == 204
+    assert await take(hub, delivery.invitations[1]) is None
+    async with await hub.hub_session() as db:
+        assert None not in (await db.exec(select(IAMPasswordToken.used_at))).all()  # no open link
+
+
+async def test_a_new_password_by_link_lifts_the_wait_that_wrong_sign_ins_earned(
+    hub: World, delivery: Delivery
+) -> None:
+    await hub.hub_user()
+    for _ in range(iam_service.LOGIN_FREE_FAILURES + 3):
+        assert not await signs_in(hub, "not-the-password")
+    waiting = await hub.hub.post("/auth/token", data={"username": ADA, "password": PASSWORD})
+    assert waiting.status_code == 429
+    await ask(hub)
+    link = await take(hub, delivery.invitations[0])
+    assert link is not None and await set_password(hub, link.token) == 204
+    assert await signs_in(hub, NEW_PASSWORD)
+
+
+async def test_asks_made_while_the_queue_was_down_are_sent_by_the_next_one(
+    hub: World, delivery: Delivery
+) -> None:
+    await hub.hub_user()
+    delivery.down = True
+    for _ in range(4):
+        assert (await ask(hub)).status_code == 202
+    assert delivery.runs == [] and len(await invitations(hub)) == 1
+    delivery.down = False
+    assert (await ask(hub)).status_code == 202
+    (invitation,) = await invitations(hub)
+    assert invitation.started_at is not None and len(delivery.runs) == 1
+    assert await take(hub, invitation.id) is not None
+
+
+async def test_one_person_is_sent_ten_links_a_day(hub: World, delivery: Delivery) -> None:
+    await hub.hub_user()
+    for _ in range(directory.FORGOT_LINKS_PER_DAY):
+        iam_service.reset_login_throttle()  # the asking address is not what this test is about
+        assert (await ask(hub)).status_code == 202
+        async with await hub.hub_session() as db:  # the next ask comes an hour later
+            for row in (await db.exec(select(OIDCInvitation))).all():
+                row.created_at -= datetime.timedelta(minutes=61)
+                db.add(row)
+            await db.commit()
+    assert len(delivery.runs) == directory.FORGOT_LINKS_PER_DAY
+    assert (await ask(hub)).status_code == 202
+    assert len(delivery.runs) == directory.FORGOT_LINKS_PER_DAY
+
+
+async def test_the_answer_goes_out_before_anything_is_looked_up(
+    hub: World, delivery: Delivery, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tuvl.core.auth import router as auth_router
+    from tuvl.core.oidc import router as oidc_router
+
+    later: list[tuple[str, str | None]] = []
+
+    async def record(email: str, client_id: str | None) -> None:
+        later.append((email, client_id))
+
+    monkeypatch.setattr(auth_router, "send_forgot_link", record)
+    monkeypatch.setattr(oidc_router, "send_forgot_link", record)
+    await hub.hub_user()
+    assert (await ask(hub, client_id="hr")).status_code == 202
+    page = await hub.hub.get("/oidc/forgot", params=REQUEST)
+    sent = await hub.hub.post("/oidc/forgot", data={**form_fields(page.text), "email": ADA})
+    assert sent.status_code == 200 and pages.FORGOT_SENT in sent.text
+    # the routes only queued the work: the answers were made without reading or storing anything
+    assert later == [(ADA, "hr"), (ADA, "hr")] and await invitations(hub) == []
 
 
 async def test_an_asking_address_is_stopped_after_ten_asks_whoever_it_asks_for(
@@ -426,6 +530,31 @@ async def test_the_clients_link_is_for_the_people_it_made_and_uses_its_hour(
     assert len(delivery.runs) == 2
 
 
+async def test_the_clients_link_needs_write_access_an_allowed_domain_and_a_password(
+    hub: World, delivery: Delivery
+) -> None:
+    user_id = await made_by_hr(hub, delivery)
+    path = f"/oidc/users/{user_id}/password-link"
+    for doc in (
+        hr_doc(denied_email_domains=["customer.test"]),
+        client_doc(directory={"roles": ["employee"]}),  # may give roles, not create or invite
+    ):
+        CLIENT_REGISTRY.clear()
+        register_client_from_dict(doc)
+        assert (await hub.hub.post(path, auth=HR)).status_code == 403
+    CLIENT_REGISTRY.clear()
+    register_client_from_dict(hr_doc())
+    async with await hub.hub_session() as db:
+        row = await iam_service.get_user_by_id(db, uuid.UUID(user_id))
+        assert row is not None
+        row.hashed_password, row.federated_provider, row.federated_sub = None, "google", "g-9"
+        db.add(row)
+        await db.commit()
+    answer = await hub.hub.post(path, auth=HR)
+    assert answer.status_code == 409 and "another provider" in answer.text
+    assert len(delivery.runs) == 1
+
+
 async def test_a_person_switched_off_is_sent_no_link(hub: World, delivery: Delivery) -> None:
     user_id = await made_by_hr(hub, delivery)
     async with await hub.hub_session() as db:
@@ -492,6 +621,16 @@ async def test_the_forgot_page_sends_the_link_and_leads_back_to_the_sign_in(
     )
     assert (other.status_code, other.text) == (sent.status_code, sent.text)
     assert len(delivery.runs) == 1
+
+
+async def test_the_forgot_page_leaves_an_open_sign_in_form_working(
+    hub: World, delivery: Delivery
+) -> None:
+    await hub.hub_user()
+    form = form_fields((await hub.hub.get("/oidc/authorize", params=REQUEST)).text)
+    assert (await hub.hub.get("/oidc/forgot", params=REQUEST)).status_code == 200
+    answer = await hub.hub.post("/oidc/login", data={**form, "email": ADA, "password": PASSWORD})
+    assert answer.status_code == 303, answer.text
 
 
 async def test_the_forgot_page_without_a_sign_in_to_return_to(
