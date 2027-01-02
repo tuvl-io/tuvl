@@ -120,7 +120,7 @@ export function RunDetail({ runId }: { runId: string }) {
         {r.error && <p className="text-xs text-rose-400 font-mono break-words">{r.error}</p>}
       </div>
       <div className="flex-1 min-h-0 overflow-auto px-4 py-3 space-y-4">
-        {r.approval && r.approval.status === 'pending' && <ApprovalCard approval={r.approval} />}
+        {r.approval && r.approval.status === 'pending' && <ApprovalCard key={r.approval.approval_id} approval={r.approval} />}
         {r.status === 'paused' && !r.approval && (
           <PausedCard key={`${r.run_id}-${events.length}`} runId={r.run_id}
             reason={String([...events].reverse().find((e) => e.type === 'paused')?.payload.reason ?? '') || null} />
