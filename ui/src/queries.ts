@@ -182,7 +182,7 @@ export function useRegistryFile<T>(kind: ConfigKind, name: string) {
   return useQuery({
     queryKey: keys.file(kind, name),
     queryFn: () => fetchFile<T>(kind, name),
-    retry: false,
+    ...throughRestart,
   })
 }
 
