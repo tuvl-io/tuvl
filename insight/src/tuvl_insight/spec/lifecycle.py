@@ -216,6 +216,13 @@ def resolve_spec(project: Path, ref: str) -> Path:
 _SPEC_HASH = re.compile(r"^(\s*spec_hash:\s*)\S+", re.M)
 
 
+def with_spec_hash(plan_text: str, digest: str) -> str:
+    """The task list with *digest* as its ``spec_hash``, quoted like `generate tasks` writes it: a hash of digits
+    only is a number in YAML without quotes."""
+    scalar = yaml.safe_dump({"spec_hash": digest}).partition(": ")[2].strip()
+    return _SPEC_HASH.sub(lambda m: f"{m.group(1)}{scalar}", plan_text, count=1)
+
+
 def refresh_plan_hash(project: Path, spec_file: Path) -> bool:
     """Re-record the whole-spec hash in the spec's task list after a front-matter-only edit."""
     from tuvl_insight.spec.parse import parse_text
@@ -230,7 +237,7 @@ def refresh_plan_hash(project: Path, spec_file: Path) -> bool:
     if plan is None:
         return False
     old = plan.read_text()
-    new = _SPEC_HASH.sub(lambda m: f"{m.group(1)}{spec.hash}", old, count=1)
+    new = with_spec_hash(old, spec.hash)
     if new != old:
         plan.write_text(new)
     return True

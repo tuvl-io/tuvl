@@ -10,7 +10,7 @@ from typer.testing import CliRunner
 from tuvl.cli import app
 from tuvl_insight.cli.commands.init import _SAMPLE_TRIAGE_SPEC
 from tuvl_insight.coding_agents import Settings, write_settings
-from tuvl_insight.spec import ids, lifecycle
+from tuvl_insight.spec import ids, lifecycle, parse
 
 runner = CliRunner()
 
@@ -224,6 +224,53 @@ def test_re_running_tasks_keeps_ids_and_the_plan_hash_follows_the_front_matter(
     run(project, "generate", "tasks", "triage")
     again = yaml.safe_load(plan.read_text())
     assert [t["id"] for t in again["spec"]["tasks"]] == [t["id"] for t in first["spec"]["tasks"]]
+
+
+def test_a_hash_of_digits_only_stays_text_in_the_task_list(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run(project, "approve", "spec", "triage")
+    run(project, "generate", "tasks", "triage")
+    plan = spec_file(project, "triage.tasks.yaml")
+    derived = plan.read_text()
+    for digest in ("466930604409", "012345670123", "3cb4e178eb16"):
+        assert (
+            yaml.safe_load(lifecycle.with_spec_hash(derived, digest))["metadata"]["spec_hash"]
+            == digest
+        )
+
+    real = parse.content_hash
+    monkeypatch.setattr(
+        parse, "content_hash", lambda text: "466930604409" if text.startswith("---") else real(text)
+    )
+    run(project, "reopen", "spec", "triage")
+    approved = run(project, "approve", "spec", "triage")
+    assert approved.exit_code == 0, approved.output
+    assert yaml.safe_load(plan.read_text())["metadata"]["spec_hash"] == "466930604409"
+    written = plan.read_text()
+    run(project, "generate", "tasks", "triage")
+    assert plan.read_text() == written  # both commands write the hash the same way
+    assert "P001" not in run(project, "lint", "spec", "triage").output
+
+
+def test_a_task_list_with_a_number_for_its_hash_names_the_fix(project: Path) -> None:
+    run(project, "approve", "spec", "triage")
+    run(project, "generate", "tasks", "triage")
+    plan = spec_file(project, "triage.tasks.yaml")
+    good = plan.read_text()
+    digest = yaml.safe_load(good)["metadata"]["spec_hash"]
+    plan.write_text(lifecycle.with_spec_hash(good, digest).replace(digest, "466930604409", 1))
+
+    linted = run(project, "lint", "spec")
+    said = " ".join(linted.output.split())
+    assert linted.exit_code == 1 and "P001" in said and "tuvl generate tasks triage" in said
+    for args in (("--no-tests",), ("--no-tests", "--check")):
+        done = run(project, "generate", "ui-spec", *args)
+        assert done.exit_code == 1 and isinstance(done.exception, SystemExit)
+        assert "tuvl lint spec" in " ".join(done.output.split())
+
+    assert run(project, "generate", "tasks", "triage").exit_code == 0
+    assert yaml.safe_load(plan.read_text())["metadata"]["spec_hash"] == digest
 
 
 def test_actions_need_to_know_who_you_are(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:

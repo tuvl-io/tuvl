@@ -11,6 +11,7 @@ from rich.console import Console
 from rich.markup import escape
 
 from tuvl_insight import audit
+from tuvl_insight.spec.tasks import TaskPlanError
 from tuvl_insight.uispec import DEFAULT_BASE, SPECS_DIR, check, collect, generate
 
 console = Console()
@@ -19,6 +20,11 @@ ui_app = typer.Typer(
 )
 
 ProjectOpt = Annotated[Path, typer.Option("--project-dir", "-d", help="tuvl project directory")]
+
+
+def _bad_plan(exc: TaskPlanError) -> typer.Exit:
+    console.print(f"[red]{escape(str(exc))}[/red]")
+    return typer.Exit(1)
 
 
 @ui_app.command("spec")
@@ -52,7 +58,10 @@ def spec_cmd(
     """
     project = project_dir.resolve()
     if check_only:
-        outcome = check(project, run_tests=not no_tests, base_url=base_url)
+        try:
+            outcome = check(project, run_tests=not no_tests, base_url=base_url)
+        except TaskPlanError as exc:
+            raise _bad_plan(exc) from exc
         if as_json:
             typer.echo(json.dumps({"ok": outcome.clean, **vars(outcome)}, indent=2))
         else:
@@ -71,7 +80,10 @@ def spec_cmd(
             else:
                 console.print("Run `tuvl generate ui-spec` to regenerate.")
         raise typer.Exit(0 if outcome.clean else 1)
-    facts = collect(project, run_tests=not no_tests)
+    try:
+        facts = collect(project, run_tests=not no_tests)
+    except TaskPlanError as exc:
+        raise _bad_plan(exc) from exc
     outcome = generate(
         project,
         only=workflow,

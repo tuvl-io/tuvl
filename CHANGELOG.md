@@ -51,6 +51,10 @@ release below is the current one.
   when the variable's name holds `tuvl`, or when the call has an option that only `tuvl deploy` has (`--set-hostname`,
   `--check-dns`, `--ui-only`, `--sign-key`, `--token-stdin`, `--no-admin`). The `tuvl-upgrade` skill's search does the same and
   also looks in `deploy/`.
+- **A spec whose hash has digits only keeps a valid task list** (TUVL-BUG-0002). `tuvl approve spec`, `tuvl reopen spec`
+  and `tuvl renumber idea` wrote such a hash without quotes, so YAML read a number: `tuvl lint spec` refused the task
+  list and `tuvl generate ui-spec` ended in a traceback. The hash is now written as `tuvl generate tasks` writes it, lint
+  names that command as the repair for a file that already has the number, and `generate ui-spec` says what is wrong.
 
 ---
 

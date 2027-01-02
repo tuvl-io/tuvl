@@ -796,7 +796,10 @@ def plan_findings(project: Path, spec: Spec, structure: Structure) -> list[Findi
     except ValidationError as exc:
         for error in exc.errors()[:5]:
             where = ".".join(str(p) for p in error["loc"])
-            add("P001", 1, f"not a TaskPlan: {where}: {error['msg']}")
+            fix = ""
+            if error["type"] == "string_type" and error["loc"][-1] in ("spec_hash", "hash"):
+                fix = f" (a hash of digits only needs quotes; `tuvl generate tasks {spec.name}` writes it again)"
+            add("P001", 1, f"not a TaskPlan: {where}: {error['msg']}{fix}")
         return out
     flows = structure.flows
     examples = {ex.name for ex in spec.examples}
