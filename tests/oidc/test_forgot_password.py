@@ -669,8 +669,10 @@ async def test_a_forgot_form_from_elsewhere_or_not_an_address_sends_nothing(
 async def test_the_forgot_page_of_a_provider_without_a_delivery_says_so(world: World) -> None:
     await world.hub_user()
     page = await world.hub.get("/oidc/forgot", params=REQUEST)
-    sent = await world.hub.post("/oidc/forgot", data={**form_fields(page.text), "email": ADA})
-    assert sent.status_code == 409 and "sends no set-password links" in sent.text
+    sent = await world.hub.post("/oidc/forgot", data={"csrf": "x", "email": ADA})
+    for answer in (page, sent):
+        assert answer.status_code == 409 and "sends no set-password links" in answer.text
+        assert "<form" not in answer.text and "set-cookie" not in answer.headers
     assert await invitations(world) == []
 
 

@@ -551,7 +551,8 @@ whether the address has an account ([Authentication](auth.md#6-the-iam-model) ha
   address, says the same sentence after every ask, and offers the way back to the sign-in.
 - **An application's own sign-in page** is given `forgot=1` and links to
   `https://iam.corp.example/oidc/forgot?<the eight request fields>`, a plain link to the central IAM it is
-  configured with. Without the fields the page still works and offers no way back.
+  configured with. Without the fields the page still works and offers no way back. While the central IAM
+  has no delivery the page answers `409` and shows no form.
 - **A page of your own design** calls `POST /auth/password/forgot` with `{"email": "...", "client_id": "..."}`
   from the central IAM's own web UI.
 

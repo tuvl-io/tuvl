@@ -449,24 +449,32 @@ def _back_to_sign_in(fields: dict[str, str]) -> str | None:
 @router.get("/oidc/forgot", include_in_schema=False)
 async def forgot_form(request: Request) -> Response:
     """The provider's page to ask for a link to set a new password. A sign-in page, the provider's own
-    or an application's, links here with the authorization request's fields as the query."""
-    return _forgot_form(_sign_in_fields(request.query_params))
+    or an application's, links here with the authorization request's fields as the query. A provider that
+    sends no links says so here (409), before anybody types an address: a page of an application's own
+    can ask this route whether to offer the link."""
+    return _sends_no_links() or _forgot_form(_sign_in_fields(request.query_params))
+
+
+def _sends_no_links() -> Response | None:
+    if not directory.delivery_problem():
+        return None
+    return pages.message_page(
+        "Set a new password",
+        "This application sends no set-password links. Ask its administrator for one.",
+        status=409,
+    )
 
 
 @router.post("/oidc/forgot", include_in_schema=False)
 async def forgot(request: Request, tasks: BackgroundTasks) -> Response:
+    if (no_links := _sends_no_links()) is not None:
+        return no_links
     form = await request.form()
     fields = _sign_in_fields(form)
     csrf = str(form.get("csrf", ""))
     cookie_csrf = request.cookies.get(FORGOT_CSRF_COOKIE, "")
     if not (csrf and hmac.compare_digest(csrf.encode(), cookie_csrf.encode())):
         return _forgot_form(fields, error="The form expired. Try again.", status=400)
-    if directory.delivery_problem():
-        return pages.message_page(
-            "Set a new password",
-            "This application sends no set-password links. Ask its administrator for one.",
-            status=409,
-        )
     wait = iam_service.forgot_wait(request.client.host if request.client else None)
     if wait:
         response = _forgot_form(
