@@ -53,7 +53,7 @@ grep -rn --include='*.yaml' 'roles:manage' .                            # [roles
 grep -rnE 'tuvl (approve|deploy|ship|generate code)|/dev/specs/' .github/ scripts/ Makefile   # [scripts]
 grep -rnE '/auth/(admin|bootstrap)' ui/ scripts/                        # [iam-api] from 2.0.x
 grep -rnE '^(from|import) tuvl\.(spec|specgen|taskrun|codegen|coding_agents|skills|review|audit|uispec|tui|devmcp|devtelemetry|testing|gitflow|gitutil|shipgate|shiparchive|validate|lock)\b' agents/ tests/ scripts/   # [imports] from 2.0.x
-grep -rnE 'tuvl deploy' .github/ .gitlab-ci.yml scripts/ Makefile       # [deploy] without --prod
+grep -rnE '(tuvl|[$][{]?[A-Za-z_]+[}]?"?) +deploy' .github/ .gitlab-ci.yml scripts/ deploy/ Makefile   # [deploy] without --prod, also through a variable
 grep -rn --exclude-dir=specs '/auth/bootstrap' .github/ scripts/ docs/ deploy/ ui/ agents/   # [bootstrap]
 grep -n -A3 '^  ui:' config.yaml; grep -n TUVL_UI_FRAME_ANCESTORS .env.example   # [frame] a UI and no such name
 grep -rn '^enabled:' federation/                                        # [enabled] not true or false
