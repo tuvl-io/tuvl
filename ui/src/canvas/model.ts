@@ -106,19 +106,37 @@ export function determinism(agent: Pick<AgentView, 'engine' | 'raw'>): Determini
   }
 }
 
+/** The tools of a loop agent; an item still being typed is an empty mapping. */
+export function loopTools(raw: Record<string, unknown>): Record<string, unknown>[] {
+  const tools = asRecord(raw.loop).tools
+  return Array.isArray(tools) ? tools.map(asRecord) : []
+}
+
+/** Reads any text: what is not (yet) a workflow is `{ok: false}`, never an exception. */
 export function parseWorkflow(text: string): Parsed {
+  try {
+    return readWorkflow(text)
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) } // e.g. an alias without its anchor
+  }
+}
+
+function readWorkflow(text: string): Parsed {
   const doc = parseDocument(text)
   if (doc.errors.length) return { ok: false, error: doc.errors[0].message }
   const data = asRecord(doc.toJS())
   if (data.kind !== 'Workflow') return { ok: false, error: 'not a Workflow document' }
   const meta = asRecord(data.metadata)
   const spec = asRecord(data.spec)
-  const rawAgents = Array.isArray(spec.agents) ? (spec.agents as Record<string, unknown>[]) : []
+  const listed: unknown[] = Array.isArray(spec.agents) ? spec.agents : []
+  const odd = listed.findIndex((a) => !a || typeof a !== 'object' || Array.isArray(a))
+  if (odd >= 0) return { ok: false, error: `agent ${odd + 1} of spec.agents is not a mapping (id, engine, …)` }
+  const rawAgents = listed as Record<string, unknown>[]
   const tools = new Set<string>()
   const compensators = new Set<string>()
   for (const a of rawAgents) {
-    for (const t of (asRecord(a.loop).tools as Record<string, unknown>[] | undefined) ?? []) {
-      if (typeof t?.agent === 'string') tools.add(t.agent)
+    for (const t of loopTools(a)) {
+      if (typeof t.agent === 'string') tools.add(t.agent)
     }
     if (typeof a.compensate === 'string') compensators.add(a.compensate)
   }
@@ -193,8 +211,8 @@ export function toGraph(view: WorkflowView): { nodes: string[]; edges: GraphEdge
       if (!ids.has(to) && !to.startsWith('END.')) continue
       edges.push({ id: `${a.id}:${signal}`, source: a.id, sourceHandle: signal, target: to, label: signal, kind: 'route' })
     }
-    for (const t of (asRecord(a.raw.loop).tools as Record<string, unknown>[] | undefined) ?? []) {
-      if (typeof t?.agent === 'string' && ids.has(t.agent)) {
+    for (const t of loopTools(a.raw)) {
+      if (typeof t.agent === 'string' && ids.has(t.agent)) {
         edges.push({ id: `${a.id}~tool~${t.agent}`, source: a.id, sourceHandle: '__tools', target: t.agent, label: 'tool', kind: 'tool' })
       }
     }

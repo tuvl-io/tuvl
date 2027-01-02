@@ -12,11 +12,14 @@ const PATHS: Record<Engine, string[]> = {
   human: ['M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2', 'M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z'],
 }
 
+const UNKNOWN = ['M9 9a3 3 0 1 1 4 2.8c-.7.3-1 .9-1 1.7v.5', 'M12 18h.01']
+
+/** The engine comes from the file as it is typed, so it can be a name no engine has. */
 export function EngineIcon({ engine, className = 'h-3.5 w-3.5' }: { engine: Engine; className?: string }) {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round"
       className={className} aria-hidden="true">
-      {PATHS[engine].map((d) => <path key={d} d={d} />)}
+      {(Object.hasOwn(PATHS, engine) ? PATHS[engine] : UNKNOWN).map((d) => <path key={d} d={d} />)}
     </svg>
   )
 }

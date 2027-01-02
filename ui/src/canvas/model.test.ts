@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { accessSummary, addAgent, isVectorStep, apiOn, fileInputs, setApiEnabled, setSchedule, addEnd, changeEngine, determinism, parseWorkflow, PRESETS, removeAgent, renameAgent, setField, setRoute, setWorkflowField, toGraph } from './model'
+import { accessSummary, addAgent, isVectorStep, apiOn, loopTools, fileInputs, setApiEnabled, setSchedule, addEnd, changeEngine, determinism, parseWorkflow, PRESETS, removeAgent, renameAgent, setField, setRoute, setWorkflowField, toGraph } from './model'
+import { outletsOf } from './outlets'
 
 const WF = `# the refund flow
 kind: Workflow
@@ -55,6 +56,29 @@ describe('parseWorkflow', () => {
   it('reports YAML errors and wrong kinds', () => {
     expect(parseWorkflow('a: [').ok).toBe(false)
     expect(parseWorkflow('kind: Test\n').ok).toBe(false)
+  })
+
+  it('answers a text that is half typed', () => {
+    for (const agents of ['- ', '- id: a\n    - ', '- a', '- [a]']) {
+      const p = parseWorkflow(`kind: Workflow\nspec:\n  agents:\n    ${agents}\n`)
+      expect(p).toMatchObject({ ok: false, error: expect.stringContaining('not a mapping') })
+    }
+    expect(parseWorkflow('kind: Workflow\nspec: *other\n').ok).toBe(false)
+  })
+
+  it('reads every beginning of a workflow without an exception', () => {
+    for (let end = 0; end <= WF.length; end += 1) {
+      const p = parseWorkflow(WF.slice(0, end))
+      if (!p.ok) continue
+      toGraph(p.view)
+      for (const a of p.view.agents) { determinism(a); outletsOf(a) }
+    }
+  })
+
+  it('reads the tools of a loop that are not written yet as empty', () => {
+    expect(loopTools({ loop: { tools: [null, { agent: 'x' }] } })).toEqual([{}, { agent: 'x' }])
+    expect(loopTools({ loop: { tools: 'l' } })).toEqual([])
+    expect(loopTools({})).toEqual([])
   })
 })
 
