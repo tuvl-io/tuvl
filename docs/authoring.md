@@ -150,7 +150,8 @@ Docker, `both` does both, and `--format bundle` writes a signed, optionally encr
 
 `tuvl init --ci github` (or `gitlab`) writes the same gate as CI: on pull requests the checks that fail
 on errors (a scaffold or a half-built stack legitimately has pending steps), on pushes to `develop` and
-`main` everything `--strict`.
+`main` everything `--strict`. A CI checkout has no `.env`, so the file sets a placeholder for `POSTGRES_PASSWORD` (the gate
+opens no connection); add a line there for every other `${VAR}` without a default that your YAML files use.
 
 ## When something stops
 
