@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ErrorBoundary } from '../components/ErrorBoundary'
 import { TopBar } from '../components/TopBar'
 import { CodeEditor, type LineIssue } from '../components/CodeEditor'
 import { CanvasView } from '../canvas/CanvasView'
@@ -350,11 +351,17 @@ export function WorkflowsPage() {
           <div className="relative flex flex-1 min-h-0">
             {view === 'yaml' || !parsed.ok ? yaml : (
               <>
-                {canvas}
+                <ErrorBoundary title="The canvas could not be drawn from this text. Your changes are kept." resetKey={draft}
+                  action={{ label: 'Open the YAML', onClick: () => setMode('yaml') }}>
+                  {canvas}
+                </ErrorBoundary>
                 {view === 'split' && <div className="w-[38%] min-w-80 border-l border-slate-800 flex">{yaml}</div>}
                 {node && (
-                  <Panel key={node} selected={node} view={parsed.view} models={models} issues={issues.agents} apply={apply} saved={!dirty} file={selected} text={draft}
-                    float={view === 'split'} onClose={() => setNode(null)} onDeleted={() => setNode(null)} />
+                  <ErrorBoundary key={node} title="The side panel could not be shown. Your changes are kept." resetKey={draft}
+                    action={{ label: 'Close', onClick: () => setNode(null) }}>
+                    <Panel selected={node} view={parsed.view} models={models} issues={issues.agents} apply={apply} saved={!dirty} file={selected} text={draft}
+                      float={view === 'split'} onClose={() => setNode(null)} onDeleted={() => setNode(null)} />
+                  </ErrorBoundary>
                 )}
               </>
             )}

@@ -1,24 +1,17 @@
 import { Fragment, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { decideApproval, type Approval } from '../runsApi'
+import { approvalValues, type Typed } from './approvalForm'
 
 function enumValues(type: string): string[] | null {
   const m = /^enum\[(.*)\]\??$/.exec(type)
   return m ? m[1].split(',').map((v) => v.trim()) : null
 }
 
-function coerce(type: string, raw: string): unknown {
-  const base = type.replace(/\?$/, '')
-  if (raw === '' && type.endsWith('?')) return null
-  if (base === 'int') return Number.parseInt(raw, 10)
-  if (base === 'float') return Number.parseFloat(raw)
-  if (base === 'json' || base.startsWith('list[')) return JSON.parse(raw)
-  return raw
-}
-
 export function ApprovalCard({ approval, onDone }: { approval: Approval; onDone?: () => void }) {
   const qc = useQueryClient()
-  const [values, setValues] = useState<Record<string, unknown>>({})
+  const [typed, setTyped] = useState<Typed>({})
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [args, setArgs] = useState(JSON.stringify(approval.args ?? {}, null, 2))
   const [message, setMessage] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -73,6 +66,10 @@ export function ApprovalCard({ approval, onDone }: { approval: Approval; onDone?
   }
 
   const form = approval.form ?? {}
+  const enter = (key: string, value: string | boolean) => {
+    setTyped((t) => ({ ...t, [key]: value }))
+    setFieldErrors((all) => Object.fromEntries(Object.entries(all).filter(([k]) => k !== key)))
+  }
   return (
     <div className="rounded border border-emerald-700/60 bg-emerald-950/20 p-3 space-y-2 text-sm">
       <p className="text-emerald-300 font-medium">{approval.title ?? approval.agent_id}</p>
@@ -91,7 +88,7 @@ export function ApprovalCard({ approval, onDone }: { approval: Approval; onDone?
           if (field.type.replace(/\?$/, '') === 'bool') {
             return (
               <label key={key} className="flex items-center gap-2 text-xs">
-                <input type="checkbox" checked={values[key] === true} onChange={(e) => setValues((v) => ({ ...v, [key]: e.target.checked }))} />
+                <input type="checkbox" checked={typed[key] === true} onChange={(e) => enter(key, e.target.checked)} />
                 {label}
               </label>
             )
@@ -101,17 +98,15 @@ export function ApprovalCard({ approval, onDone }: { approval: Approval; onDone?
               <span className="text-slate-400">{label}</span>
               {options ? (
                 <select className="mt-0.5 w-full bg-slate-900 border border-slate-700 rounded px-1.5 py-1"
-                  value={String(values[key] ?? '')} onChange={(e) => setValues((v) => ({ ...v, [key]: e.target.value || null }))}>
+                  value={String(typed[key] ?? '')} onChange={(e) => enter(key, e.target.value)}>
                   <option value="">—</option>
                   {options.map((o) => <option key={o} value={o}>{o}</option>)}
                 </select>
               ) : (
                 <input className="mt-0.5 w-full bg-slate-900 border border-slate-700 rounded px-1.5 py-1"
-                  onChange={(e) => {
-                    try { setValues((v) => ({ ...v, [key]: coerce(field.type, e.target.value) })); setError(null) }
-                    catch { setError(`${key}: not valid ${field.type}`) }
-                  }} />
+                  value={String(typed[key] ?? '')} aria-invalid={!!fieldErrors[key]} onChange={(e) => enter(key, e.target.value)} />
               )}
+              {fieldErrors[key] && <span role="alert" className="block text-[11px] text-rose-400">{fieldErrors[key]}</span>}
               {field.help && <span className="text-[11px] text-slate-500">{field.help}</span>}
             </label>
           )
@@ -119,8 +114,9 @@ export function ApprovalCard({ approval, onDone }: { approval: Approval; onDone?
       </div>
       <button className="px-3 py-1 rounded bg-emerald-700 hover:bg-emerald-600 text-xs" disabled={decide.isPending}
         onClick={() => {
-          const filled = Object.fromEntries(Object.entries(form).map(([k, f]) => [k, values[k] ?? (f.type.replace(/\?$/, '') === 'bool' ? false : null)]))
-          decide.mutate({ values: filled })
+          const { values, errors } = approvalValues(form, typed)
+          setFieldErrors(errors)
+          if (Object.keys(errors).length === 0) decide.mutate({ values })
         }}>Submit decision</button>
       {error && <p className="text-xs text-rose-400">{error}</p>}
     </div>

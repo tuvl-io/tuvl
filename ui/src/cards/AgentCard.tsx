@@ -1,9 +1,9 @@
 import { Handle, Position, type NodeProps } from '@xyflow/react'
-import { determinism, type AgentView } from '../canvas/model'
+import { determinism, loopTools, type AgentView } from '../canvas/model'
 import type { ValidationIssue } from '../types'
 import { EngineIcon } from './EngineIcon'
 import { HoverInfo } from './NodeInfo'
-import { ENGINE_LABEL, FRAME, HEADER } from './style'
+import { engineLabel, FRAME, HEADER } from './style'
 
 export interface AgentCardData extends Record<string, unknown> {
   agent: AgentView
@@ -45,7 +45,7 @@ function EngineSummary({ agent }: { agent: AgentView }) {
     )
   }
   if (agent.engine === 'loop') {
-    const tools = (rec(agent.raw.loop).tools as Record<string, unknown>[] | undefined) ?? []
+    const tools = loopTools(agent.raw)
     return (
       <ul className="space-y-0.5">
         {tools.map((t, i) => {
@@ -107,7 +107,7 @@ export function AgentCard({ data, selected }: NodeProps) {
       <Handle type="target" position={Position.Left} className={missingInputs.length ? '!bg-rose-500' : '!bg-slate-400'} />
       <div className={`flex items-center gap-1.5 px-2 pt-1.5 text-[10px] uppercase tracking-wide ${HEADER[det]}`}>
         <EngineIcon engine={agent.engine} />
-        <span>{ENGINE_LABEL[agent.engine]}</span>
+        <span>{engineLabel(agent.engine)}</span>
         {det !== agent.engine && <span className="text-slate-500 normal-case">{det}</span>}
         <span className="flex-1" />
         <button

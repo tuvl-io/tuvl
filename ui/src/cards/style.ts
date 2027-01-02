@@ -1,8 +1,11 @@
 import type { Determinism, Engine } from '../canvas/model'
 
-export const ENGINE_LABEL: Record<Engine, string> = {
+const ENGINE_LABEL: Record<Engine, string> = {
   pending: 'Pending', code: 'Code', tool: 'Tool', decide: 'Decide', llm: 'LLM', loop: 'Loop', human: 'Human', map: 'Map', parallel: 'Parallel',
 }
+export const engineLabel = (engine: string) =>
+  Object.hasOwn(ENGINE_LABEL, engine) ? ENGINE_LABEL[engine as Engine] : 'Unknown engine'
+
 /** Card frame by determinism class: neutral, violet (bounded AI), amber (external), hollow (pending). */
 export const FRAME: Record<Determinism, string> = {
   deterministic: 'border-slate-500 bg-slate-800',
