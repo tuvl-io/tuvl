@@ -20,10 +20,10 @@ for your go.
 | Gemini CLI | `gemini extensions install https://github.com/tuvl-io/tuvl-agents` |
 | Antigravity | `agy plugin install https://github.com/tuvl-io/tuvl-agents` |
 
-Pin a release with its tag: `--ref v2.2.0` (Codex, Gemini CLI), `tuvl-io/tuvl-agents#v2.2.0` (Copilot).
+Pin a release with its tag: `--ref v2.3.1` (Codex, Gemini CLI), `tuvl-io/tuvl-agents#v2.3.1` (Copilot).
 
-Already in a tuvl project? You may need nothing from here: `tuvl init` and `tuvl update skills` write `AGENTS.md`,
-`CLAUDE.md`, `GEMINI.md` and the skills into the project, and every coding agent above reads them. Install the plugin
+Already in a tuvl project? You may need nothing from here: `tuvl init` wrote `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` and the
+skills into the project, `tuvl update skills` brings them up to date, and every coding agent above reads them. Install the plugin
 for the work that comes before a project (installing tuvl, choosing a version) and for the Claude Code agent below.
 
 ## What it can do

@@ -186,7 +186,8 @@ values make up the host and the workflow does not name the domain they sit under
 `https://api.{{ region }}/…`), a `${VAR}` in the `url` or the `headers` ends the step with `destination_refused`: an
 environment value goes only to a domain the author wrote (`https://{{ tenant }}.api.example.com/…` with
 `Authorization: "Bearer ${KEY}"` is sent). The response is read up to `TUVL_HTTP_TOOL_MAX_BYTES` (10 MiB); a larger
-one ends the step with `too_large` (route that signal, or it is an `error`).
+one ends the step with `too_large` (route that signal, or it is an `error`). The tool keeps no cookies between
+calls: pass a `Cookie` header where a call needs one.
 
 ### `use: storage`
 

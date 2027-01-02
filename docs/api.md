@@ -105,7 +105,7 @@ spec:
 
 | Group | Routes | Dev server | Production default |
 |---|---|---|---|
-| `auth` | `/auth/*`: token, refresh, logout, JWKS, `me`, OAuth login; with `TUVL_OIDC_ISSUER` set, also `/.well-known/openid-configuration` and `/oidc/*` ([sso](sso.md)) | mounted | mounted |
+| `auth` | `/auth/*`: token, refresh, logout, JWKS, `me`, passwords (`/auth/password/set`, `/forgot`, `/change`), OAuth login; with `TUVL_OIDC_ISSUER` set, also `/.well-known/openid-configuration` and `/oidc/*` ([sso](sso.md)) | mounted | mounted |
 | `iam` | `/auth/admin/*`: users, roles, federation providers, and `/auth/admin/oidc/*` (client roles, a user's single sign-on sessions) with `TUVL_OIDC_ISSUER` set; on a development server also `POST /auth/bootstrap`, the one-time setup route, which a production server never mounts (the first administrator comes from `TUVL_BOOTSTRAP_ADMIN_*` or `tuvl iam reset-admin`) | mounted | **not mounted** (production IAM is `tuvl iam`) |
 | `roles` | `/auth/roles/*`: list roles, find users, add or remove a member, disable or enable a role (needs `roles:manage`) | mounted | **not mounted** (opt in for an in-app role screen) |
 | `runs` | `/api/runs/*` (with a run's webhook notifications, `/api/runs/{id}/webhooks`, and their redelivery), `/api/approvals/*`, `POST /api/workflows/{name}/runs` | mounted | **always mounted**; it cannot be switched off |
@@ -146,7 +146,7 @@ spec:
 - An origin is `scheme://host[:port]` exactly as the browser sends it: no path, no trailing slash. `tuvl lint project` rejects anything else; the server leaves a bad entry out, so a mistake narrows access.
 - Nothing is allowed by default, in dev too: a web page you open could otherwise call your dev server. Add `http://localhost:5173` yourself if you want to skip the proxy.
 - `*` allows every website; the API still needs a token, but `tuvl lint project` warns and the server logs a warning. Prefer a list.
-- Allowed: methods `GET POST PUT PATCH DELETE`, request headers `Authorization`, `Content-Type`, `Accept`, `Last-Event-ID`. Credentials mode is off: tokens travel in the `Authorization` header, never in cookies. The response headers `X-Tuvl-Run-Id` and `Retry-After` are exposed, because `@tuvl/client` reads them (the second is how long a throttled sign-in must wait).
+- Allowed: methods `GET POST PUT PATCH DELETE`, request headers `Authorization`, `Content-Type`, `Accept`, `Last-Event-ID`. Credentials mode is off: tokens travel in the `Authorization` header, never in cookies. The response headers `X-Tuvl-Run-Id` and `Retry-After` are exposed, because `@tuvl/client` reads them (the second is how long a throttled sign-in, password change or ask for a password link must wait).
 - It is not a login. CORS only decides which pages the browser lets read a response; scopes and groups still decide who may do what.
 - The setting is read at boot: restart after changing it. The IP allowlist (`TUVL_ALLOWED_HOSTS`) is a separate gate on the client's address.
 
@@ -160,6 +160,8 @@ spec:
 
 - Workflows with `trigger.mcp.enabled` are tools on **`/mcp`** (streamable HTTP, stateless).
   Tool name = workflow name, description = `metadata.description`, input schema = `trigger.input`.
+  A `file` input cannot be given over MCP: lint refuses the export (V037), and a call that sends a
+  reference gets an error result ([storage](storage.md)).
 - Annotations are derived: `readOnlyHint` when every effect is read, `destructiveHint` when any is
   destructive.
 - Auth is the REST auth: a bearer token (JWT) with **`mcp:connect`**, and each tool keeps its

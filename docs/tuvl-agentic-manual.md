@@ -65,7 +65,7 @@ store's `root` has to be under `./data/`, hidden, or outside the project.
 | `DataSource`, `RedisConfig` | Connections |
 | `EmbeddingRegistry` / `EmbeddingConfig`, `CollectionRegistry` / `CollectionConfig` | Vector search |
 | `Storage` | A file store (`storage/`) for `tool.use: storage` and `ctx.storage(name)` ([storage](storage.md)) |
-| `FederationProvider` | OAuth/OIDC login; `provider: tuvl` signs in through a central tuvl IAM ([sso](sso.md)) |
+| `FederationProvider` | OAuth/OIDC login; `allowed_domains` needs an address the provider verified (for Microsoft a `tenant_id` that names one tenant); `provider: tuvl` signs in through a central tuvl IAM ([sso](sso.md)) |
 | `OIDCClient` | An application that signs in through this app as an OpenID provider; an administrator can also register one while the app runs ([sso](sso.md#applications-added-while-it-runs)). A user is in one directory of people, and each application has `read` or `write` access to a directory, or none ([sso](sso.md#directories)) |
 | `RoleSeed` | Roles a fresh production database starts with, applied once on the first boot ([auth](auth.md#production-iam)) |
 | `EnvConfig` | The project's environment variables: description, `secret`, `required`, `default` ([environment](environment.md)) |
@@ -205,7 +205,7 @@ Every template in a `body` must reference keys produced on **every** path to tha
 - `http.upload` (`{ store, prefix, max_bytes, max_files, accept }`) lets the route take
   `multipart/form-data`: each `file` / `list[file]` trigger input is stored in the named `kind: Storage`
   store under a generated key and the run receives its reference, never the bytes. A JSON body cannot
-  carry a file. See `docs/storage.md`.
+  carry a file, and a `json` input is not checked for references: declare a file as `file`. See `docs/storage.md`.
 - `http.enabled: false` keeps the route's settings but does not mount it; the workflow can still be
   started with `POST /api/workflows/{name}/runs`.
 - `schedule`: cron, read in `timezone` (an IANA name such as `Asia/Riyadh`), else in

@@ -35,8 +35,9 @@ client release with this one.
   an administrator, an invitation or the seed are. An account that a sign-in with an unverified address made is not:
   a sign-in with the same address through another provider gets a 403 until an administrator vouches for the account
   (`PATCH /auth/admin/users/{id}` with `{"email_verified": true}`) or deletes it.
-- **A `file` input of an MCP call, or nested in a list, is uploaded with the request.** A reference sent as a value
-  is refused there as it already was in a REST body. Workflows, schedules and code agents pass references on as before.
+- **A caller gives a `file` input as an upload, never as a reference.** A reference sent as a value is refused in
+  an MCP call and nested in a list too, as it already was in a REST body. Workflows, schedules and code agents pass
+  references on as before.
 - **The shared HTTP clients keep no cookies.** `ctx.http` and the `http` tool no longer send a cookie that an earlier
   response set: pass a `Cookie` header where a call needs one.
 - **A coding agent gets no variable that only the project's `.env` sets**, its own account variables included, as
@@ -76,8 +77,9 @@ client release with this one.
   sent yet, in the same transaction. The other two ways to set a password already did.
 - **The shared HTTP clients keep no cookies between requests** (TUVL-BUG-0018). What one response sets is readable on
   that response and is sent with no later request.
-- **A `file` input takes an upload at every caller trigger** (TUVL-BUG-0034), also over MCP and nested in a list. A
-  `json` input is the caller's data and is not checked for references: declare a file as `file`.
+- **A caller's `file` input is an upload at every trigger** (TUVL-BUG-0034): a reference sent as a value is refused
+  over MCP and nested in a list too. A `json` input is the caller's data and is not checked for references: declare
+  a file as `file`.
 - **`tuvl upgrade self` and the coding agents tuvl starts take their settings from your own environment**, not from
   a project's `.env` (TUVL-BUG-0045). The upgrade names the package index when the environment sets another than PyPI.
 - **A crashed run records a database error without its statement and values** (TUVL-BUG-0023).
@@ -112,6 +114,14 @@ client release with this one.
   "Forgot password" signs in at once.
 - The table of invitations has a `reason` column. A database that exists gets it at the next start; every invitation
   already there is an `invitation`.
+- **`tuvl upgrade project --to 2.3.1` checks three of the points above**: a federation provider with
+  `allowed_domains` that does not get a verified address (`federation-verified`), scripts and CI that run
+  `tuvl run workflow` or `tuvl follow run` (`run-exit-codes`), and a delivery agent that does not read `reason`
+  (`delivery-reason`). The `tuvl-upgrade` skill lists the others.
+- **The skills and the guide that `tuvl generate ui-spec` writes know this release** (`tuvl update skills` brings a
+  project's copy up to date): `ui-auth` has forgot and change password, which `@tuvl/client` 2.2 has no function
+  for, `agent-code` the delivery agent, `tuvl-ship` the delivery variable and `allowed_domains`, and the guide
+  lists the password routes.
 
 ### Fixed
 
@@ -139,8 +149,9 @@ client release with this one.
   approval form keep the text as typed; it is read on submit, and a field that does not parse says so.
 - **An open run in Insight shows each approval with its own arguments** (TUVL-BUG-0063). The next approval of the same
   run could show the form of the one before.
-- **A hook with the action `log` or `notify` no longer ends the run** (TUVL-BUG-0017). The hook's event is logged as
-  `hook_event`.
+- **A hook with the action `log` or `notify` no longer ends the run** (TUVL-BUG-0017). A `log` hook writes the log
+  line `workflow.hook`, with the event in `hook_event`; a `notify` hook has nothing to send with in a run and logs
+  `hook.notify_unavailable`.
 - **A streamed model answer keeps line separators that stand inside its text** (TUVL-BUG-0031). An answer that held
   U+2028, U+2029 or U+0085 lost the piece it stood in.
 - **A bundle that cannot start and a run that was rolled back exit non-zero** (TUVL-BUG-0039). `tuvl serve app --bundle`

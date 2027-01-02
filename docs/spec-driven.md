@@ -199,7 +199,7 @@ example, or for other tasks its section), so marking a task `obsolete` does not 
 
 | Rule | | Finding |
 |---|---|---|
-| P001 | ✗ | The file isn't a valid `TaskPlan`, or a non-manual task has no target |
+| P001 | ✗ | The file isn't a valid `TaskPlan`, or a non-manual task has no target. A `spec_hash` of digits only needs quotes: `tuvl generate tasks` writes it again |
 | P002 | ✗ | A task targets something the spec doesn't declare (model, flow, step or example) |
 | P003 | ! | Coverage: a new model, step, example or external integration has no task (or there is no task list yet) |
 | P004 | ✗ | A task carries an estimate (`effort`) or a hand-set status (only `manual` tasks may) |

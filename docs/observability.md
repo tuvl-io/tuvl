@@ -96,6 +96,11 @@ URLs can hold a key or a signed token) are not logged.
 | `decision.provider.load_failed` | warning | a decision provider entry point failed to load |
 | `judge.cache_write_failed` | warning | read-only checkout; verdicts still computed |
 | `mcp.schema_drift` | warning | a live MCP tool schema differs from `tuvl.lock` (once per tool) |
+| `auth.federation.domains_need_tenant` | warning | at load: `provider`, `file`, `hint`: a Microsoft provider sets `allowed_domains` without one named tenant, so its sign-ins are refused |
+| `auth.federation.address_unverified` | warning | `provider`: a sign-in refused (403) because `allowed_domains` is set and the provider did not verify the address |
+| `auth.session_store.unavailable` | error | `error`: the session store could not be reached; the call answered 503 |
+| `workflow.hook` | info | `hook`, `hook_event`, `workflow`, `step_id`: a `type: hook` artifact with `action: log` fired |
+| `hook.failed` | warning | `hook`, `hook_event`, `exc_type`: a hook raised; the run goes on |
 
 Per-run detail (what each agent did) is in the journal, not the logs.
 
@@ -163,7 +168,9 @@ Run-level numbers (runs by status and end, tokens per agent, decision sources, a
 the journal and the runs table: `GET /api/runs`, `tuvl list runs --json`, or SQL over
 `tuvl_system_runs` / `tuvl_system_run_events`. The one OTel counter is `tuvl.hook.events`
 (meter `tuvl.hooks`), incremented when a `type: hook` artifact with `action: metric` fires
-(`tuvl.hook.name`, `tuvl.hook.event`, `tuvl.workflow.name`).
+(`tuvl.hook.name`, `tuvl.hook.event`, `tuvl.workflow.name`). A hook with `action: log` (the default) writes
+the log line `workflow.hook`; one with `action: notify` has nothing to send with in a run and logs
+`hook.notify_unavailable`. A hook never ends a run.
 
 ---
 

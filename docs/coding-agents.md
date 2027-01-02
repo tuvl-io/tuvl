@@ -4,7 +4,8 @@ tuvl works with the coding agent you already use. Everything that matters lives 
 the same knowledge, the same tools and the same gates:
 
 - **Knowledge:** `tuvl init` and `tuvl update skills` write `AGENTS.md` and the skills (`.agents/skills/`) into the
-  project. Skill `tuvl-agent` routes every request; `tuvl-install` installs and upgrades tuvl;
+  project (in a folder that already holds a project `tuvl init` adds only the missing ones, and `tuvl update skills`
+  brings them up to date). Skill `tuvl-agent` routes every request; `tuvl-install` installs and upgrades tuvl;
   `tuvl-upgrade` moves a project and its deployment to a newer tuvl.
 - **Tools:** the CLI (`--json` on every read command) and the development MCP server, `tuvl serve mcp`.
 - **Gates:** `tuvl approve spec`, `tuvl approve deploy` and `tuvl upgrade self` run only for a person at a terminal;
@@ -91,7 +92,8 @@ certificate files, `XDG_*` folders, `GIT_CONFIG_GLOBAL`, and its own account and
 `GEMINI_*` and `GOOGLE_*` for Gemini and Antigravity; `CURSOR_*`; `COPILOT_*`, `GH_*` and `GITHUB_*` for Copilot;
 `AMP_*`). A `generic` command, whose needs tuvl does not know, gets your environment without what follows. Nothing named `TUVL_*` reaches it but the session marker tuvl sets (`TUVL_AGENT_SESSION`): not the dev key
 (`TUVL_DEV_API_KEY`), the signing key or the IAM passwords; nor the database, Redis or other variables the project's
-`.env` or `tuvl dev` set (a variable from the list above that the project's `.env` set is left out too). A `tuvl`
+`.env` or `tuvl dev` set (a variable from the list above that the project's `.env` set is left out too: set the agent's key in your shell,
+or sign in to the agent). A `tuvl`
 command Insight starts (a job, a project check) runs without `TUVL_DEV_*` (except `TUVL_DEV_MODE`), without the named
 server secrets (`TUVL_SIGNING_KEY`, `POSTGRES_PASSWORD`, `DATABASE_URL`, `REDIS_URL`, ...) and without what the
 project's `.env` supplied: it reads that `.env` itself.
