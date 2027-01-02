@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import uuid
 from collections.abc import AsyncIterator, Iterator
+from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +15,7 @@ import pytest
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from tuvl.api.mcp_export import mount_mcp
 from tuvl.api.runs import router
 from tuvl.api.triggers import mount_triggers, trigger_openapi
 from tuvl.contract.schema import WorkflowDocument
@@ -227,6 +230,121 @@ async def test_a_file_cannot_be_named_in_json_or_query(
     assert res.status_code == 422 and "multipart" in res.text
     res = await client.post("/api/workflows/intake/runs", json={"input": {"doc": ref}})
     assert res.status_code == 422 and "multipart" in res.text
+
+
+def _reader(type_: str, *, mcp: bool = False) -> WorkflowDocument:
+    data = _intake().model_dump(mode="json", exclude_unset=True, by_alias=True)
+    spec = data["spec"]
+    spec["trigger"]["input"] = {
+        "docs": type_,
+        "main": "file?",
+    }
+    spec["trigger"]["mcp"] = {"enabled": mcp}
+    spec["agents"][0]["inputs"] = {"docs": type_}
+    return WorkflowDocument.model_validate(data)
+
+
+REF = {
+    "store": "inbox",
+    "key": "kept/a.txt",
+    "name": "a.txt",
+    "size": 4,
+    "content_type": "text/plain",
+    "sha256": "0" * 64,
+}
+RULE = "a file input takes a file uploaded with the request"
+
+
+@asynccontextmanager
+async def _serving(
+    pg_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch, doc: WorkflowDocument
+) -> AsyncIterator[tuple[httpx.AsyncClient, RuntimeHost]]:
+    async def kind(inp: Any, ctx: Any) -> dict[str, Any]:
+        return {"report": type(inp.docs).__name__}
+
+    monkeypatch.setattr(settings, "tuvl_dev_mode", False)
+    monkeypatch.setitem(AGENT_REGISTRY, "intake", kind)
+    runtime = RuntimeHost(pg_engine, workflows={"intake": doc}, role="api")
+    set_host(runtime)
+    app = FastAPI()
+    app.include_router(router)
+    mount_triggers(app, {"intake": doc})
+    async with (
+        AsyncExitStack() as stack,
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c,
+    ):
+        await mount_mcp(app, runtime, stack)
+        yield c, runtime
+    await runtime.stop()
+    set_host(None)
+
+
+async def test_a_nested_file_input_must_be_uploaded_with_the_request(
+    pg_engine: AsyncEngine, blobs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _serving(pg_engine, monkeypatch, _reader("list[list[file]]")) as (c, runtime):
+        nested = [[REF]]
+        for path, body in (
+            ("/t/intake", {"docs": nested}),
+            ("/api/workflows/intake/runs", {"input": {"docs": nested}}),
+        ):
+            res = await c.post(path, json=body)
+            assert res.status_code == 422, res.text
+            assert res.json()["detail"][0]["loc"] == ["docs"] and RULE in res.text
+        # a text part beside an uploaded file follows the same rule, and the file is deleted again
+        res = await c.post(
+            "/t/intake",
+            files={"main": ("a.txt", b"hello", "text/plain")},
+            data={"docs": json.dumps(nested)},
+        )
+        assert res.status_code == 422 and RULE in res.text
+        assert stored(blobs) == []
+        assert (await c.post("/t/intake", json={"docs": [[]]})).status_code == 200
+        # a run the engine starts itself (a schedule) passes a reference on
+        doc = runtime.registry()["intake"]
+        assert await runtime.enqueue(doc, {"docs": nested}, principal=None, trigger="schedule:x")
+
+
+async def test_json_data_is_not_a_file_input(
+    pg_engine: AsyncEngine, blobs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _serving(pg_engine, monkeypatch, _reader("json")) as (c, _):
+        res = await c.post("/t/intake", json={"docs": REF})
+        assert res.status_code == 200 and res.json() == "dict"
+
+
+@pytest.mark.parametrize(
+    ("type_", "value", "accepted"),
+    [
+        ("file", REF, False),
+        ("list[file]", [REF], False),
+        ("list[list[file]]", [[REF]], False),
+        ("file?", None, True),
+    ],
+)
+async def test_an_mcp_call_cannot_name_a_stored_file(
+    pg_engine: AsyncEngine,
+    blobs: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    type_: str,
+    value: Any,
+    accepted: bool,
+) -> None:
+    caller = {
+        "Authorization": f"Bearer {mint_token('alice', [], ['mcp:connect'], ttl_seconds=_TTL)}",
+        "Accept": "application/json, text/event-stream",
+    }
+    call = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "intake", "arguments": {"docs": value}},
+    }
+    async with _serving(pg_engine, monkeypatch, _reader(type_, mcp=True)) as (c, _):
+        res = await c.post("/mcp", json=call, headers=caller)
+    assert res.status_code == 200
+    assert (RULE in res.text) is not accepted
+    assert ('"isError":false' in res.text) is accepted
 
 
 async def test_the_caller_is_authenticated_before_the_body_is_stored(

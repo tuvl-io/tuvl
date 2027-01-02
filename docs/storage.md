@@ -207,8 +207,11 @@ pass it to a child workflow or a human form.
   `415`, a field that is not a file input is `422`. `accept` checks the type the client declares.
 - **Keys are generated.** The object lives at `<prefix><random id>/<sanitised name>`; the client's name
   is kept only as `name`. A file named `../../x` cannot leave the prefix.
-- **A reference cannot be forged.** A JSON body or query that names a `file` input is `422`: the only
-  way to get a reference is to upload through the route (a workflow or schedule can still pass one on).
+- **A caller's `file` input is an upload, never a reference.** A JSON body or query that names a `file`
+  input is `422`, and so is a `file` nested in a list. An MCP call that sends one gets an error result. A
+  workflow, a schedule or a code agent can still pass a reference on.
+- **A `json` input is the caller's data.** It is not checked for references, so declare a file as `file` and
+  do not read a stored object from a `json` value a caller sent.
 - **Nothing is left behind by a refused request.** Files stored for a request whose input is then
   refused (`422`) are deleted. Files of a run that starts stay: set a lifecycle rule on the prefix to
   expire them.
