@@ -87,10 +87,12 @@ async def emit_hooks(
                 )
             elif action == "notify":
                 if notify_runner is None:
-                    logger.warning("hook.notify_unavailable", hook=name, event=event)
+                    logger.warning("hook.notify_unavailable", hook=name, hook_event=event)
                 else:
                     await notify_runner(spec, payload)
             else:
-                logger.info("workflow.hook", **payload)
+                # structlog's own first argument is named ``event``.
+                fields = {k: v for k, v in payload.items() if k != "event"}
+                logger.info("workflow.hook", hook_event=event, **fields)
         except Exception as exc:  # a hook must never affect the run
-            logger.warning("hook.failed", hook=name, event=event, exc_type=type(exc).__name__)
+            logger.warning("hook.failed", hook=name, hook_event=event, exc_type=type(exc).__name__)
