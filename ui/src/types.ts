@@ -4,18 +4,11 @@ export type ConfigKind = 'models' | 'workflows' | 'datasources' | 'llms' | 'fede
 
 export interface EmbeddingEntry {
   name: string
-  provider: string
+  provider?: string
   model: string
   dimensions: number
   api_base?: string
   api_key?: string
-}
-
-export interface EmbeddingRegistryFile {
-  kind: 'EmbeddingRegistry'
-  version?: string
-  metadata?: { name: string }
-  spec: { embeddings: EmbeddingEntry[] }
 }
 
 // ── Collection config (models/collections.yaml) ───────────────────────────────
@@ -25,13 +18,6 @@ export interface CollectionEntry {
   description?: string
   embedding?: string  // undefined → global default
   datasource?: string // undefined → global vector datasource
-}
-
-export interface CollectionRegistryFile {
-  kind: 'CollectionRegistry'
-  version?: string
-  metadata?: { name: string }
-  spec: { collections: CollectionEntry[] }
 }
 
 export interface FilesIndex {
