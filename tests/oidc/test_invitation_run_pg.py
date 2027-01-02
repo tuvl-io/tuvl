@@ -37,7 +37,7 @@ from tuvl.core.config import settings
 from tuvl.core.oidc import keys as oidc_keys
 from tuvl.core.oidc import service
 from tuvl.core.oidc.clients import CLIENT_REGISTRY, register_client_from_dict
-from tuvl.core.oidc.models import PROVIDER_TABLES
+from tuvl.core.oidc.models import PROVIDER_TABLES, OIDCInvitation
 from tuvl.core.oidc.router import router as oidc_router
 from tuvl.iam import take_invitation
 from tuvl.runtime.code import AGENT_REGISTRY
@@ -231,6 +231,48 @@ async def test_calls_arriving_together_cannot_pass_the_hourly_limit(provider: Pr
     async with AsyncSession(provider.engine, expire_on_commit=False) as db:
         assert len((await db.exec(select(IAMUser))).all()) == 3
         assert len((await db.exec(select(SystemRun))).all()) == 3
+
+
+async def test_asks_arriving_together_cannot_pass_a_persons_hour(provider: Provider) -> None:
+    async with AsyncSession(provider.engine, expire_on_commit=False) as db:
+        await iam_service.create_user(db, email="ada@corp.test", password="pw-123456!")
+    answers = await asyncio.gather(
+        *(
+            provider.http.post("/auth/password/forgot", json={"email": "ada@corp.test"})
+            for _ in range(8)
+        )
+    )
+    assert [a.status_code for a in answers] == [202] * 8
+    async with AsyncSession(provider.engine, expire_on_commit=False) as db:
+        invitations = (await db.exec(select(OIDCInvitation))).all()
+        # an ask that finds the one before it still on its way to delivery joins it
+        assert 1 <= len(invitations) <= 3 and {i.reason for i in invitations} == {"forgot"}
+        assert all(i.started_at is not None for i in invitations)
+        assert len((await db.exec(select(SystemRun))).all()) == len(invitations)
+    # the run of the newest ask sends the link, and it sets a new password
+    await provider.work()
+    (mail,) = provider.outbox
+    token = mail["url"].partition("#token=")[2]
+    answer = await provider.http.post(
+        "/auth/password/set", json={"token": token, "password": "a-new-password-1"}
+    )
+    assert answer.status_code == 204
+    assert token not in await provider.kept()
+
+
+async def test_an_older_database_gets_the_reason_of_its_invitations(provider: Provider) -> None:
+    import tuvl.core.datasources.postgres as pg
+
+    created = await provider.http.post("/oidc/users", json={"email": "mira@customer.test"}, auth=HR)
+    assert created.status_code == 201, created.text
+    table = OIDCInvitation.__table__.name
+    async with provider.engine.begin() as conn:
+        await conn.execute(text(f'ALTER TABLE "{table}" DROP COLUMN reason'))
+    async with provider.engine.begin() as conn:
+        await pg.ensure_iam_columns(conn)
+        await pg.ensure_iam_columns(conn)  # a second start changes nothing
+    async with AsyncSession(provider.engine, expire_on_commit=False) as db:
+        assert [i.reason for i in (await db.exec(select(OIDCInvitation))).all()] == ["invitation"]
 
 
 async def test_the_same_address_created_by_calls_arriving_together_is_one_person_and_one_mail(

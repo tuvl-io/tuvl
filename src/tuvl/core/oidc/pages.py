@@ -1,4 +1,4 @@
-"""The provider's own pages: sign in, an error that cannot go back to the client, signed out.
+"""The provider's own pages: sign in, forgot password, an error that cannot go back to the client, signed out.
 
 Server-rendered with every value escaped, no script, and a strict Content-Security-Policy. The tuvl theme
 follows the system's light or dark setting.
@@ -51,10 +51,19 @@ _CSP = (
 )
 
 
-def page(title: str, body: str, *, status: int = 200, has_form: bool = False) -> HTMLResponse:
+def page(
+    title: str, body: str, *, status: int = 200, has_form: bool = False, own_form: bool = False
+) -> HTMLResponse:
     # Browsers apply form-action to every redirect that follows the form's POST: back to the application, then
     # wherever it sends the browser next. Those origins are not known here, so the sign-in page sets none.
-    csp = _CSP if has_form else f"{_CSP}; form-action 'none'"
+    # A form that is answered here (*own_form*) may post to this origin only.
+    csp = (
+        f"{_CSP}; form-action 'self'"
+        if own_form
+        else _CSP
+        if has_form
+        else f"{_CSP}; form-action 'none'"
+    )
     html = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -120,6 +129,7 @@ def login_page(
     error: str | None = None,
     providers: list[tuple[str, str]] = (),  # type: ignore[assignment]
     status: int = 200,
+    forgot: str | None = None,
 ) -> HTMLResponse:
     hidden = "".join(
         f'<input type="hidden" name="{escape(k)}" value="{escape(v)}">'
@@ -141,8 +151,52 @@ def login_page(
 <label for="password">Password</label>
 <input id="password" name="password" type="password" autocomplete="current-password" required>
 <button type="submit">Sign in</button>
-</form>{others}{_help_line()}"""
+</form>{_forgot_line(forgot)}{others}{_help_line()}"""
     return page(f"Sign in to continue to {client_name}", body, status=status, has_form=True)
+
+
+def _forgot_line(href: str | None) -> str:
+    return f'<p class="help"><a href="{escape(href)}">Forgot password?</a></p>' if href else ""
+
+
+def _sign_in_line(href: str | None) -> str:
+    return f'<a class="alt" href="{escape(href)}">Back to sign-in</a>' if href else ""
+
+
+def forgot_page(
+    *,
+    request_fields: dict[str, str],
+    csrf: str,
+    sign_in: str | None,
+    error: str | None = None,
+    status: int = 200,
+) -> HTMLResponse:
+    """Ask for a link to set a new password. *request_fields* is the sign-in the person came from, kept
+    to take them back to it; nothing they type is shown again."""
+    hidden = "".join(
+        f'<input type="hidden" name="{escape(k)}" value="{escape(v)}">'
+        for k, v in request_fields.items()
+    )
+    alert = f'<div class="error" role="alert">{escape(error)}</div>' if error else ""
+    body = f"""{alert}
+<form method="post" action="/oidc/forgot" autocomplete="on">
+<input type="hidden" name="csrf" value="{escape(csrf)}">{hidden}
+<label for="email">Email</label>
+<input id="email" name="email" type="email" autocomplete="username" required autofocus>
+<button type="submit">Send me a link</button>
+</form>{_sign_in_line(sign_in)}{_help_line()}"""
+    return page("Set a new password", body, status=status, own_form=True)
+
+
+#: said after every ask, whoever the address belongs to
+FORGOT_SENT = (
+    "If this address has an account with a password, a mail with a link to set a new one is on its "
+    "way. The link works for one hour. Your present password works until you use it."
+)
+
+
+def forgot_sent_page(*, sign_in: str | None) -> HTMLResponse:
+    return page("Check your mail", f"<p>{escape(FORGOT_SENT)}</p>{_sign_in_line(sign_in)}")
 
 
 def no_access_page(*, client_name: str, email: str, sign_in_again: str) -> HTMLResponse:
