@@ -764,6 +764,7 @@ async def ensure_iam_columns(conn: AsyncConnection) -> None:
     Users carry ``email_verified`` since 2.2, ``last_sign_in_at``, ``created_by_client`` and ``directory``
     since 2.3; everyone already there is in the built-in directory ``default``. The roles a user holds directly
     at a client of an OpenID provider record who gave them and when (``given_by``, ``given_at``) since 2.3.
+    An invitation says why its link is sent (``reason``); every one already there is an invitation.
     """
     from tuvl.core.auth.models import IAMRole, IAMUser
 
@@ -807,6 +808,18 @@ async def ensure_iam_columns(conn: AsyncConnection) -> None:
                 await conn.execute(
                     text(f'ALTER TABLE "{held}" ADD COLUMN IF NOT EXISTS {column} {kind}')
                 )
+    from tuvl.core.oidc.models import OIDCInvitation
+
+    invitations = table_of(OIDCInvitation).name
+    if await _has_column(conn, invitations, "user_id") and not await _has_column(
+        conn, invitations, "reason"
+    ):
+        await conn.execute(
+            text(
+                f'ALTER TABLE "{invitations}" ADD COLUMN IF NOT EXISTS '
+                "reason VARCHAR NOT NULL DEFAULT 'invitation'"
+            )
+        )
     roles = table_of(IAMRole).name
     if not await _has_column(conn, roles, "is_active"):
         await conn.execute(

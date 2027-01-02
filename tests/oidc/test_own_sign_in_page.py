@@ -19,7 +19,7 @@ from tuvl.core.oidc.clients import (
 )
 from tuvl.core.oidc.router import SSO_COOKIE
 
-from .conftest import CALLBACK, ISSUER, MODULE, World, admin, client_doc, pkce, query
+from .conftest import CALLBACK, ISSUER, MODULE, Delivery, World, admin, client_doc, pkce, query
 
 PAGE = f"{MODULE}/sign-in"
 FROM_THE_PAGE = {"Origin": MODULE}
@@ -73,6 +73,17 @@ async def test_the_browser_is_sent_to_the_applications_page(own: World) -> None:
     # the request comes back unchanged for the form to carry; no provider is offered, no form cookie set
     assert _at_the_page(resp) == asked
     assert "set-cookie" not in resp.headers
+
+
+async def test_the_page_is_told_when_the_provider_sends_set_password_links(
+    own: World, delivery: Delivery
+) -> None:
+    asked = _request()
+    given = _at_the_page(await own.hub.get("/oidc/authorize", params=asked))
+    assert given == {**asked, "forgot": "1"}
+    # the page's link: the provider's own forgot page, with the request to come back to
+    page = await own.hub.get("/oidc/forgot", params=asked)
+    assert page.status_code == 200 and 'href="/oidc/authorize?client_id=hr&amp;' in page.text
 
 
 async def test_the_form_on_that_page_signs_in(own: World) -> None:

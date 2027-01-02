@@ -205,6 +205,13 @@ class OIDCInvitation(SQLModel, table=True):
     taken_at: datetime.datetime | None = Field(
         default=None, sa_column=sa.Column(sa.DateTime, nullable=True)
     )
+    #: ``invitation``: a first password for a new person. ``reset``: a client or an administrator has
+    #: a new link sent to a person who has signed in before. ``forgot``: the person asked themself;
+    #: ``client_id`` is then where they came from and uses none of that client's hour.
+    reason: str = Field(
+        default="invitation",
+        sa_column=sa.Column(sa.String, nullable=False, server_default="invitation"),
+    )
 
 
 # ── A module signed in through a tuvl provider ────────────────────────────────

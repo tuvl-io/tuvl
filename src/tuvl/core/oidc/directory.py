@@ -6,6 +6,9 @@ remove people it made; with any access it reads the people it made or whose role
 takes the roles named in ``assignable_roles`` (the ``/oidc/users`` routes). The set-password link never reaches the client: the provider queues a
 run of the workflow named by ``TUVL_OIDC_INVITE_WORKFLOW`` with the invitation's id, and that workflow's
 agent takes the link (``tuvl.iam.take_invitation``) and sends it. The run's stored input holds the id only.
+
+The same delivery sends a new link to a person who has a password already: one a client or an administrator
+asks for (``reset``), and one the person asks for with their address (``forgot``, :func:`forgot_password`).
 """
 
 from __future__ import annotations
@@ -42,6 +45,17 @@ _EMAIL_RE = re.compile(
 )
 _KEEP = datetime.timedelta(days=90)
 _HOUR = datetime.timedelta(hours=1)
+#: why a link is sent (``OIDCInvitation.reason``)
+INVITATION, RESET, FORGOT = "invitation", "reset", "forgot"
+#: how long the link a person asked for works, and how many one person is sent in an hour
+FORGOT_LINK_HOURS = 1
+FORGOT_LINKS_PER_HOUR = 3
+FORGOT_LINKS_PER_DAY = 10
+
+
+def is_address(value: str) -> bool:
+    """Whether *value* is an email address a link may be sent to."""
+    return _EMAIL_RE.match(value) is not None
 
 
 class DirectoryError(Exception):
@@ -164,32 +178,45 @@ def state_of(user: IAMUser) -> str:
     return "invited" if pending(user) else "active"
 
 
-async def latest_invitation(db: AsyncSession, user_id: uuid.UUID) -> OIDCInvitation | None:
+async def latest_invitation(
+    db: AsyncSession, user_id: uuid.UUID, *, forgot: bool = False
+) -> OIDCInvitation | None:
+    """The newest invitation a client or an administrator asked for; with *forgot* the newest the person
+    asked for themself. The two never replace each other: an ask that needs nothing but an address must
+    not stop a link someone with authority had sent."""
+    asked = col(OIDCInvitation.reason) == FORGOT
     rows = await db.exec(
         select(OIDCInvitation)
-        .where(OIDCInvitation.user_id == user_id)
+        .where(OIDCInvitation.user_id == user_id, asked if forgot else ~asked)
         .order_by(col(OIDCInvitation.created_at).desc(), col(OIDCInvitation.id).desc())
         .limit(1)
     )
     return rows.first()
 
 
-async def _check_limit(db: AsyncSession, client: OIDCClient) -> None:
-    """Refuse when *client* has used its hour. The caller stores its invitation in this transaction:
-    until then other calls of the client wait, so calls arriving together cannot all find room
+async def _one_at_a_time(db: AsyncSession, what: str) -> None:
+    """Hold *what* until this transaction ends, so calls arriving together count one after the other
     (PostgreSQL)."""
     connection = await db.connection()
     if connection.dialect.name == "postgresql":
-        key = hashlib.sha256(f"oidc-invitations:{client.client_id}".encode()).digest()[:8]
+        key = hashlib.sha256(what.encode()).digest()[:8]
         await connection.execute(
             text("SELECT pg_advisory_xact_lock(:k)"),
             {"k": int.from_bytes(key, "big", signed=True)},
         )
+
+
+async def _check_limit(db: AsyncSession, client: OIDCClient) -> None:
+    """Refuse when *client* has used its hour. The caller stores its invitation in this transaction:
+    until then other calls of the client wait, so calls arriving together cannot all find room
+    (PostgreSQL). A link a person asked for themself is not the client's and uses none of its hour."""
+    await _one_at_a_time(db, f"oidc-invitations:{client.client_id}")
     since = service.now() - _HOUR
     row = (
         await db.exec(
             select(func.count(), func.min(OIDCInvitation.created_at)).where(
                 OIDCInvitation.client_id == client.client_id,
+                col(OIDCInvitation.reason) != FORGOT,
                 col(OIDCInvitation.created_at) > since,
             )
         )
@@ -205,7 +232,11 @@ async def _check_limit(db: AsyncSession, client: OIDCClient) -> None:
 
 
 def _new_invitation(
-    db: AsyncSession, user_id: uuid.UUID, client_id: str | None, ttl_hours: int
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    client_id: str | None,
+    ttl_hours: int,
+    reason: str = INVITATION,
 ) -> OIDCInvitation:
     at = service.now()
     invitation = OIDCInvitation(
@@ -213,6 +244,7 @@ def _new_invitation(
         client_id=client_id,
         created_at=at,
         expires_at=at + datetime.timedelta(hours=ttl_hours),
+        reason=reason,
     )
     db.add(invitation)
     return invitation
@@ -452,6 +484,7 @@ async def invite_again(
     if (
         latest is None
         or latest.client_id != client.client_id
+        or latest.reason != INVITATION
         or latest.started_at is not None
         or latest.expires_at <= service.now()
     ):
@@ -462,6 +495,39 @@ async def invite_again(
         logger.info(
             "oidc.directory.invited_again", client_id=client.client_id, user_id=str(user.id)
         )
+    await _hand_over(db, latest)
+    return latest
+
+
+async def reset_by_client(
+    db: AsyncSession, client: OIDCClient, user_id: uuid.UUID, ttl_hours: int
+) -> OIDCInvitation:
+    """A new set-password link for a person *client* made who has a password already. Their present
+    password works until they use the link. It uses the client's hour like an invitation."""
+    user = await _made_by(db, client, user_id)
+    await _may_write(db, client, user)
+    if pending(user):
+        raise DirectoryError(409, "this person has not signed in yet: invite them again")
+    if user.hashed_password is None:
+        raise DirectoryError(409, "this person signs in through another provider")
+    if not user.is_active:
+        raise DirectoryError(409, "this person is switched off")
+    if client.directory.denies(user.email):
+        raise DirectoryError(403, "this client may not invite an address in that domain")
+    _require_delivery()
+    latest = await latest_invitation(db, user.id)
+    if (
+        latest is None
+        or latest.client_id != client.client_id
+        or latest.reason != RESET
+        or latest.started_at is not None
+        or latest.expires_at <= service.now()
+    ):
+        await _check_limit(db, client)
+        await _forget_old(db)
+        latest = _new_invitation(db, user.id, client.client_id, ttl_hours, RESET)
+        await db.commit()
+        logger.info("oidc.directory.reset", client_id=client.client_id, user_id=str(user.id))
     await _hand_over(db, latest)
     return latest
 
@@ -538,10 +604,81 @@ async def invite_by_administrator(
         raise DirectoryError(422, "An inactive user cannot be given a link.")
     _require_delivery()
     await _forget_old(db)
-    invitation = _new_invitation(db, user.id, None, ttl_hours)
+    invitation = _new_invitation(
+        db, user.id, None, ttl_hours, INVITATION if pending(user) else RESET
+    )
     await db.commit()
     await _hand_over(db, invitation)
     return invitation
+
+
+# ── What a person may do without signing in ───────────────────────────────────
+
+
+async def forgot_password(db: AsyncSession, email: str, client_id: str | None = None) -> bool:
+    """Send the person with this address a link to set a new password; whether one was handed to delivery.
+
+    Nothing is sent, and the caller is told nothing, when the address has no account, the account is
+    switched off or has no password (a person who was invited and has not signed in asks whoever invited
+    them; one who signs in through another provider has none here), or the person was sent
+    ``FORGOT_LINKS_PER_HOUR`` already in this hour or ``FORGOT_LINKS_PER_DAY`` in this day. The present
+    password and every link the person already has work until one link is used. *client_id* is the
+    application the person came from, for the delivery to say and to return them to.
+    """
+    who = hashlib.sha256(iam_service.normalize_email(email).encode()).hexdigest()[:16]
+    user = await iam_service.get_user_by_login(db, email) if is_address(email) else None
+    if user is None or not user.is_active or user.hashed_password is None or delivery_problem():
+        nothing = (
+            "unknown"
+            if user is None
+            else "off"
+            if not user.is_active
+            else "no_password"
+            if user.hashed_password is None
+            else "no_delivery"
+        )
+        logger.info("oidc.forgot.nothing_sent", login_hash=who, reason=nothing)
+        return False
+    user_id = user.id
+    await _one_at_a_time(db, f"oidc-forgot:{user_id}")
+    at = service.now()
+    waiting = await latest_invitation(db, user_id, forgot=True)
+    if waiting is not None and waiting.started_at is None and waiting.created_at > at - _HOUR:
+        # an earlier ask that delivery could not take (the queue was down): it is counted, send that one
+        waiting.expires_at = at + datetime.timedelta(hours=FORGOT_LINK_HOURS)
+        db.add(waiting)
+        await db.commit()
+        await _hand_over(db, waiting)
+        return True
+
+    async def sent_since(since: datetime.datetime) -> int:
+        count = await db.exec(
+            select(func.count()).where(
+                OIDCInvitation.user_id == user_id,
+                OIDCInvitation.reason == FORGOT,
+                col(OIDCInvitation.created_at) > since,
+            )
+        )
+        return int(count.one())
+
+    if (
+        await sent_since(at - _HOUR) >= FORGOT_LINKS_PER_HOUR
+        or await sent_since(at - datetime.timedelta(days=1)) >= FORGOT_LINKS_PER_DAY
+    ):
+        await db.commit()
+        logger.warning(
+            "oidc.forgot.nothing_sent", login_hash=who, reason="limit", user_id=str(user_id)
+        )
+        return False
+    client = await find_client(db, client_id) if client_id else None
+    await _forget_old(db)
+    invitation = _new_invitation(
+        db, user_id, client.client_id if client else None, FORGOT_LINK_HOURS, FORGOT
+    )
+    await db.commit()
+    logger.info("oidc.forgot.asked", user_id=str(user_id), client_id=invitation.client_id)
+    await _hand_over(db, invitation)
+    return True
 
 
 # ── What the delivery workflow's agent gets ───────────────────────────────────
@@ -557,31 +694,42 @@ class InvitationLink:
     last_name: str | None
     #: until when the link works (UTC)
     expires_at: datetime.datetime
-    #: the client that asked for the invitation and its description; ``None``: an administrator
+    #: the client that asked for the invitation and its description; ``None``: an administrator.
+    #: With the reason ``forgot``: the application the person came from, if they named one
     client_id: str | None
     client_name: str | None
     token: str = field(repr=False)
+    #: ``invitation``: a first password for a new person. ``reset``: a client or an administrator has
+    #: a new link sent to a person who has a password. ``forgot``: the person asked for it themself
+    reason: str = INVITATION
 
 
 async def take_link(db: AsyncSession, invitation_id: uuid.UUID) -> InvitationLink | None:
     """Make the set-password link of an invitation and say whom to send it to. Earlier links of the
-    person stop working; taking it again makes a new one.
+    person stop working (not for a link the person asked for themself, which ends no other); taking it
+    again makes a new one.
 
     ``None`` when there is nothing to send: the invitation is unknown, expired or replaced by a newer
     one, the person is gone or switched off, or (an invitation a client asked for) has signed in since.
+    A link the person asked for is sent only while they have a password.
     """
     invitation = await db.get(OIDCInvitation, invitation_id, populate_existing=True)
     at = service.now()
     if invitation is None or invitation.user_id is None or invitation.expires_at <= at:
         return None
-    latest = await latest_invitation(db, invitation.user_id)
+    asked = invitation.reason == FORGOT
+    latest = await latest_invitation(db, invitation.user_id, forgot=asked)
     user = await iam_service.get_user_by_id(db, invitation.user_id)
     if latest is None or latest.id != invitation.id or user is None or not user.is_active:
         return None
-    if invitation.client_id is not None and not pending(user):
+    if invitation.reason == INVITATION and invitation.client_id is not None and not pending(user):
+        return None
+    if asked and user.hashed_password is None:
         return None
     try:
-        token, _ = await iam_service.issue_password_token(db, user.id, until=invitation.expires_at)
+        token, _ = await iam_service.issue_password_token(
+            db, user.id, until=invitation.expires_at, keep_earlier=asked
+        )
     except (iam_service.ValidationError, iam_service.NotFoundError):
         return None  # it ended, or the person went, in this very moment
     client = await find_client(db, invitation.client_id or "")
@@ -593,6 +741,7 @@ async def take_link(db: AsyncSession, invitation_id: uuid.UUID) -> InvitationLin
         client_id=invitation.client_id,
         client_name=(client.description or client.client_id) if client else None,
         token=token,
+        reason=invitation.reason,
     )
     invitation.taken_at = service.now()
     await db.commit()
