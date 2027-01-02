@@ -14,9 +14,10 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from tuvl.core.auth import iam_service
 from tuvl.core.auth.blacklist import token_blacklist
-from tuvl.core.auth.iam_service import ConflictError, NotFoundError
+from tuvl.core.auth.iam_service import AuthenticationError, ConflictError, NotFoundError
 from tuvl.core.auth.models import (
     IAMLoginAttempt,
+    IAMPasswordToken,
     IAMRevokedToken,
     IAMRole,
     IAMRoleScope,
@@ -53,6 +54,7 @@ async def session():
                 IAMSessionEnd.__table__,
                 IAMRevokedToken.__table__,
                 IAMLoginAttempt.__table__,
+                IAMPasswordToken.__table__,
             ],
         )
     async with AsyncSession(engine, expire_on_commit=False) as s:
@@ -195,3 +197,39 @@ async def test_reset_admin_creates_the_account_when_it_is_missing(session):
     )
     assert user.is_active and roles == ["superadmin"]
     assert await iam_service.active_admin_count(session) == 1
+
+
+async def test_a_password_an_administrator_sets_ends_the_open_links(session):
+    user, _ = await iam_service.create_user(session, email="ann@example.com", password=None)
+    other, _ = await iam_service.create_user(session, email="bob@example.com", password=None)
+    link, _ = await iam_service.issue_password_token(session, user.id)
+    others_link, _ = await iam_service.issue_password_token(session, other.id)
+
+    # a change without a new password leaves the link
+    await iam_service.update_user(session, user.id, first_name="Ann")
+    assert (await iam_service.open_link_ends(session, [user.id])) != {}
+
+    await iam_service.update_user(session, user.id, password="set-by-admin-1")
+    with pytest.raises(AuthenticationError):
+        await iam_service.set_password_with_token(session, link, "set-by-link-1")
+    await iam_service.login(session, login_str="ann@example.com", password="set-by-admin-1")
+    await iam_service.set_password_with_token(session, others_link, "set-by-link-1")
+
+
+async def test_reset_admin_ends_the_open_links(session):
+    user, _, _ = await _admin(session)
+    link, _ = await iam_service.issue_password_token(session, user.id)
+    await iam_service.reset_admin(session, email=user.email, password="new-pw-1234567")
+    with pytest.raises(AuthenticationError):
+        await iam_service.set_password_with_token(session, link, "set-by-link-1")
+    await iam_service.login(session, login_str="root@example.com", password="new-pw-1234567")
+
+
+async def test_a_refused_change_keeps_the_open_links(session):
+    user, _, _ = await _admin(session)
+    user_id = user.id
+    link, _ = await iam_service.issue_password_token(session, user_id)
+    with pytest.raises(ConflictError):
+        await iam_service.update_user(session, user_id, password="set-by-admin-1", is_active=False)
+    await session.rollback()
+    await iam_service.set_password_with_token(session, link, "set-by-link-1")

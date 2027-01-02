@@ -19,6 +19,7 @@ from tuvl.core.auth.blacklist import token_blacklist
 from tuvl.core.auth.iam_service import AuthenticationError, ThrottledError
 from tuvl.core.auth.models import (
     IAMLoginAttempt,
+    IAMPasswordToken,
     IAMRevokedToken,
     IAMRole,
     IAMRoleScope,
@@ -41,6 +42,7 @@ TABLES = [
     IAMSessionEnd,
     IAMRevokedToken,
     IAMLoginAttempt,
+    IAMPasswordToken,
 ]
 
 

@@ -230,6 +230,24 @@ async def test_no_link_is_made_once_the_password_was_changed_or_a_link_was_used(
         assert None not in (await db.exec(select(IAMPasswordToken.used_at))).all()  # no open link
 
 
+async def test_no_link_is_made_once_an_administrator_set_the_password(
+    hub: World, delivery: Delivery
+) -> None:
+    ada = await hub.hub_user()
+    await ask(hub)  # on its way, not taken yet
+    changed = await hub.hub.patch(
+        f"/auth/admin/users/{ada.id}", json={"password": NEW_PASSWORD}, headers=admin()
+    )
+    assert changed.status_code == 200, changed.text
+    assert await take(hub, delivery.invitations[0]) is None
+
+    await ask(hub)
+    async with await hub.hub_session() as db:
+        await iam_service.reset_admin(db, email=ADA, password=PASSWORD)
+    assert await take(hub, delivery.invitations[1]) is None
+    assert await signs_in(hub, PASSWORD)
+
+
 async def test_a_new_password_by_link_lifts_the_wait_that_wrong_sign_ins_earned(
     hub: World, delivery: Delivery
 ) -> None:

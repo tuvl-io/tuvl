@@ -974,7 +974,8 @@ async def update_user(
 ) -> tuple[IAMUser, list[str]]:
     """Update only the fields whose caller-supplied value is not :data:`UNSET`
     and not ``None`` — matching the original REST ``is not None`` semantics
-    exactly (including: an explicitly-empty string IS applied).
+    exactly (including: an explicitly-empty string IS applied). A new password ends the
+    user's sessions and every set-password link they still have.
     """
     user = await get_user_by_id(session, user_id)
     if user is None:
@@ -1005,6 +1006,8 @@ async def update_user(
 
     await session.flush()
     await _keep_an_admin(session, before)
+    if password is not UNSET and password is not None:
+        await _end_links(session, user_id)
     if ends_sessions:
         await end_sessions(session, [user_id])
         await _end_sign_on(session, user_id)
@@ -1490,7 +1493,7 @@ async def reset_admin(
 
     Creates the user when absent, re-enables a disabled account, and makes sure the
     ``superadmin`` role exists, is active, grants ``iam:admin`` and is held by the user. Their
-    sessions end. There is no authentication here: only code that already reaches the database
+    sessions and open set-password links end. There is no authentication here: only code that already reaches the database
     (a shell in the cluster) can call it.
     """
     email = normalize_email(email)
@@ -1513,6 +1516,8 @@ async def reset_admin(
     waiting = await session.get(IAMLoginAttempt, _login_key(email), populate_existing=True)
     if waiting is not None:
         await session.delete(waiting)
+    await session.flush()
+    await _end_links(session, user.id)
     await end_sessions(session, [user.id])
     await _end_sign_on(session, user.id)
     await session.commit()
