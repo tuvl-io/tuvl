@@ -17,7 +17,7 @@ import contextlib
 import json
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Collection
 from typing import Any
 
 import sqlalchemy as sa
@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from tuvl.api.auth import ADMIN, UNSET, current_user, has_scope, require, trigger_user
 from tuvl.api.uploads import is_multipart, reject_file_values, start_upload_run
+from tuvl.contract.files import FileRef
 from tuvl.contract.schema import WorkflowDocument
 from tuvl.core.auth.schemas import TokenUser
 from tuvl.runtime import deltas, human, journal, queue, wakeup
@@ -189,17 +190,21 @@ async def start_run(
     *,
     trigger: str,
     wait: bool = True,
-    uploaded: bool = False,
+    uploaded: Collection[FileRef] | None = None,
     user: Any = UNSET,
 ) -> JSONResponse:
-    if not uploaded:
+    if uploaded is None:
         reject_file_values(doc, payload)
     host = get_host()
     if user is UNSET:
         user = await trigger_user(request, doc)
     try:
         run_id = await host.enqueue(
-            doc, payload, principal=user.user_id if user else None, trigger=trigger
+            doc,
+            payload,
+            principal=user.user_id if user else None,
+            trigger=trigger,
+            uploaded=uploaded or (),
         )
     except InputError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, exc.errors) from exc

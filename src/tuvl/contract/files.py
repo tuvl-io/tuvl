@@ -7,6 +7,9 @@ journal, the queue or a model prompt. Agents pass it on; ``tool: storage`` and
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Mapping
+from typing import Any
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -19,3 +22,23 @@ class FileRef(BaseModel):
     size: int = Field(ge=0, description="Bytes")
     content_type: str = Field(description="The content type the client declared")
     sha256: str = Field(description="Hex digest of the content")
+
+
+def key_of(ref: FileRef) -> tuple[str, str]:
+    """What identifies the object; the rest of a reference only describes it."""
+    return ref.store, ref.key
+
+
+def file_values(value: Any) -> Iterator[FileRef]:
+    """Every ``file`` in a validated value, at any depth. Untyped ``json`` data is never one."""
+    if isinstance(value, FileRef):
+        yield value
+    elif isinstance(value, BaseModel):
+        for name in type(value).model_fields:
+            yield from file_values(getattr(value, name))
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from file_values(item)
+    elif isinstance(value, Mapping):
+        for item in value.values():
+            yield from file_values(item)

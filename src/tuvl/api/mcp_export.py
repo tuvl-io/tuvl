@@ -189,7 +189,11 @@ def build_server() -> Server[Any, Any]:
             )  # never reveal a workflow the caller may not run
         try:
             run_id = await host.enqueue(
-                doc, arguments or {}, principal=user.user_id if user else None, trigger="mcp"
+                doc,
+                arguments or {},
+                principal=user.user_id if user else None,
+                trigger="mcp",
+                uploaded=(),
             )
         except InputError as exc:
             return _error("the arguments do not match the tool's input schema", errors=exc.errors)

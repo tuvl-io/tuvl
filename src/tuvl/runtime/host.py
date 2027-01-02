@@ -12,7 +12,7 @@ import os
 import socket
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -21,6 +21,7 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from tuvl.contract.facts import field_types
+from tuvl.contract.files import FileRef, file_values, key_of
 from tuvl.contract.schema import WorkflowDocument, duration_seconds
 from tuvl.contract.types import build_model
 from tuvl.runtime import queue
@@ -30,6 +31,8 @@ from tuvl.runtime.runner import Runner, workflow_hash
 logger = structlog.get_logger(__name__)
 
 Role = Literal["all", "api", "worker"]
+
+FILE_RULE = "a file input takes a file uploaded with the request, as multipart/form-data"
 
 
 class InputError(ValueError):
@@ -129,8 +132,14 @@ class RuntimeHost:
     # ── runs ─────────────────────────────────────────────────────────────────
 
     def validate_input(
-        self, doc: WorkflowDocument, payload: Mapping[str, Any], key: str | None = None
+        self,
+        doc: WorkflowDocument,
+        payload: Mapping[str, Any],
+        key: str | None = None,
+        uploaded: Collection[FileRef] | None = None,
     ) -> dict[str, Any]:
+        """The input as the run stores it. *uploaded* holds the files stored for this request and is
+        given for input that comes from a caller: no other reference is accepted in it."""
         key = key or workflow_hash(doc)
         if key not in self._input_models:
             self._input_models[key] = build_model(
@@ -144,6 +153,18 @@ class RuntimeHost:
             raise InputError(
                 [{"loc": list(e["loc"]), "msg": e["msg"]} for e in exc.errors(include_url=False)]
             ) from exc
+        if uploaded is not None:
+            known = {key_of(f) for f in uploaded}
+            refused = [
+                name
+                for name in type(model).model_fields
+                if any(key_of(f) not in known for f in file_values(getattr(model, name)))
+            ]
+            if refused:
+                fields = type(model).model_fields
+                raise InputError(
+                    [{"loc": [fields[n].alias or n], "msg": FILE_RULE} for n in refused]
+                )
         return model.model_dump(mode="json", by_alias=True)
 
     async def stale_runs(self) -> list[tuple[str, str, int]]:
@@ -198,12 +219,13 @@ class RuntimeHost:
         *,
         principal: str | None,
         trigger: str,
+        uploaded: Collection[FileRef] | None = None,
     ) -> uuid.UUID:
         reasons = unavailable_reasons(doc)
         if reasons:
             raise WorkflowUnavailableError(doc.metadata.name, reasons)
         digest = workflow_hash(doc)
-        clean = self.validate_input(doc, payload, digest)
+        clean = self.validate_input(doc, payload, digest, uploaded)
         async with AsyncSession(self.engine) as s:
             run_id = await queue.enqueue(
                 s,
