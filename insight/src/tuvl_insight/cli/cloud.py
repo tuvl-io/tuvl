@@ -6,7 +6,7 @@ cache ``~/.config/tuvl/cloud.json`` (mode 0600, one entry per cloud address) tha
 plain http to this machine.
 
 The app's administrator password, when one is asked for, is made here, sealed for the cloud's own key (so only the cloud can read it), sent, and shown to
-you once at the end. The cloud keeps no copy.
+you once, as soon as the cloud has accepted the deployment. The cloud keeps no copy.
 """
 
 from __future__ import annotations
@@ -83,6 +83,10 @@ class CloudError(RuntimeError):
         super().__init__(message)
         self.code = code
         self.body = body or {}
+
+
+class CloudTroubleError(CloudError):
+    """No usable answer this time (the network, or the cloud's own 5xx): the same question may be answered later."""
 
 
 def cloud_url(explicit: str | None = None) -> str:
@@ -213,6 +217,10 @@ _STATUS_TEXT = {
 }
 
 
+#: how often in a row a status request without a usable answer is repeated (with waits of 4 to 32 seconds)
+POLL_RETRIES = 4
+
+
 class Cloud:
     def __init__(
         self, url: str, token: str, *, http: httpx.Client | None = None, timeout: float = 60.0
@@ -230,7 +238,7 @@ class Cloud:
                 **kw,
             )
         except httpx.HTTPError:
-            raise CloudError(
+            raise CloudTroubleError(
                 f"could not reach {self.url}; check the address and your network"
             ) from None
         if r.status_code in (200, 202):
@@ -253,7 +261,9 @@ class Cloud:
             if isinstance(code, str) and code:
                 raise CloudError(detail, code=code, body=refusal)
             raise CloudError(detail)
-        raise CloudError(f"the cloud had a problem (HTTP {r.status_code}); try again in a moment")
+        raise CloudTroubleError(
+            f"the cloud had a problem (HTTP {r.status_code}); try again in a moment"
+        )
 
     def me(self) -> dict:
         return self._call("GET", "/me")
@@ -384,10 +394,23 @@ class Cloud:
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
     ) -> dict:
-        """Wait for a deployment to end, calling *on_step(name, detail)* once for each step it reaches. Returns its last state."""
-        seen, deadline = 0, clock() + timeout
+        """Wait for a deployment to end, calling *on_step(name, detail)* once for each step it reaches. Returns its last state.
+
+        A question without a usable answer is asked again, up to ``POLL_RETRIES`` times in a row with a growing wait."""
+        seen, failed, deadline = 0, 0, clock() + timeout
         while True:
-            job = self.job(job_id)
+            try:
+                job = self.job(job_id)
+            except CloudTroubleError as exc:
+                failed += 1
+                wait = interval * 2**failed
+                if failed > POLL_RETRIES or clock() + wait > deadline:
+                    raise CloudError(
+                        f"{exc}. The deployment was not stopped; it continues on the cloud, check it in the console"
+                    ) from None
+                sleep(wait)
+                continue
+            failed = 0
             for step in job.get("steps", [])[seen:]:
                 on_step(step.get("name", ""), step.get("detail", ""))
             seen = len(job.get("steps", []))

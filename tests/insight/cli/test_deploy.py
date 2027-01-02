@@ -457,6 +457,39 @@ def test_following_a_deployment_reports_each_step_once_and_gives_up_after_the_li
         )
 
 
+def test_a_status_request_without_an_answer_is_repeated_a_few_times(fake, monkeypatch):
+    answer, asked, waits = fake.handler, [], []
+    trouble: list[object] = [502, httpx.ConnectError("x"), None, 503, 500, 504, 502]
+
+    def handler(request):
+        asked.append(request)
+        now = trouble.pop(0) if trouble else None
+        if isinstance(now, Exception):
+            raise now
+        return httpx.Response(now) if now else answer(request)
+
+    monkeypatch.setattr(
+        cloud.httpx,
+        "Client",
+        lambda **kw: REAL_CLIENT(transport=httpx.MockTransport(handler), **kw),
+    )
+    job = cloud.Cloud(URL, TOKEN).follow("ab" * 16, lambda n, d: None, sleep=waits.append)
+    assert job["state"] == "succeeded" and len(asked) == 8
+    assert waits == [4, 8, 2, 4, 8, 16, 32]  # an answer starts the count again
+    asked.clear()
+    trouble[:] = [502] * 99
+    with pytest.raises(cloud.CloudError, match="HTTP 502.*continues on the cloud"):
+        cloud.Cloud(URL, TOKEN).follow("ab" * 16, lambda n, d: None, sleep=waits.append)
+    assert len(asked) == cloud.POLL_RETRIES + 1
+
+
+def test_a_refused_status_request_is_not_repeated(fake):
+    fake.token_ok = set()
+    with pytest.raises(cloud.CloudError, match="did not accept the client token"):
+        cloud.Cloud(URL, TOKEN).follow("ab" * 16, lambda n, d: None)
+    assert len(fake.requests) == 1
+
+
 # ---- the command
 
 
@@ -528,7 +561,7 @@ def test_a_deployment_uploads_the_archive_follows_it_and_prints_the_address_but_
     )
 
 
-def test_an_administrator_is_asked_for_sealed_and_shown_once_at_the_end(fake, tmp_path):
+def test_an_administrator_is_asked_for_sealed_and_shown_once(fake, tmp_path):
     res = run(
         "--archive",
         str(make_archive(tmp_path)),
@@ -554,6 +587,46 @@ def test_an_administrator_is_asked_for_sealed_and_shown_once_at_the_end(fake, tm
     )
 
 
+def _with_admin(tmp_path: Path, *more: str):
+    args = [
+        "--archive",
+        str(make_archive(tmp_path)),
+        "--url",
+        URL,
+        "--admin-email",
+        "o@acme.example",
+    ]
+    return run(*args, *more, env={cloud.TOKEN_ENV: TOKEN})
+
+
+def _sealed_password(fake: FakeCloud) -> str:
+    return fake.open(uploaded(fake)[0]["admin_envelope"][1].decode(), "shop")
+
+
+def test_the_administrators_password_is_shown_without_following_the_deployment(fake, tmp_path):
+    res = _with_admin(tmp_path, "--no-follow")
+    assert res.exit_code == 0 and fake.job_polls == []
+    assert res.output.count(_sealed_password(fake)) == 1
+
+
+def test_the_administrators_password_is_shown_when_following_fails(fake, tmp_path, monkeypatch):
+    def unanswered(self, job_id):
+        raise cloud.CloudTroubleError("the cloud had a problem (HTTP 502); try again in a moment")
+
+    monkeypatch.setattr(cloud.Cloud, "job", unanswered)
+    monkeypatch.setitem(cloud.Cloud.follow.__kwdefaults__, "sleep", lambda s: None)
+    res = _with_admin(tmp_path)
+    assert res.exit_code == 1 and "HTTP 502" in res.output
+    assert "continues on the cloud" in " ".join(res.output.split())
+    assert res.output.count(_sealed_password(fake)) == 1
+
+
+def test_a_deployment_the_cloud_refuses_shows_no_password(fake, tmp_path):
+    fake.start_status, fake.start_body = 402, "the wallet holds 100 credits"
+    res = _with_admin(tmp_path)
+    assert res.exit_code == 1 and "Password" not in res.output
+
+
 def test_a_failed_administrator_is_said_without_failing_the_deployment(fake, tmp_path):
     fake.finals[-1] = {
         **fake.finals[-1],
@@ -572,7 +645,7 @@ def test_a_failed_administrator_is_said_without_failing_the_deployment(fake, tmp
         res.exit_code == 0
         and "could not be created" in res.output
         and "database unreachable" in res.output
-        and "Password:" not in res.output
+        and "password shown above does not work" in " ".join(res.output.replace("│", " ").split())
     )
 
 
