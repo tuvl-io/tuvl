@@ -1,4 +1,5 @@
 import json
+import shlex
 from pathlib import Path
 
 import pytest
@@ -196,3 +197,40 @@ def test_a_delegated_agent_approves_a_waiting_deploy_without_a_prompt(
     event = _events(tmp_path, "action.approved")[-1]
     assert event["detail"] == "Pat <pat@example.com> (by Claude Code)"
     assert event["refs"]["delegated_by"] == "TUVL_AGENT_APPROVALS"
+
+
+def test_the_printed_commands_name_the_cloud_and_are_quoted_for_a_shell(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project, ui = tmp_path / "my proj", tmp_path / "web ui"
+    project.mkdir()
+    ui.mkdir()
+    printed: list[str] = []
+    monkeypatch.setattr(
+        deploy.console, "print", lambda panel, **kw: printed.extend(panel.renderable.splitlines())
+    )
+    monkeypatch.setenv("CLAUDECODE", "1")
+    archive = _archive(tmp_path)
+    with pytest.raises(typer.Exit):
+        deploy._gate(
+            project,
+            action="deploy",
+            digest=approvals.digest_file(archive),
+            target=TARGET,
+            what="app",
+            keep=archive.read_bytes(),
+            ui_dir=ui,
+            options=("--plan", "hobby", "--admin-email", "o'neil@acme.example"),
+        )
+    code = approvals.short(approvals.digest_file(archive))
+    commands = [
+        shlex.split(line.split("[bold]")[1].split("[/bold]")[0])
+        for line in printed
+        if "[bold]tuvl " in line
+    ]
+    kept = project.resolve() / deploy.KEEP_DIR / f"{code}.tar.gz"
+    assert commands == [
+        ["tuvl", "approve", "deploy", code, "-d", str(project.resolve())],
+        ["tuvl", "deploy", "-d", str(project.resolve()), "--archive", str(kept), "--url", TARGET]
+        + ["--ui", str(ui.resolve()), "--plan", "hobby", "--admin-email", "o'neil@acme.example"],
+    ]

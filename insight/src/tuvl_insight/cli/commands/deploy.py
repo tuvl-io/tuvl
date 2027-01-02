@@ -60,6 +60,10 @@ def _attributed(project: Path, acting: str) -> str:
     return f"{who} (by {acting})" if who else acting
 
 
+def _approve_line(code: str, project: Path) -> str:
+    return shlex.join(["tuvl", "approve", "deploy", code, "-d", str(project)])
+
+
 def _gate(
     project_dir: Path,
     *,
@@ -70,7 +74,7 @@ def _gate(
     keep: bytes | None = None,
     kind: str = "archive",
     ui_dir: Path | None = None,
-    options: str = "",
+    options: tuple[str, ...] = (),
 ) -> None:
     """A person at a terminal deploys directly. An agent or a script needs a person's approval of this exact digest."""
     agent = presence.agent_marker()
@@ -113,15 +117,15 @@ def _gate(
     lines = [
         f"[yellow bold]Waiting for a person's approval.[/yellow bold] {escape(what)} goes to {escape(target)}.",
         f"Digest {code}. A person runs, in their own terminal:",
-        f"  [bold]tuvl approve deploy {code} -d {escape(str(project))}[/bold]",
+        f"  [bold]{escape(_approve_line(code, project))}[/bold]",
     ]
     if keep is not None:
         kept = project / KEEP_DIR / f"{code}{'.tuvlpkg' if kind == 'bundle' else '.tar.gz'}"
         kept.write_bytes(keep)
-        again = (
-            f"tuvl deploy -d {project} --{kind} {kept}"
-            + (f" --ui {ui_dir}" if ui_dir else "")
-            + options
+        again = shlex.join(
+            ["tuvl", "deploy", "-d", str(project), f"--{kind}", str(kept), "--url", target]
+            + (["--ui", str(ui_dir.resolve())] if ui_dir else [])
+            + list(options)
         )
         lines.append(f"Then deploy exactly this {kind}: [bold]{escape(again)}[/bold]")
     else:
@@ -762,10 +766,12 @@ def deploy_cmd(
                 keep=blob,
                 kind=kind,
                 ui_dir=ui_pack[3] if ui_pack else None,
-                options=f" --plan {shlex.quote(plan)}"
-                + (f" --region {shlex.quote(chosen)}" if chosen else "")
-                + (f" --hostname {shlex.quote(name)}" if name else "")
-                + (f" --admin-email {shlex.quote(email)}" if email else " --no-admin"),
+                options=(
+                    *("--plan", plan),
+                    *(("--region", chosen) if chosen else ()),
+                    *(("--hostname", name) if name else ()),
+                    *(("--admin-email", email) if email else ("--no-admin",)),
+                ),
             )
             password = envelope = ""
             if email:
@@ -801,6 +807,8 @@ def deploy_cmd(
                     admin_envelope=envelope,
                     region=chosen,
                 )
+        if email:  # before anything that can end this command early: nobody else has the password
+            _print_password(email, password)
         console.print(
             f"Deployment [bold]{started['id'][:8]}[/bold] for project [bold]{escape(started.get('project', ''))}[/bold] started."
         )
@@ -846,16 +854,27 @@ def deploy_cmd(
         lines += [
             "",
             f"Administrator created: [bold]{escape(email)}[/bold]",
-            f"Password: [bold]{password}[/bold]",
-            "[yellow]Save the password now. It is shown only here, once; the cloud keeps no copy.[/yellow]",
+            "[dim]Its password is the one shown above, when the deployment started.[/dim]",
         ]
     elif email:
         lines += [
             "",
-            f"[yellow]The app is running but its administrator could not be created ({escape(admin_state or 'no answer')}). Ask the cloud's operator to reset it.[/yellow]",
+            f"[yellow]The app is running but its administrator could not be created ({escape(admin_state or 'no answer')}), so the password shown above does not work. Ask the cloud's operator to reset it.[/yellow]",
         ]
     lines += ["", "[dim]Check the name any time: tuvl deploy --prod --check-dns[/dim]"]
     console.print(Panel("\n".join(lines), title="[green]tuvl deploy[/green]", border_style="green"))
+
+
+def _print_password(email: str, password: str) -> None:
+    console.print(
+        Panel(
+            f"Administrator for the new app: [bold]{escape(email)}[/bold]\n"
+            f"Password: [bold]{password}[/bold]\n"
+            "[yellow]Save the password now. It is shown only here, once; the cloud keeps no copy.[/yellow]\n"
+            "It works once the deployment has finished and made the administrator.",
+            border_style="yellow",
+        )
+    )
 
 
 def _chosen_region(flag: str | None, project_dir: Path) -> str:
@@ -1243,7 +1262,7 @@ def approve_cmd(
 ) -> None:
     """Approve one waiting deploy: exactly what it will send, to that cloud, once, within 30 minutes."""
     project = project_dir.resolve()
-    retry = f"tuvl approve deploy {code} -d {project}"
+    retry = _approve_line(code, project)
     delegation = delegated_by(project, "deploy")
     try:
         presence.require_person("Approving a deploy", retry, delegated_by=delegation)
