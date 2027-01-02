@@ -420,13 +420,46 @@ _PURGE_EVERY_SECONDS = 60
 #: address -> (start of its window, failures in it); kept per process, so a restart forgets it
 _ip_failures: dict[str, tuple[datetime.datetime, int]] = {}
 _last_purge: datetime.datetime | None = None
+#: Times one address may ask for a set-password link in ``LOGIN_IP_WINDOW_SECONDS``, whoever it asks for.
+FORGOT_IP_ASKS = 10
+#: address -> (start of its window, asks in it); per process, like the failures
+_ip_asks: dict[str, tuple[datetime.datetime, int]] = {}
 
 
 def reset_login_throttle() -> None:
     """Forget the per-address counters this process keeps."""
     global _last_purge
     _ip_failures.clear()
+    _ip_asks.clear()
     _last_purge = None
+
+
+def forgot_wait(ip: str | None) -> int:
+    """Count one ask for a set-password link from *ip*; the seconds it has to wait (0: it may ask).
+
+    The answer depends on the asking address alone, never on whom it asks for.
+    """
+    if not ip:
+        return 0
+    now = _now()
+    entry = _ip_asks.get(ip)
+    if entry is None or (now - entry[0]).total_seconds() >= LOGIN_IP_WINDOW_SECONDS:
+        if len(_ip_asks) >= _IP_TABLE_MAX:
+            for stale in [
+                a
+                for a, (s, _) in _ip_asks.items()
+                if (now - s).total_seconds() >= LOGIN_IP_WINDOW_SECONDS
+            ]:
+                del _ip_asks[stale]
+            if len(_ip_asks) >= _IP_TABLE_MAX:
+                _ip_asks.pop(next(iter(_ip_asks)))
+        _ip_asks[ip] = (now, 1)
+        return 0
+    started, asks = entry
+    if asks >= FORGOT_IP_ASKS:
+        return max(1, math.ceil(LOGIN_IP_WINDOW_SECONDS - (now - started).total_seconds()))
+    _ip_asks[ip] = (started, asks + 1)
+    return 0
 
 
 def _login_key(login_str: str) -> str:
@@ -1060,6 +1093,50 @@ async def set_password_with_token(session: AsyncSession, raw_token: str, passwor
     await _end_sign_on(session, user.id)
     await session.commit()
     logger.info("auth.password_token.used", user_id=str(user.id))
+
+
+async def change_own_password(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    current: str,
+    new: str,
+    *,
+    client_ip: str | None = None,
+) -> None:
+    """A signed-in person changes their password: the present one proves it is them.
+
+    A wrong present password counts like a wrong sign-in (:class:`AuthenticationError`, then
+    :class:`ThrottledError`), so a session that fell into other hands cannot be used to guess it. Every
+    session of the person ends, the calling one too, and a set-password link that is still open stops working.
+    """
+    validate_password(new)
+    user = await get_user_by_id(session, user_id)
+    if user is None or not user.is_active:
+        raise NotFoundError("User not found.")
+    if user.hashed_password is None:
+        raise ConflictError(
+            f"This account signs in through {user.federated_provider} and has no password here."
+            if user.federated_provider
+            else "This account has no password yet."
+        )
+    login_str = user.email  # before the check: a counted failure rolls back and expires `user`
+    verified = await _verified_user(
+        session, login_str=login_str, password=current, client_ip=client_ip
+    )
+    if verified.id != user_id:
+        raise AuthenticationError("Incorrect email or password.")
+    if current == new:
+        raise ValidationError("The new password must differ from the present one.")
+    verified.hashed_password = await aget_password_hash(new)
+    await session.exec(
+        delete(IAMPasswordToken).where(
+            col(IAMPasswordToken.user_id) == user_id, col(IAMPasswordToken.used_at).is_(None)
+        )
+    )
+    await end_sessions(session, [user_id])
+    await _end_sign_on(session, user_id)
+    await session.commit()
+    logger.info("auth.password.changed", user_id=str(user_id))
 
 
 # ── Roles ──────────────────────────────────────────────────────────────────────

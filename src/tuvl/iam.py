@@ -18,6 +18,10 @@ set-password link here and sends it::
 
 The token is the secret of the link. Keep it out of the agent's output, its logs and any URL the agent
 calls: what an agent returns is stored with the run.
+
+``invitation.reason`` says why the link is sent, for the words of the mail: ``invitation`` (a first
+password for a new person), ``reset`` (a client or an administrator has a new link sent to a person who
+has a password) or ``forgot`` (the person asked for it themself).
 """
 
 from __future__ import annotations

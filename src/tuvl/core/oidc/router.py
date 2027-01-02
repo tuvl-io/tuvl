@@ -15,7 +15,7 @@ from typing import Annotated, Any
 from urllib.parse import parse_qsl, unquote, urlencode, urlsplit
 
 import jwt
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, BackgroundTasks, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -23,7 +23,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from tuvl.core.auth import iam_service
 from tuvl.core.auth.iam_service import AuthenticationError, ThrottledError
-from tuvl.core.auth.router import IamSession
+from tuvl.core.auth.router import IamSession, send_forgot_link
 from tuvl.core.auth.schemas import SCOPE_NAME_RE
 from tuvl.core.logger import logger
 from tuvl.core.oidc import access, directory, pages, service
@@ -203,6 +203,8 @@ def _to_sign_in_page(
     typed: the page shows its own form."""
     values: dict[str, str | None] = {k: params[k] for k in REQUEST_FIELDS if params.get(k)}
     values["providers"] = ",".join(name for name, _ in _own_providers()) or None
+    # the page may link to /oidc/forgot here, with the request's fields as its query
+    values["forgot"] = None if directory.delivery_problem() else "1"
     if "login" in (params.get("prompt") or "").split():
         values["prompt"] = "login"
     values.update(say)
@@ -234,15 +236,22 @@ def _login_form(
             retry_after=str(retry_after) if retry_after is not None else None,
         )
     csrf = secrets.token_urlsafe(24)
+    fields = {k: params[k] for k in REQUEST_FIELDS if params.get(k)}
     response = pages.login_page(
-        request_fields={k: params[k] for k in REQUEST_FIELDS if params.get(k)},
+        request_fields=fields,
         csrf=csrf,
         client_name=client.description or client.client_id,
         email=email,
         error=error,
         providers=_provider_links(params),
         status=status,
+        forgot=None if directory.delivery_problem() else "/oidc/forgot?" + urlencode(fields),
     )
+    _set_csrf_cookie(response, csrf)
+    return response
+
+
+def _set_csrf_cookie(response: Response, csrf: str) -> None:
     response.set_cookie(
         CSRF_COOKIE,
         csrf,
@@ -252,7 +261,6 @@ def _login_form(
         samesite="strict",
         secure=_secure(),
     )
-    return response
 
 
 _NO_ACCESS = OAuthError("access_denied", "the user has no access to this application")
@@ -404,6 +412,72 @@ async def login(request: Request, db: IamSession) -> Response:
     _set_sso_cookie(response, cookie)
     response.delete_cookie(CSRF_COOKIE, path="/oidc")
     logger.info("oidc.login.password", user_id=str(user.id), client_id=client.client_id)
+    return response
+
+
+# ── Forgot password ───────────────────────────────────────────────────────────
+
+
+def _forgot_form(
+    fields: dict[str, str], *, error: str | None = None, status: int = 200
+) -> Response:
+    csrf = secrets.token_urlsafe(24)
+    response = pages.forgot_page(
+        request_fields=fields,
+        csrf=csrf,
+        sign_in=_back_to_sign_in(fields),
+        error=error,
+        status=status,
+    )
+    _set_csrf_cookie(response, csrf)
+    return response
+
+
+def _sign_in_fields(values: Any) -> dict[str, str]:
+    return {k: str(values[k])[:2000] for k in REQUEST_FIELDS if values.get(k)}
+
+
+def _back_to_sign_in(fields: dict[str, str]) -> str | None:
+    """The sign-in the person came from; it is checked again when they follow the link."""
+    if not (fields.get("client_id") and fields.get("redirect_uri")):
+        return None
+    return "/oidc/authorize?" + urlencode(fields)
+
+
+@router.get("/oidc/forgot", include_in_schema=False)
+async def forgot_form(request: Request) -> Response:
+    """The provider's page to ask for a link to set a new password. A sign-in page, the provider's own
+    or an application's, links here with the authorization request's fields as the query."""
+    return _forgot_form(_sign_in_fields(request.query_params))
+
+
+@router.post("/oidc/forgot", include_in_schema=False)
+async def forgot(request: Request, tasks: BackgroundTasks) -> Response:
+    form = await request.form()
+    fields = _sign_in_fields(form)
+    csrf = str(form.get("csrf", ""))
+    cookie_csrf = request.cookies.get(CSRF_COOKIE, "")
+    if not (csrf and hmac.compare_digest(csrf.encode(), cookie_csrf.encode())):
+        return _forgot_form(fields, error="The form expired. Try again.", status=400)
+    if directory.delivery_problem():
+        return pages.message_page(
+            "Set a new password",
+            "This application sends no set-password links. Ask its administrator for one.",
+            status=409,
+        )
+    wait = iam_service.forgot_wait(request.client.host if request.client else None)
+    if wait:
+        response = _forgot_form(
+            fields, error=f"Too many requests. Try again in {wait} seconds.", status=429
+        )
+        response.headers["Retry-After"] = str(wait)
+        return response
+    email = str(form.get("email", "")).strip()
+    if not directory.is_address(email):
+        return _forgot_form(fields, error="Enter an email address.", status=422)
+    tasks.add_task(send_forgot_link, email, fields.get("client_id"))
+    response = pages.forgot_sent_page(sign_in=_back_to_sign_in(fields))
+    response.delete_cookie(CSRF_COOKIE, path="/oidc")
     return response
 
 
@@ -689,6 +763,12 @@ class InviteAgainRequest(BaseModel):
     invite_ttl_hours: int = _TTL
 
 
+class PasswordLinkRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ttl_hours: int = Field(default=24, ge=1, le=iam_service.PASSWORD_TOKEN_MAX_HOURS)
+
+
 def _refused(client: OIDCClient, exc: DirectoryError, user_id: str | None = None) -> JSONResponse:
     logger.warning(
         "oidc.directory.refused",
@@ -795,6 +875,26 @@ async def invite_client_user(user_id: str, request: Request, db: IamSession) -> 
                 "state": "invited",
                 "invite_expires_at": invitation.expires_at,
             }
+        )
+    except DirectoryError as exc:
+        return _refused(client, exc, user_id[:64])
+
+
+@router.post(
+    "/oidc/users/{user_id}/password-link",
+    summary="A client application has a new set-password link sent to a user it made",
+)
+async def reset_client_user(user_id: str, request: Request, db: IamSession) -> Response:
+    """For a person who has a password already: their present one works until they use the link."""
+    try:
+        client = await _authenticate_client(db, request, {})
+    except OAuthError as exc:
+        return _oauth_error(exc)
+    try:
+        body = await _body(request, PasswordLinkRequest)
+        invitation = await directory.reset_by_client(db, client, _user_id(user_id), body.ttl_hours)
+        return _person(
+            {"id": invitation.user_id, "state": "active", "link_expires_at": invitation.expires_at}
         )
     except DirectoryError as exc:
         return _refused(client, exc, user_id[:64])

@@ -10,6 +10,37 @@ release below is the current one.
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- **Forgot password** (TUVL-FR-0003). A person who has a password asks for a link to set a new one: the public
+  `POST /auth/password/forgot` takes `{email}` (on an OpenID provider also `client_id`, the application they came
+  from) and answers `202` whoever the address belongs to, before anything is looked up. The link is sent by the
+  delivery of invitations (`TUVL_OIDC_INVITE_WORKFLOW`) to an active user who has a password, lasts one hour, and the
+  present password works until it is used. One person is sent three links an hour at most; one network address may ask
+  ten times in 15 minutes (`429` with `Retry-After`); an application without a delivery answers `409`.
+- **The provider's forgot-password page.** The central IAM's sign-in page shows "Forgot password?" while links can be
+  sent. It leads to `GET /oidc/forgot`, which asks for the address, says the same sentence after every ask and leads
+  back to the sign-in. An application's own sign-in page is given `forgot=1` and links to the same page.
+- **A signed-in user changes their own password**: `POST /auth/password/change` with `{current_password,
+  new_password}`. Every session of the user ends, the calling one too, and an unused set-password link stops working.
+  A wrong present password counts like a wrong sign-in.
+- **A client has a new set-password link sent to a user it made who has a password**:
+  `POST /oidc/users/{id}/password-link` (optional `ttl_hours`, default 24). It counts in the client's hour like an
+  invitation. `POST /oidc/users/{id}/invite` still answers `409` for a user who has signed in.
+- **The delivery agent learns why a link is sent.** `take_invitation` answers `reason`: `invitation` (a first password
+  for a new person), `reset` (a client or an administrator has a new link sent to a person who has a password) or
+  `forgot` (the person asked themself), so the mail can say the right thing. An agent that does not read it sends
+  what it sent before.
+
+### Changed
+
+- The table of invitations has a `reason` column. A database that exists gets it at the next start; every invitation
+  already there is an `invitation`.
+
+---
+
 ## [2.3.0] — 2026-12-31
 
 **The 2.3 release: a host can run a signed bundle with its own resources, CI sends a release to a host's version
