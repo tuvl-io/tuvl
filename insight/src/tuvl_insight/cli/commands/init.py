@@ -4,12 +4,14 @@ import contextlib
 import importlib.metadata
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import typer
+from dotenv import dotenv_values
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.rule import Rule
 
@@ -181,10 +183,13 @@ def init_cmd(
     if telemetry_url:
         from tuvl_insight import devtelemetry
 
-        devtelemetry.save(
-            project_dir,
-            devtelemetry.Config(enabled=True, server=devtelemetry.check_server(telemetry_url)),
-        )
+        if summary.free(project_dir, devtelemetry.CONFIG):
+            devtelemetry.save(
+                project_dir,
+                devtelemetry.Config(enabled=True, server=devtelemetry.check_server(telemetry_url)),
+            )
+        else:
+            telemetry_url = None
     console.print()
     console.print(
         Panel(
@@ -193,6 +198,8 @@ def init_cmd(
             border_style="green",
         )
     )
+    if summary.kept:
+        console.print(_kept_text(summary), soft_wrap=True)
     if telemetry_url:
         console.print(
             f"[dim]Developer actions go to {telemetry_url}. Register once with "
@@ -450,7 +457,7 @@ _SUBDIRS = (
 
 @dataclass
 class Summary:
-    """The lines of the closing panel that depend on what was written."""
+    """What the closing text says that depends on what was written and what was kept."""
 
     postgres: str = ""
     llm: str = ""
@@ -459,6 +466,60 @@ class Summary:
     ui: str = ""
     git: str = ""
     ci: str = ""
+    #: project-relative paths that were already there and were left as they are
+    kept: list[str] = field(default_factory=list)
+    written: set[str] = field(default_factory=set)
+    #: names this project needs that the kept `.env` does not have
+    env_missing: list[str] = field(default_factory=list)
+    sample_problem: str = ""
+    #: AGENTS.md or a skill was kept although this tuvl version has another text for it
+    agent_files_kept: bool = False
+
+    def note(self, project_dir: Path, path: Path, written: bool) -> None:
+        relative = path.relative_to(project_dir).as_posix()
+        if written:
+            self.written.add(relative)
+        else:
+            self.kept.append(relative)
+
+    def free(self, project_dir: Path, relative: str | Path) -> bool:
+        """Whether nothing is at *relative* yet; what is there is noted as kept."""
+        path = project_dir / relative
+        free = not os.path.lexists(path)
+        self.note(project_dir, path, free)
+        return free
+
+
+def _write_new(path: Path, text: str) -> bool:
+    """Write *path* unless something is already there; whether it was written."""
+    try:
+        with path.open("x") as fh:
+            fh.write(text)
+    except FileExistsError:
+        return False
+    return True
+
+
+def _kept_text(summary: Summary) -> str:
+    lines = [
+        "[yellow]Already there, kept as they were:[/yellow]",
+        *(f"  {escape(path)}" for path in summary.kept),
+    ]
+    if summary.env_missing:
+        lines.append(
+            f"Not in your .env, add what you need: [bold]{', '.join(summary.env_missing)}[/bold]"
+        )
+    if summary.agent_files_kept:
+        lines.append(
+            "What this tuvl version would change in AGENTS.md and the skills: "
+            "[bold]tuvl update skills --diff[/bold]"
+        )
+    if summary.sample_problem:
+        lines.append(
+            "[yellow]The sample's tests and lock were not written[/yellow], it does not load with "
+            f"this project: {escape(summary.sample_problem)}"
+        )
+    return "\n".join(lines)
 
 
 def _env_values(answers: Answers) -> dict[str, tuple[str, bool]]:
@@ -493,8 +554,9 @@ def _scaffold(
     ci: str,
 ) -> Summary:
     """Write the project, in the order its parts depend on each other."""
-    from tuvl.core.project_info import create_project, default_identity
+    from tuvl.core.project_info import PROJECT_YAML_RELPATH, create_project, default_identity
     from tuvl_insight import audit, coding_agents
+    from tuvl_insight.coding_agents.settings import SETTINGS_RELPATH
 
     summary = Summary()
     for subdir in _SUBDIRS:
@@ -503,43 +565,55 @@ def _scaffold(
         (d / ".gitkeep").touch()
 
     env_values = _env_values(answers)
-    _write_env(project_dir / ".env", env_values, redact=False)  # real values, never committed
-    _write_env(project_dir / ".env.example", env_values, redact=True)  # safe to commit
+    # .env holds the real values and is never committed; .env.example is safe to commit
+    for env_name, redact in ((".env", False), (".env.example", True)):
+        env_path = project_dir / env_name
+        summary.note(project_dir, env_path, _write_env(env_path, env_values, redact=redact))
+    if ".env" in summary.kept:
+        present = dotenv_values(project_dir / ".env", interpolate=False)
+        summary.env_missing = [name for name in env_values if name not in present]
     _ensure_gitignore(project_dir)
 
     tuvl_dir = project_dir / ".tuvl"
     tuvl_dir.mkdir(parents=True, exist_ok=True)
-    _write_system_yaml(
-        tuvl_dir / "system.yaml",
-        deployment_mode="multi_tenant" if multi_tenant else "single_tenant",
-    )
+    system_yaml = tuvl_dir / "system.yaml"
+    mode = "multi_tenant" if multi_tenant else "single_tenant"
+    summary.note(project_dir, system_yaml, _write_system_yaml(system_yaml, deployment_mode=mode))
     who = default_identity(project_dir)
     project_name = project_dir.name
-    create_project(project_dir, name=project_name, author=who["author"], email=who["email"])
+    if summary.free(project_dir, PROJECT_YAML_RELPATH):
+        create_project(project_dir, name=project_name, author=who["author"], email=who["email"])
 
     _write_models(project_dir, answers, summary)
     if sample:
-        _write_sample_files(project_dir)
+        _write_sample_files(project_dir, summary)
         summary.sample = _SAMPLE_SUMMARY
     if not no_ai_skills:
-        _write_agent_skills(project_dir)
+        _write_agent_skills(project_dir, summary)
 
-    _write_pyproject(
-        project_dir / "pyproject.toml",
-        name=project_name.lower().replace(" ", "-").replace("_", "-"),
-    )
-    _write_readme(project_dir / "README.md", name=project_name)
-    if answers.use_laya:
-        with (project_dir / "README.md").open("a") as fh:
+    pyproject, readme = project_dir / "pyproject.toml", project_dir / "README.md"
+    dist_name = project_name.lower().replace(" ", "-").replace("_", "-")
+    summary.note(project_dir, pyproject, _write_pyproject(pyproject, name=dist_name))
+    readme_written = _write_readme(readme, name=project_name)
+    summary.note(project_dir, readme, readme_written)
+    if answers.use_laya and readme_written:
+        with readme.open("a") as fh:
             fh.write(_LAYA_README)
     if sample:
-        _finish_sample(project_dir)
+        try:
+            _finish_sample(project_dir, env_values, summary)
+        except Exception as exc:
+            if not summary.kept:
+                raise
+            # the sample has to load together with the project that was already here
+            summary.sample_problem = str(exc)
 
-    summary.ui = _write_ui_specs(project_dir)
-    coding_agents.write_settings(
-        project_dir, coding_agents.Settings(answers.initials, answers.agent)
-    )
-    summary.ci = _write_ci(project_dir, ci)
+    summary.ui = _write_ui_specs(project_dir, summary)
+    if summary.free(project_dir, SETTINGS_RELPATH):
+        coding_agents.write_settings(
+            project_dir, coding_agents.Settings(answers.initials, answers.agent)
+        )
+    summary.ci = _write_ci(project_dir, ci, summary)
     summary.git = _init_git(project_dir, enabled=git, branch=branch, commit=commit)
     audit.emit(
         project_dir,
@@ -559,31 +633,38 @@ def _write_models(project_dir: Path, answers: Answers, summary: Summary) -> None
     """The datasource and AI-model YAMLs for what was configured."""
     if answers.pg:
         pg = answers.pg
-        _write_pg_datasource(
-            project_dir / "datasources" / "postgres.yaml",
+        path = project_dir / "datasources" / "postgres.yaml"
+        written = _write_pg_datasource(
+            path,
             host=pg.host,
             port=pg.port,
             db=pg.db,
             user=pg.user,
             primary=True,
         )
-        summary.postgres = "\n  [dim]datasources/postgres.yaml[/dim] ← PostgreSQL DataSource"
+        summary.note(project_dir, path, written)
+        if written:
+            summary.postgres = "\n  [dim]datasources/postgres.yaml[/dim] ← PostgreSQL DataSource"
     if answers.llm:
         llm = answers.llm
-        _write_agent_yaml(
-            project_dir / "llms" / "default.yaml",
+        path = project_dir / "llms" / "default.yaml"
+        written = _write_agent_yaml(
+            path,
             name="default",
             provider=llm.provider,
             env_key=llm.env_key,
             llm_value=llm.value,
             model=llm.model,
         )
-        summary.llm = "\n  [dim]llms/default.yaml[/dim] ← AgentModel for agents"
+        summary.note(project_dir, path, written)
+        if written:
+            summary.llm = "\n  [dim]llms/default.yaml[/dim] ← AgentModel for agents"
     if answers.use_laya:
-        (project_dir / "llms" / "laya.yaml").write_text(laya.AGENT_MODEL_YAML)
-        compose = project_dir / "compose.yaml"
-        if not compose.exists():
-            compose.write_text(laya.COMPOSE_YAML)
+        for path, text in (
+            (project_dir / "llms" / "laya.yaml", laya.AGENT_MODEL_YAML),
+            (project_dir / "compose.yaml", laya.COMPOSE_YAML),
+        ):
+            summary.note(project_dir, path, _write_new(path, text))
         summary.laya = (
             "\n  [dim]llms/laya.yaml[/dim] ← Laya decision model (decide.model.ref: laya)"
             "\n  [dim]compose.yaml[/dim]   ← local Laya: [bold]docker compose up -d laya[/bold]"
@@ -621,6 +702,14 @@ def _summary_text(
     mode = (
         "\n  [dim].tuvl/system.yaml[/dim]  ← deployment_mode: "
         f"[bold]{'multi_tenant' if multi_tenant else 'single_tenant'}[/bold]"
+        if ".tuvl/system.yaml" not in summary.kept
+        else ""
+    )
+    developer = (
+        f"  [dim].tuvl/agent.yaml[/dim] ← you: [bold]{answers.initials}[/bold], "
+        f"coding agent: [bold]{answers.agent}[/bold]"
+        if ".tuvl/agent.yaml" not in summary.kept
+        else "  [dim].tuvl/agent.yaml[/dim] ← you and your coding agent"
     )
     return (
         f"Project scaffolded at [bold]{project_dir}[/bold]\n\n"
@@ -636,9 +725,7 @@ def _summary_text(
         "  [dim].env[/dim]           ← secrets (git-ignored)\n"
         "  [dim].env.example[/dim]   ← safe-to-commit template\n"
         "  [dim].gitignore[/dim]     ← .env already listed\n"
-        f"  [dim].tuvl/agent.yaml[/dim] ← you: [bold]{answers.initials}[/bold], "
-        f"coding agent: [bold]{answers.agent}[/bold]"
-        f"{summary.ui}{summary.git}{summary.ci}{skills}{mode}{summary.sample}\n\n"
+        f"{developer}{summary.ui}{summary.git}{summary.ci}{skills}{mode}{summary.sample}\n\n"
         "  tuvl auto-discovers all YAML files by [bold]kind:[/bold] — no config.yaml required\n\n"
         f"Next: [bold]cd {project_dir.name} && uv sync && tuvl check system && tuvl dev --project-dir .[/bold]"
     )
@@ -659,28 +746,25 @@ _LAYA_README = f"""
 """
 
 
-def _write_sample_files(project_dir: Path) -> None:
+def _write_sample_files(project_dir: Path, summary: Summary) -> None:
     """Write a small 2.0 sample: a ticket-triage workflow and its pieces."""
-    (project_dir / "models" / "candidate.yaml").write_text(_SAMPLE_CANDIDATE_MODEL)
-    (project_dir / "models" / "ticket.yaml").write_text(_SAMPLE_TICKET_MODEL)
-    (project_dir / "workflows" / "triage_ticket.yaml").write_text(_SAMPLE_TRIAGE_WORKFLOW)
-    (project_dir / "agents" / "prioritise_ticket.py").write_text(_SAMPLE_PRIORITISE_AGENT)
-    (project_dir / "datasources" / "sample.yaml").write_text(_SAMPLE_DATASOURCE)
-    # Write llms/default.yaml only if not already created by the LLM-provider prompt
-    llm_path = project_dir / "llms" / "default.yaml"
-    if not llm_path.exists():
-        llm_path.write_text(_SAMPLE_LLM)
-
-    # A spec, its task list (as the coding agent writes it) and the implementation.
-    (project_dir / "specs").mkdir(exist_ok=True)
-    (project_dir / "specs" / "triage-ticket.md").write_text(_SAMPLE_TRIAGE_SPEC)
-    (project_dir / "specs" / "triage-ticket.tasks.yaml").write_text(_sample_task_plan())
-
-    # .tuvl/telemetry.yaml — default OTel config readable by the Dev UI.
-    # system.yaml is written by init_cmd before this runs; not overwritten here.
-    tuvl_dir = project_dir / ".tuvl"
-    tuvl_dir.mkdir(exist_ok=True)
-    (tuvl_dir / "telemetry.yaml").write_text(_SAMPLE_TELEMETRY_CONFIG)
+    # The spec and its task list (as the coding agent writes it) come with their implementation;
+    # .tuvl/telemetry.yaml is the default OTel config, readable by the Dev UI.
+    for relative, text in {
+        "models/candidate.yaml": _SAMPLE_CANDIDATE_MODEL,
+        "models/ticket.yaml": _SAMPLE_TICKET_MODEL,
+        "workflows/triage_ticket.yaml": _SAMPLE_TRIAGE_WORKFLOW,
+        "agents/prioritise_ticket.py": _SAMPLE_PRIORITISE_AGENT,
+        "datasources/sample.yaml": _SAMPLE_DATASOURCE,
+        "specs/triage-ticket.md": _SAMPLE_TRIAGE_SPEC,
+        "specs/triage-ticket.tasks.yaml": _sample_task_plan(),
+        ".tuvl/telemetry.yaml": _SAMPLE_TELEMETRY_CONFIG,
+    }.items():
+        path = project_dir / relative
+        summary.note(project_dir, path, _write_new(path, text))
+    model = "llms/default.yaml"
+    if model not in summary.written and model not in summary.kept:  # else the LLM answer did it
+        summary.note(project_dir, project_dir / model, _write_new(project_dir / model, _SAMPLE_LLM))
 
 
 def _sample_task_plan() -> str:
@@ -742,7 +826,9 @@ def _sample_task_plan() -> str:
     return str(yaml.safe_dump(doc, sort_keys=False))
 
 
-def _finish_sample(project_dir: Path) -> None:
+def _finish_sample(
+    project_dir: Path, env_values: dict[str, tuple[str, bool]], summary: Summary
+) -> None:
     """Run codegen and lock so the sample passes the CI gate as created."""
     from dotenv import load_dotenv
 
@@ -755,6 +841,8 @@ def _finish_sample(project_dir: Path) -> None:
 
     use_project(str(project_dir))
     load_dotenv(project_dir / ".env", override=False)  # datasources reference its variables
+    for name in summary.env_missing:
+        os.environ.setdefault(name, env_values[name][0])
     load_all_configs(project_dir)
     generated = codegen.plan(
         project_dir,
@@ -763,12 +851,18 @@ def _finish_sample(project_dir: Path) -> None:
         load_specs(project_dir),
         artifacts=set(ARTIFACT_REGISTRY),
     )
-    codegen.apply(project_dir, generated.changes)
+    # codegen completes the sample's own code agent; a file that was here before stays
+    for change in generated.changes:
+        if change.action == "create" or change.path.as_posix() in summary.written:
+            codegen.apply(project_dir, [change])
+        else:
+            summary.kept.append(change.path.as_posix())
     pinned = lock.build(lock.inventory(dict(WORKFLOWS), TESTS.values()))  # no MCP in the sample
-    (project_dir / lock.LOCK_FILE).write_text(lock.render(pinned))
+    lock_file = project_dir / lock.LOCK_FILE
+    summary.note(project_dir, lock_file, _write_new(lock_file, lock.render(pinned)))
 
 
-def _write_env(path: Path, values: dict[str, tuple[str, bool]], *, redact: bool) -> None:
+def _write_env(path: Path, values: dict[str, tuple[str, bool]], *, redact: bool) -> bool:
     lines = [
         "# Generated by `tuvl init`.",
         (
@@ -800,16 +894,18 @@ def _write_env(path: Path, values: dict[str, tuple[str, bool]], *, redact: bool)
         for k, (v, secret) in llm_keys.items():
             lines.append(f"{k}={'' if (redact and secret) else v}")
 
-    path.write_text("\n".join(lines) + "\n")
+    if not _write_new(path, "\n".join(lines) + "\n"):
+        return False
     # Real .env files contain plaintext secrets (DB password, LLM API keys).
     # Ship them owner-only so shared dev hosts don't leak via ``cat`` from
     # another account or via tooling that walks the project tree.
     if not redact:
         with contextlib.suppress(OSError):
             os.chmod(path, 0o600)
+    return True
 
 
-def _write_system_yaml(path: Path, *, deployment_mode: str) -> None:
+def _write_system_yaml(path: Path, *, deployment_mode: str) -> bool:
     """Write .tuvl/system.yaml — the project-level system configuration.
 
     ``deployment_mode`` is read by the bootstrap pre-flight check at every
@@ -842,7 +938,7 @@ def _write_system_yaml(path: Path, *, deployment_mode: str) -> None:
         "  #   # slash). None by default; TUVL_CORS_ORIGINS overrides.\n"
         "  #   cors_origins: []\n"
     )
-    path.write_text(content)
+    return _write_new(path, content)
 
 
 def _write_pg_datasource(
@@ -853,7 +949,7 @@ def _write_pg_datasource(
     db: str,
     user: str,
     primary: bool = False,
-) -> None:
+) -> bool:
     """Write the DataSource YAML with ``${VAR}`` env references, never literals.
 
     The password is env-only (no inline default) so the committable YAML and
@@ -884,7 +980,7 @@ def _write_pg_datasource(
         "    min_size: 5\n"
         "    max_size: 20\n"
     )
-    path.write_text(content)
+    return _write_new(path, content)
 
 
 def _write_agent_yaml(
@@ -895,7 +991,7 @@ def _write_agent_yaml(
     env_key: str,
     llm_value: str,
     model: str,
-) -> None:
+) -> bool:
     spec_lines = [f"  model: {model}"]
     if provider in ("ollama", "other"):
         spec_lines.append(f"  api_base: {llm_value}")
@@ -911,13 +1007,17 @@ def _write_agent_yaml(
         "spec:",
         *spec_lines,
     ]
-    path.write_text("\n".join(lines) + "\n")
+    return _write_new(path, "\n".join(lines) + "\n")
 
 
-def _write_ui_specs(project_dir: Path) -> str:
+def _write_ui_specs(project_dir: Path, summary: Summary) -> str:
     """``ui/specs/``: the index, plus a file for each workflow that is already implemented (the sample)."""
     from tuvl_insight import uispec
 
+    specs = project_dir / uispec.SPECS_DIR
+    if specs.is_dir() and any(specs.iterdir()):
+        summary.kept.append(f"{uispec.SPECS_DIR.as_posix()}/")
+        return ""
     try:
         uispec.generate(project_dir, run_tests=False)
     except Exception:
@@ -926,7 +1026,7 @@ def _write_ui_specs(project_dir: Path) -> str:
     return "\n  [dim]ui/specs/[/dim]       ← how to build the UI on this backend (`tuvl generate ui-spec`)"
 
 
-def _write_ci(project_dir: Path, kind: str) -> str:
+def _write_ci(project_dir: Path, kind: str, summary: Summary) -> str:
     from tuvl_insight.cli.commands import init_templates as tpl
 
     if kind == "github":
@@ -936,7 +1036,10 @@ def _write_ci(project_dir: Path, kind: str) -> str:
     else:
         return ""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    written = _write_new(path, text)
+    summary.note(project_dir, path, written)
+    if not written:
+        return ""
     return f"\n  [dim]{path.relative_to(project_dir)}[/dim] ← the deterministic gate as CI"
 
 
@@ -997,10 +1100,8 @@ def _ensure_gitignore(project_dir: Path) -> None:
             f.write("\n".join(missing) + "\n")
 
 
-def _write_pyproject(path: Path, *, name: str) -> None:
+def _write_pyproject(path: Path, *, name: str) -> bool:
     """Write a pyproject.toml with full tuvl metadata and project URLs."""
-    if path.exists():
-        return
     try:
         tuvl_version = importlib.metadata.version("tuvl")
         tuvl_dep = f'"tuvl>={tuvl_version}"'
@@ -1056,13 +1157,11 @@ def _write_pyproject(path: Path, *, name: str) -> None:
         "# Run: uv add <pkg>     — add a new runtime dependency\n"
         "# Run: uv add --dev <pkg> — add a dev-only dependency\n"
     )
-    path.write_text(content)
+    return _write_new(path, content)
 
 
-def _write_readme(path: Path, *, name: str) -> None:
+def _write_readme(path: Path, *, name: str) -> bool:
     """Write a README.md with quick-start and links to tuvl.org / tuvl.dev."""
-    if path.exists():
-        return
     content = (
         f"# {name}\n"
         "\n"
@@ -1133,11 +1232,17 @@ def _write_readme(path: Path, *, name: str) -> None:
         "\n"
         "*Generated by `tuvl init`. Edit freely.*\n"
     )
-    path.write_text(content)
+    return _write_new(path, content)
 
 
-def _write_agent_skills(project_dir: Path) -> None:
+def _write_agent_skills(project_dir: Path, summary: Summary) -> None:
     """AGENTS.md and the coding-agent skills (.agents/skills, .claude/skills, CLAUDE.md)."""
     from tuvl_insight import skills
 
-    skills.install(project_dir)
+    changes = skills.plan(project_dir)
+    # an agent's own file (CLAUDE.md, GEMINI.md) keeps its text and gets the line that reads AGENTS.md
+    wanted = [c for c in changes if c.action == "create" or c.path in skills.IMPORTERS]
+    skills.apply(project_dir, wanted)
+    kept = [c.path.as_posix() for c in changes if c.action == "update" and c not in wanted]
+    summary.kept += kept
+    summary.agent_files_kept = bool(kept)
