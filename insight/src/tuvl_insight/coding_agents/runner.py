@@ -186,12 +186,9 @@ def agent_environment(adapter_id: str) -> dict[str, str]:
     prefixes = _AGENT_PREFIXES[adapter_id]
     chosen: dict[str, str] = {}
     for name, value in os.environ.items():
-        if name.startswith("TUVL_"):
+        if name.startswith("TUVL_") or name in from_dotenv:
             continue
-        if name in _BASE_ENV or name.startswith(_BASE_PREFIXES):
-            if name not in from_dotenv:
-                chosen[name] = value
-        elif name.startswith(prefixes):
+        if name in _BASE_ENV or name.startswith((*_BASE_PREFIXES, *prefixes)):
             chosen[name] = value
     return chosen
 

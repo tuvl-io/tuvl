@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.metadata
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -18,9 +19,15 @@ from rich.console import Console
 from rich.markup import escape
 
 from tuvl.contract import presence
+from tuvl.core import env as runtime_env
 
 console = Console()
 PYPI = "https://pypi.org/pypi/tuvl/json"
+DEFAULT_INDEX = "https://pypi.org/simple"
+_INDEX_VARS = {
+    "uv": ("UV_DEFAULT_INDEX", "UV_INDEX_URL", "UV_INDEX", "UV_EXTRA_INDEX_URL", "UV_FIND_LINKS"),
+    "pip": ("PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "PIP_FIND_LINKS"),
+}
 
 
 @dataclass
@@ -97,6 +104,17 @@ def plan(target: str | None, *, pre: bool = False) -> Plan:
     return Plan(current, target, method, install(target), install(current), current == target)
 
 
+def other_indexes(command: list[str]) -> list[tuple[str, str]]:
+    """``(variable, address)`` for each package source the environment gives the installer besides PyPI,
+    without the login an address may hold."""
+    names = _INDEX_VARS["uv" if command[0] == "uv" else "pip"]
+    return [
+        (name, re.sub(r"//[^/@\s]*@", "//", value))
+        for name in names
+        if (value := os.environ.get(name, "").strip()) and value.rstrip("/") != DEFAULT_INDEX
+    ]
+
+
 def upgrade_self_cmd(
     to: str | None = typer.Option(
         None, "--to", help="The version to install (default: the latest stable)."
@@ -106,6 +124,8 @@ def upgrade_self_cmd(
     as_json: bool = typer.Option(False, "--json", help="Print the plan as JSON (with --check)."),
 ) -> None:
     """Install another tuvl version from PyPI on this machine. A person confirms in their terminal."""
+    # the package index and the installer's other settings are this machine's, not a project's
+    runtime_env.drop_env_file_values()
     try:
         p = plan(to, pre=pre)
     except Exception as exc:  # noqa: BLE001 - network and metadata errors are reported the same way
@@ -120,6 +140,8 @@ def upgrade_self_cmd(
         raise typer.Exit(0)
     console.print(f"Will run: [bold]{escape(' '.join(p.command))}[/bold]")
     console.print(f"Undo:     {escape(' '.join(p.undo))}")
+    for name, address in other_indexes(p.command):
+        console.print(f"[yellow]Packages from:[/yellow] {escape(address)} ({name})", soft_wrap=True)
     if p.method == "system":
         console.print(
             "[red]This tuvl lives in the system Python.[/red] Install it with uv instead: "

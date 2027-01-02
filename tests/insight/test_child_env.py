@@ -75,6 +75,21 @@ def test_a_base_variable_the_projects_env_file_set_is_not_passed_on(
     assert "XDG_CONFIG_HOME" not in runner.agent_environment("claude")
 
 
+def test_an_agents_own_variable_the_projects_env_file_set_is_not_passed_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL", "GEMINI_API_KEY"):
+        monkeypatch.setenv(name, "value")
+    monkeypatch.setattr(
+        runtime_env, "_from_env_files", {"ANTHROPIC_BASE_URL", "OPENAI_BASE_URL", "GEMINI_API_KEY"}
+    )
+    claude = runner.agent_environment("claude")
+    assert claude["ANTHROPIC_API_KEY"] == "value"  # the developer's own
+    assert "ANTHROPIC_BASE_URL" not in claude
+    assert "OPENAI_BASE_URL" not in runner.agent_environment("codex")
+    assert "GEMINI_API_KEY" not in runner.agent_environment("gemini")
+
+
 @pytest.mark.usefixtures("server_env")
 def test_a_job_or_check_gets_neither_the_dev_key_nor_the_servers_secrets(tmp_path: Path) -> None:
     project = tmp_path / "proj"
