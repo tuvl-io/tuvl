@@ -485,6 +485,129 @@ def test_a_large_file_under_agents(sample: Path, tmp_path: Path) -> None:
     assert _lines(finding) == [("agents/fonts/big.ttf", None)]
 
 
+# ── 2.3.1 ─────────────────────────────────────────────────────────────────────────────────────
+
+ITEMS_2_3_1 = {"federation-verified", "run-exit-codes", "delivery-reason"}
+
+
+def _items_2_3_1(project: Path) -> dict[str, dict[str, Any]]:
+    return {k: v for k, v in by_id(check(project, "2.3.1")[1]).items() if k in ITEMS_2_3_1}
+
+
+@pytest.mark.parametrize(
+    ("current", "target", "told"),
+    [
+        ("2.3.0", "2.3.1", ITEMS_2_3_1),
+        ("2.3.0b7", "2.3.1", ITEMS_2_3_1),
+        ("2.2.0", "2.3.1", ITEMS_2_3_1),
+        ("2.3.1", "2.3.1", set()),
+        ("2.2.0", "2.3.0", set()),
+    ],
+)
+def test_the_2_3_1_items_are_checked_from_2_3_0(
+    sample: Path, tmp_path: Path, current: str, target: str, told: set[str]
+) -> None:
+    found = by_id(check(make(sample, tmp_path, current), target)[1])
+    assert ITEMS_2_3_1 & set(found) == told
+    assert {found[k]["status"] for k in told} <= {"not_applies"}
+    assert {k for k in told if found[k]["kind"] == "person"} == told & {"federation-verified"}
+
+
+def _provider(name: str, spec: str, enabled: str = "") -> str:
+    return (
+        f"kind: FederationProvider\nmetadata:\n  name: {name}\n{enabled}spec:\n"
+        f"  # allowed_domains: see below\n{spec}"
+    )
+
+
+_DOMAINS = "  allowed_domains:\n    - example.com\n"
+
+
+@pytest.mark.parametrize(
+    ("name", "spec", "said"),
+    [
+        ("microsoft", "  provider: microsoft\n" + _DOMAINS, "not set (common)"),
+        ("ms", "  provider: microsoft\n  tenant_id: organizations\n" + _DOMAINS, "'organizations'"),
+        (
+            "ms",
+            "  provider: microsoft\n  tenant_id: ${MS_TENANT:common}\n" + _DOMAINS,
+            "environment",
+        ),
+        ("ms", "  provider: microsoft\n  tenant_id: contoso.example\n" + _DOMAINS, ""),
+        (
+            "ms",
+            "  provider: microsoft\n  tenant_id: contoso.example\n"
+            "  auth_url: https://login.microsoftonline.com/common/oauth2/v2.0/authorize\n"
+            + _DOMAINS,
+            "'contoso.example'",
+        ),
+        ("ms", "  provider: microsoft\n", ""),
+        ("staff", "  provider: custom\n" + _DOMAINS, "email_verified"),
+        ("okta", "  auth_url: https://id.example.com/authorize\n" + _DOMAINS, "email_verified"),
+        ("google", "  provider: google\n" + _DOMAINS, ""),
+        ("github", _DOMAINS, ""),
+        ("central", "  provider: tuvl\n" + _DOMAINS, ""),
+    ],
+)
+def test_a_provider_with_allowed_domains_that_gets_no_verified_address(
+    sample: Path, tmp_path: Path, name: str, spec: str, said: str
+) -> None:
+    project = make(sample, tmp_path, "2.3.0")
+    _write(project, {f"federation/{name}.yaml": _provider(name, spec)})
+    finding = _items_2_3_1(project)["federation-verified"]
+    if not said:
+        assert finding["status"] == "not_applies"
+        return
+    line = 1 + _provider(name, spec).splitlines().index("  allowed_domains:")
+    assert _lines(finding) == [(f"federation/{name}.yaml", line)]
+    assert said in finding["evidence"][0]["text"]
+
+
+def test_a_provider_that_is_off_needs_no_verified_address(sample: Path, tmp_path: Path) -> None:
+    project = make(sample, tmp_path, "2.3.0")
+    spec = "  provider: microsoft\n" + _DOMAINS
+    _write(project, {"federation/ms.yaml": _provider("ms", spec, "enabled: false\n")})
+    assert _items_2_3_1(project)["federation-verified"]["status"] == "not_applies"
+
+
+def test_scripts_that_run_or_follow_a_run(sample: Path, tmp_path: Path) -> None:
+    project = make(sample, tmp_path, "2.3.0")
+    _write(
+        project,
+        {
+            ".github/workflows/nightly.yml": (
+                "jobs:\n  n:\n    steps:\n"
+                "      - run: uv run tuvl run workflow close_books --url $URL\n"
+                "      - run: uv run tuvl run tests --strict\n"
+            ),
+            "scripts/follow.sh": (
+                "# tuvl follow run, then report\n"
+                '"$TUVL_BIN" follow run "$1" \\\n  --url "$URL"\n'
+                "tuvl show run $1\n"
+                "$OTHER run workflow x\n"
+            ),
+        },
+    )
+    finding = _items_2_3_1(project)["run-exit-codes"]
+    assert _lines(finding) == [(".github/workflows/nightly.yml", 4), ("scripts/follow.sh", 2)]
+    assert "aborted" in finding["detail"]
+
+
+def test_a_delivery_agent_that_does_not_read_the_reason(sample: Path, tmp_path: Path) -> None:
+    project = make(sample, tmp_path, "2.3.0")
+    takes = "from tuvl.iam import take_invitation\n\n\nasync def send(inp):\n    link = await take_invitation(inp.invitation_id)\n"
+    _write(
+        project,
+        {
+            "agents/send_invitation.py": takes + "    return link.email\n",
+            "agents/send_link.py": takes + "    return link.reason\n",
+            "scripts/take.py": takes,
+        },
+    )
+    finding = _items_2_3_1(project)["delivery-reason"]
+    assert _lines(finding) == [("agents/send_invitation.py", 5)]
+
+
 # ── applying ──────────────────────────────────────────────────────────────────────────────────
 
 
