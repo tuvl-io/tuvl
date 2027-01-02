@@ -319,6 +319,35 @@ async def test_what_is_not_an_address_is_refused_before_anything_is_looked_up(
     assert delivery.runs == []
 
 
+async def test_malformed_text_is_refused_the_same_whoever_has_an_account(
+    hub: World, delivery: Delivery
+) -> None:
+    await hub.hub_user()
+    headers = {"content-type": "application/json"}
+    for known, unknown in (
+        (r'{"email": "ada\ud800@corp.test"}', r'{"email": "nobody\ud800@corp.test"}'),
+        (r'{"email": "ada\u0000@corp.test"}', r'{"email": "nobody\u0000@corp.test"}'),
+        *(
+            tuple(f'{{"email": "{who}", "client_id": "{bad}"}}' for who in (ADA, "no@corp.test"))
+            for bad in (r"h\ud800r", r"h\u0000r")
+        ),
+    ):
+        answers = [
+            await hub.hub.post("/auth/password/forgot", content=body, headers=headers)
+            for body in (known, unknown)
+        ]
+        assert [a.status_code for a in answers] == [422, 422], known
+        assert answers[0].content == answers[1].content
+    assert delivery.runs == []
+
+
+async def test_the_sign_in_form_refuses_a_malformed_address_like_a_wrong_one(hub: World) -> None:
+    page = await hub.hub.get("/oidc/authorize", params=REQUEST)
+    form = {**form_fields(page.text), "email": "ada\0@corp.test", "password": PASSWORD}
+    answer = await hub.hub.post("/oidc/login", data=form)
+    assert answer.status_code == 401 and "Incorrect email or password." in answer.text
+
+
 async def test_an_application_without_a_delivery_says_so_for_every_address(world: World) -> None:
     await world.hub_user()
     for address in (ADA, "nobody@corp.test"):

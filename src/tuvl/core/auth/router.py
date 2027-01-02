@@ -10,6 +10,7 @@ in :mod:`tuvl.core.auth.federation`.
 from __future__ import annotations
 
 import datetime
+import re
 import uuid
 from collections.abc import AsyncIterator
 from typing import Annotated
@@ -25,7 +26,7 @@ from fastapi import (
     status,
 )
 from fastapi.security import OAuth2PasswordRequestForm
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from tuvl.core.auth import iam_service
@@ -106,9 +107,15 @@ class SetPasswordRequest(BaseModel):
     password: str = Field(..., min_length=1, max_length=200)
 
 
+def _encodable(value: object) -> object:
+    """A 422 answer repeats the value it refuses, which fails for a lone surrogate: a NUL stands in for
+    it, and the route refuses that."""
+    return re.sub(r"[\ud800-\udfff]", "\0", value) if isinstance(value, str) else value
+
+
 class ForgotPasswordRequest(BaseModel):
-    email: str = Field(..., min_length=3, max_length=254)
-    client_id: str | None = Field(
+    email: Annotated[str, BeforeValidator(_encodable)] = Field(..., min_length=3, max_length=254)
+    client_id: Annotated[str | None, BeforeValidator(_encodable)] = Field(
         default=None,
         max_length=128,
         description="On an OpenID provider: the application the person came from.",
@@ -328,7 +335,8 @@ async def forgot_password(
 
     **429** with ``Retry-After`` when the asking network address has asked too often, **409** when this
     application sends no links (it is not an OpenID provider with ``TUVL_OIDC_INVITE_WORKFLOW``) and **422**
-    for something that is not an email address: none depends on whose address it is.
+    for something that is not an email address or a malformed ``client_id``: none depends on whose address
+    it is.
     """
     from tuvl.core.oidc import directory
 
@@ -347,6 +355,10 @@ async def forgot_password(
     email = req.email.strip()
     if not directory.is_address(email):
         raise HTTPException(status_code=422, detail="Enter an email address.")
+    if req.client_id is not None and not iam_service.is_plain_text(req.client_id):
+        raise HTTPException(
+            status_code=422, detail="The client_id holds characters that are not allowed."
+        )
     tasks.add_task(send_forgot_link, email, req.client_id)
     return Response(status_code=status.HTTP_202_ACCEPTED)
 
@@ -421,6 +433,7 @@ async def login(
 
     After 5 wrong passwords a login waits 2, 4, 8 ... seconds (up to 15 minutes) before the next
     attempt is judged, and answers **429** with ``Retry-After`` meanwhile, whether or not the login exists.
+    **422** for a login with control characters or text that is not valid UTF-8.
 
     A module signed in through a central tuvl IAM (``provider: tuvl``) refuses it with **403** unless its
     federation file says ``local_login: admins`` (users holding ``iam:admin`` only) or ``all``.
@@ -464,6 +477,8 @@ async def login(
             detail=str(exc),
             headers={"WWW-Authenticate": "Bearer"},
         ) from exc
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return TokenResponse(access_token=token)
 
 

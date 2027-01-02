@@ -182,6 +182,15 @@ def normalize_email(email: str) -> str:
     return email.strip().lower()
 
 
+#: control characters, and lone surrogates (text that is not valid UTF-8)
+_NOT_PLAIN_TEXT = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
+
+
+def is_plain_text(value: str) -> bool:
+    """Whether *value* can name an account or an application: no control character, valid UTF-8."""
+    return _NOT_PLAIN_TEXT.search(value) is None
+
+
 def _first_line(exc: BaseException) -> str:
     """The driver's own first line (the constraint). The rest can carry the failing row, password hash included."""
     orig = getattr(exc, "orig", None) or exc
@@ -565,8 +574,12 @@ async def _verified_user(
     login that has failed too often waits (:class:`ThrottledError`) whether or not it exists. While it
     waits even the right password is refused, and no password is checked. With *admin_only* a user
     without ``iam:admin`` fails in the same way and counts the same, so the answer does not confirm
-    their password.
+    their password. Malformed text is a :class:`ValidationError` before anything is looked up or counted.
     """
+    if not is_plain_text(login_str.strip()):
+        raise ValidationError("The login holds characters that are not allowed.")
+    if re.search(r"[\ud800-\udfff]", password):
+        raise ValidationError("The password is not valid UTF-8 text.")
     now = _now()
     key = _login_key(login_str)
     attempt = await session.get(IAMLoginAttempt, key, populate_existing=True)
