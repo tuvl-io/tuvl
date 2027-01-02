@@ -910,7 +910,85 @@ async def test_a_stopped_server_leaves_no_extracted_bundle(
         if server.poll() is None:
             server.kill()
         log.close()
+    # the command line turns the KeyboardInterrupt of a SIGINT into 130
+    assert server.returncode == (130 if stop == "SIGINT" else -getattr(signal, stop))
     assert not list(scratch.glob("tuvl-bundle-*"))
+
+
+def test_a_bundle_whose_startup_fails_exits_3(bundle_file: Path, tmp_path: Path) -> None:
+    scratch = tmp_path / "tmp"
+    scratch.mkdir()
+    with socket.socket() as closed:  # bound and not listening: connections are refused
+        closed.bind(("127.0.0.1", 0))
+        values = runtime_env(POSTGRES_HOST="127.0.0.1", POSTGRES_PORT=str(closed.getsockname()[1]))
+        env_file = tmp_path / "prod.env"
+        env_file.write_text("".join(f"{k}={v}\n" for k, v in values.items()))
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("TUVL_", "POSTGRES_"))}
+        env |= {"TMPDIR": str(scratch), "TUVL_BUNDLE_DECRYPT_KEY": crypto.b64e(DECRYPT)}
+        args = ["serve", "app", "--bundle", str(bundle_file), "--verify-key", crypto.b64e(VERIFY)]
+        done = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "from tuvl.cli import app; app()",
+                *args,
+                *("--env-file", str(env_file), "--port", "0"),
+            ],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=180,
+            check=False,
+        )
+    output = done.stdout + done.stderr
+    assert "Application startup failed" in output
+    assert done.returncode == 3, output[-3000:]
+    assert not list(scratch.glob("tuvl-bundle-*"))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+def test_a_stop_signal_during_the_startup_is_not_a_failed_startup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import signal
+    from types import SimpleNamespace
+
+    from tuvl.cli.commands import run
+
+    async def stopped_while_starting(scope: Any, receive: Any, send: Any) -> None:
+        await receive()
+        signal.raise_signal(signal.SIGTERM)
+        await send({"type": "lifespan.startup.failed", "message": ""})
+
+    async def close() -> None:
+        return None
+
+    prepared = SimpleNamespace(envelope={"signer": {"key_id": "k"}}, cleanup=lambda: None)
+    running = SimpleNamespace(asgi_app=stopped_while_starting, close=close)
+    monkeypatch.setattr(run, "open_bundle", lambda *a, **k: (prepared, running))
+    got: list[int] = []
+    before = signal.signal(signal.SIGTERM, lambda number, _frame: got.append(number))
+    try:
+        run._serve_bundle(
+            Path("x.tuvlpkg"),
+            verify_key=None,
+            decrypt_key=None,
+            env_file=None,
+            extract_dir=None,
+            role="all",
+            host="127.0.0.1",
+            port=0,
+            allow_hosts=[],
+            concurrency=1,
+            graceful_timeout=1,
+            drain_timeout=1.0,
+            forwarded_allow_ips=None,
+            limit_max_requests=None,
+        )
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert got == [signal.SIGTERM]
 
 
 def test_the_deployment_mode_is_the_bundles(

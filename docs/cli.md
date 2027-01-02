@@ -93,7 +93,7 @@ any run.
 |---|---|---|
 | `tuvl list runs` | `-w/--workflow`, `-s/--status`, `-n/--limit`, `--json` | Recent runs, newest first |
 | `tuvl show run RUN_ID` | | One run as JSON |
-| `tuvl follow run RUN_ID` / `run workflow NAME` | `-p/--payload JSON` (run workflow) | Follow a run's events until it ends, or start a run of a workflow on the server and follow it; exits 1 if it fails |
+| `tuvl follow run RUN_ID` / `run workflow NAME` | `-p/--payload JSON` (run workflow) | Follow a run's events until it ends, or start a run of a workflow on the server and follow it; exits 1 if the run ends in any other state than `completed` (`failed`, `aborted`, or `compensated`: its work was rolled back) |
 | `tuvl pin run RUN_ID` | `-n/--name` | Export the journal to `tests/fixtures/<workflow>/<name>.journal.json` |
 | `tuvl replay runs FIXTURES…` | `--json` | Re-run pinned journals offline; fail if the end or output differ |
 

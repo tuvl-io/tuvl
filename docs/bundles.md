@@ -382,7 +382,8 @@ from `--env-file`. Nothing from a `.env` in the current directory is used: not t
 child processes do not inherit it. Code running in the same process can still reach it (on Linux,
 `/proc/self/environ` keeps the environment the process started with): to keep it from bundle code, give the key
 as a file the bundle's user cannot read, or run the code in another process. A bundle app never has dev routes or Insight. One process serves one bundle; run more
-instances to scale.
+instances to scale. When the startup fails (the database cannot be reached, for example) the command exits 3, as
+`tuvl serve app` does for a project directory.
 
 ### Embedding: `BundleRuntime`
 
