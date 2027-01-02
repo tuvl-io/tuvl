@@ -261,3 +261,102 @@ def test_yes_accepts_the_postgres_defaults_and_asks_nothing() -> None:
     assert _ask_decision_model("laya", yes=True) is True
     preset = _ask_llm("ollama", yes=True)
     assert preset is not None and preset.provider == "ollama"
+
+
+# ── a folder that already holds a project ────────────────────────────────────
+
+_MINE = {
+    ".env": "POSTGRES_PASSWORD=my-own\nSTRIPE_KEY=precious\n",
+    ".env.example": "STRIPE_KEY=\n",
+    ".tuvl/system.yaml": (
+        "kind: SystemConfig\nversion: v1\nmetadata: {name: system}\n"
+        "spec:\n  deployment_mode: multi_tenant\n  api: {expose_model_crud: false}\n"
+    ),
+    ".tuvl/project.yaml": "# not finished yet\n",
+    ".tuvl/agent.yaml": "kind: DeveloperSettings\ndeveloper: {initials: ZZ}\nagent: claude\n",
+    ".tuvl/dev-telemetry.yaml": "# mine\n",
+    "datasources/postgres.yaml": (
+        "kind: DataSource\nversion: v1\nmetadata: {name: main, primary: true}\n"
+        "spec: {type: postgresql, connection: {host: db, database: app, username: me, "
+        "password: '${POSTGRES_PASSWORD}'}}\n"
+    ),
+    "llms/default.yaml": "kind: AgentModel\nversion: v1\nmetadata: {name: default}\nspec: {model: x/y}\n",
+    "llms/laya.yaml": "# mine\n",
+    "compose.yaml": "services: {}\n",
+    "ui/specs/README.md": "# mine\n",
+    "README.md": "# mine\n",
+    "AGENTS.md": "# mine\n",
+    "CLAUDE.md": "# mine\n",
+    "tuvl.lock": "# mine\n",
+    "models/ticket.yaml": "kind: ModelDefinition\nenabled: false\n",
+    "agents/prioritise_ticket.py": "# mine\n",
+    ".github/workflows/tuvl.yml": "# mine\n",
+    ".gitlab-ci.yml": "# mine\n",
+}
+
+
+@pytest.fixture
+def existing_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    project = tmp_path / "mine"
+    for relative, text in _MINE.items():
+        path = project / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    monkeypatch.chdir(project)
+    return project
+
+
+@pytest.mark.parametrize(
+    ("args", "answers"),
+    [
+        (["-y"], None),
+        (["."], "\n" * 12),
+        (["../mine", "-y", "--preset", "ollama", "--decision-model", "laya"], None),
+        (["-d", ".", "-y", "--ci", "github", "--dev-telemetry", "https://c.example.com"], None),
+        (["-y", "--ci", "gitlab", "--sample"], None),
+    ],
+)
+def test_init_keeps_every_file_of_an_existing_project(
+    existing_project: Path, args: list[str], answers: str | None
+) -> None:
+    res = runner.invoke(app, ["init", "--no-git", *args], input=answers)
+    assert res.exit_code == 0, res.output
+    after = {name: (existing_project / name).read_text() for name in _MINE}
+    # an agent's own file keeps its text and gets the line that reads AGENTS.md
+    assert after.pop("CLAUDE.md") == "@AGENTS.md\n\n" + _MINE["CLAUDE.md"]
+    assert after == {name: text for name, text in _MINE.items() if name != "CLAUDE.md"}
+    assert "tuvl update skills --diff" in res.output
+    listed = {line.strip() for line in res.output.splitlines()}
+    assert {".env", ".env.example", ".tuvl/system.yaml", "datasources/postgres.yaml"} <= listed
+    # what was missing is written
+    assert (existing_project / "pyproject.toml").is_file()
+    assert ".env" in (existing_project / ".gitignore").read_text().splitlines()
+
+
+def test_init_names_what_a_kept_env_file_lacks(existing_project: Path) -> None:
+    res = runner.invoke(app, ["init", "-y", "--no-git"])
+    assert res.exit_code == 0, res.output
+    line = next(row for row in res.output.splitlines() if row.startswith("Not in your .env"))
+    assert "POSTGRES_HOST" in line and "POSTGRES_PASSWORD" not in line
+
+
+def test_a_second_init_changes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    project = tmp_path / "twice"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    args = ["init", "-y", "--no-git", "--sample", "--ci", "github"]
+
+    def files() -> dict[str, bytes]:
+        return {
+            str(p.relative_to(project)): p.read_bytes()
+            for p in project.rglob("*")
+            if p.is_file() and "audit" not in p.parts and p.suffix != ".pyc"
+        }
+
+    first = runner.invoke(app, args)
+    assert first.exit_code == 0, first.output
+    assert "Already there" not in first.output
+    before = files()
+    again = runner.invoke(app, args)
+    assert again.exit_code == 0, again.output
+    assert files() == before

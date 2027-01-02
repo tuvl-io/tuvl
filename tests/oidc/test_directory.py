@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from sqlmodel import select
 
-from tuvl.core.auth import iam_service
+from tuvl.core.auth import federation, iam_service
 from tuvl.core.auth.models import IAMPasswordToken, IAMUser
 from tuvl.core.config import settings
 from tuvl.core.oidc import directory, service
@@ -121,6 +121,21 @@ async def test_a_client_creates_a_person_and_the_provider_has_them_invited(
             "trigger": "invitation",
         }
     ]
+
+
+async def test_an_invited_person_may_first_sign_in_through_a_provider(
+    hub: World, delivery: Delivery
+) -> None:
+    body = (await create(hub)).json()
+    async with await hub.hub_session() as db:
+        user = await federation._federated_user(
+            "google",
+            {},
+            None,
+            db,
+            profile={"sub": "g-1", "email": body["email"], "email_verified": True},
+        )
+    assert str(user.id) == body["id"] and user.federated_provider == "google"
 
 
 async def test_the_delivery_workflow_takes_the_link_and_the_person_sets_a_password(

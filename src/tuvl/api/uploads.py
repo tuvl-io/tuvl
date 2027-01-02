@@ -2,8 +2,8 @@
 
 A ``file`` input receives a :class:`~tuvl.contract.files.FileRef`, never bytes. The caller is
 authenticated before the body is read, the body is capped while it streams, and a file is only ever
-written under a server-generated key. References are accepted nowhere else at the edge: a JSON body
-that names a ``file`` input is refused, so a caller cannot point a run at an object it did not upload.
+written under a server-generated key. A caller's input holds no other reference, at any depth: a
+JSON body that names a ``file`` input is refused here, a nested ``file`` by ``RuntimeHost.enqueue``.
 """
 
 from __future__ import annotations
@@ -256,7 +256,13 @@ async def start_upload_run(
     received = await receive(request, doc, http.upload, path_params=trigger == "http")
     try:
         return await start_run(
-            request, doc, received.payload, trigger=trigger, wait=wait, uploaded=True, user=user
+            request,
+            doc,
+            received.payload,
+            trigger=trigger,
+            wait=wait,
+            uploaded=received.stored,
+            user=user,
         )
     except BaseException:
         await received.discard()

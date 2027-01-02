@@ -14,7 +14,7 @@ never file contents, prompts or secrets); the ledger remains the record and the 
 
 | Where | How |
 |---|---|
-| At `tuvl init` | answer the "Developer telemetry" question, or pass `--dev-telemetry https://collector.example.com` |
+| At `tuvl init` | answer the "Developer telemetry" question, or pass `--dev-telemetry https://collector.example.com` (in a folder that already holds a project the setting that is there is kept: use the next row) |
 | Later, in a terminal | `tuvl set dev-telemetry https://collector.example.com` (`--off` stops it) |
 | Later, in Insight | Settings → Developer telemetry |
 

@@ -241,6 +241,28 @@ async def test_a_check_is_one_round_trip_to_redis(redis: FakeRedis) -> None:
     assert len(redis.mget_calls) == 1
 
 
+async def test_a_redis_that_does_not_answer_is_an_unavailable_store(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from redis.asyncio import Redis
+    from redis.asyncio.retry import Retry
+    from redis.backoff import NoBackoff
+
+    gone = Redis(host="127.0.0.1", port=1, retry=Retry(NoBackoff(), 0))
+    monkeypatch.setattr(redis_infra, "_redis_client", gone)
+    monkeypatch.setattr(redis_infra, "_redis_available", True)
+    with pytest.raises(SessionStoreUnavailableError):
+        await token_blacklist.refusal("raw", claims())
+    with pytest.raises(SessionStoreUnavailableError):
+        await token_blacklist.revoke("raw", claims=claims())
+    with pytest.raises(SessionStoreUnavailableError):
+        await token_blacklist.end_sessions(str(uuid.uuid4()), 300)
+
+    with pytest.raises(HTTPException) as refused_with:
+        await verify_bearer_token(signed(jti=True))
+    assert refused_with.value.status_code == 503
+
+
 # ── One token, more than one text: PyJWT reads a signature followed by "==" as the same signature ──
 
 

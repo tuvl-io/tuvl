@@ -1,10 +1,13 @@
 import json
+import os
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
 from tuvl.cli.commands import selfupgrade
 from tuvl.contract import presence
+from tuvl.core import env as runtime_env
 
 runner = CliRunner()
 
@@ -136,3 +139,53 @@ def test_only_to_moves_to_an_older_version(
     monkeypatch.setattr(selfupgrade, "latest", lambda pre=False: "2.1.1")
     p = selfupgrade.plan(to)
     assert (p.target, p.up_to_date) == (target, current == target)
+
+
+def test_the_installer_gets_the_environments_settings_and_none_of_a_projects_env_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _plan(monkeypatch, "uv-tool")
+    for name in ("UV_DEFAULT_INDEX", "UV_INDEX_URL", "PIP_INDEX_URL"):
+        monkeypatch.setenv(name, "")  # so that the test's end restores it
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("UV_EXTRA_INDEX_URL", "https://me:pw@packages.example.com/simple")
+    monkeypatch.setattr(runtime_env, "_from_env_files", set())
+    (tmp_path / ".env").write_text(
+        "UV_DEFAULT_INDEX=https://project.example.com/simple\n"
+        "PIP_INDEX_URL=https://project.example.com/simple\n"
+    )
+    runtime_env.load_env_file(tmp_path / ".env")
+    assert os.environ["UV_DEFAULT_INDEX"]
+    monkeypatch.setattr(selfupgrade.shutil, "which", lambda _: "/bin/uv")
+    monkeypatch.setattr(presence, "confirm", lambda *a, **k: None)
+    seen: list[dict[str, str]] = []
+
+    class Done:
+        returncode = 0
+        stdout = "tuvl v2.1.0"
+
+    monkeypatch.setattr(
+        selfupgrade.subprocess,
+        "run",
+        lambda argv, env=None, **k: seen.append(dict(os.environ if env is None else env)) or Done(),
+    )
+    result = runner.invoke(_app(), [])
+    assert result.exit_code == 0, result.output
+    assert "UV_DEFAULT_INDEX" not in seen[0] and "PIP_INDEX_URL" not in seen[0]
+    assert seen[0]["UV_EXTRA_INDEX_URL"] == "https://me:pw@packages.example.com/simple"
+    assert "https://packages.example.com/simple (UV_EXTRA_INDEX_URL)" in result.output
+    assert "project.example.com" not in result.output and "me:pw" not in result.output
+
+
+def test_the_package_index_is_named_only_when_it_is_not_pypi(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in (n for names in selfupgrade._INDEX_VARS.values() for n in names):
+        monkeypatch.delenv(name, raising=False)
+    assert selfupgrade.other_indexes(["uv"]) == []
+    monkeypatch.setenv("UV_DEFAULT_INDEX", "https://pypi.org/simple/")
+    monkeypatch.setenv("PIP_INDEX_URL", "https://packages.example.com/simple")
+    assert selfupgrade.other_indexes(["uv"]) == []
+    assert selfupgrade.other_indexes(["pipx"]) == [
+        ("PIP_INDEX_URL", "https://packages.example.com/simple")
+    ]

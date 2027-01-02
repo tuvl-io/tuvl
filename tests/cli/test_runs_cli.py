@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import httpx
 import pytest
 from typer.testing import CliRunner
 
+from tuvl.cli.commands import runs
 from tuvl.cli.commands.runs import parse_sse, render
 
 
@@ -42,6 +44,44 @@ def test_render_failures_and_ends() -> None:
         }
     )
     assert "END.default (200)" in done and "40 tok" in done
+
+
+@pytest.mark.parametrize("command", [["follow", "run", "r1"], ["run", "workflow", "w"]])
+@pytest.mark.parametrize(
+    ("last_event", "status", "code"),
+    [
+        ("run_completed", "completed", 0),
+        ("run_completed", "compensated", 1),
+        ("run_failed", "failed", 1),
+        ("run_failed", "compensated", 1),
+        ("run_aborted", "aborted", 1),
+        ("agent_completed", "failed", 1),
+        ("approval_requested", "waiting_human", 0),
+    ],
+)
+def test_following_a_run_exits_by_the_state_it_ended_in(
+    command: list[str], last_event: str, status: str, code: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tuvl.cli import app
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(202, json={"run_id": "r1"})
+        if request.url.path == "/api/runs/r1/events":
+            return httpx.Response(
+                200, text=f"data: {json.dumps({'seq': 1, 'type': last_event, 'payload': {}})}\n\n"
+            )
+        assert request.url.path == "/api/runs/r1"
+        return httpx.Response(200, json={"run_id": "r1", "status": status})
+
+    monkeypatch.setattr(
+        runs,
+        "_client",
+        lambda url, token: httpx.Client(base_url=url, transport=httpx.MockTransport(answer)),
+    )
+    result = CliRunner().invoke(app, command)
+    assert result.exit_code == code, result.output
+    assert last_event in result.output
 
 
 @pytest.mark.requires_insight

@@ -210,7 +210,7 @@ restarts a worker after that many requests. The `Server` response header is off.
 
 `tuvl serve app --bundle` serves a verified [`.tuvlpkg`](bundles.md#serving-a-bundle) instead of a project
 directory. It runs uvicorn inside the `tuvl` process, one worker, so that the extracted files are removed at
-shutdown.
+shutdown, and exits 3 when the startup fails, as it does for a project directory.
 
 The chart runs the pod as a non-root user with no privilege escalation, every capability dropped and the
 runtime-default seccomp profile (`securityContext` in `values.yaml`). `readOnlyRootFilesystem` is off by

@@ -56,7 +56,8 @@ Details: `ui-run`. A `file` input needs the upload path: `ui-data`.
 
 ## Rules
 1. Call only what the spec files document. If something is missing the backend does not have it: ask for it in the spec, do not invent a route or field.
-2. Use `@tuvl/client` for runs, events, approvals, CRUD and sign-in; no hand-written `fetch` to tuvl.
+2. Use `@tuvl/client` for runs, events, approvals, CRUD and sign-in; no hand-written `fetch` to tuvl, except the two password routes
+   `@tuvl/client` 2.2 has no function for (`ui-auth`).
 3. Authorization is the backend's. Hide actions the token's scopes do not allow, and still expect a `403`.
 4. A token, a signing key or a `secure` field never goes into the repo, the bundle, logs or analytics.
 5. Do not call `/api/_system`, `/admin` or `/api/artifacts` unless the spec's "Backend surface" lists them; production answers `404`.

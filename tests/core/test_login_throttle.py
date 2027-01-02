@@ -19,6 +19,7 @@ from tuvl.core.auth.blacklist import token_blacklist
 from tuvl.core.auth.iam_service import AuthenticationError, ThrottledError
 from tuvl.core.auth.models import (
     IAMLoginAttempt,
+    IAMPasswordToken,
     IAMRevokedToken,
     IAMRole,
     IAMRoleScope,
@@ -41,6 +42,7 @@ TABLES = [
     IAMSessionEnd,
     IAMRevokedToken,
     IAMLoginAttempt,
+    IAMPasswordToken,
 ]
 
 
@@ -259,3 +261,32 @@ async def test_the_address_limit_can_be_turned_off(session, clock, monkeypatch) 
     for n in range(40):
         await wrong(session, f"user{n}@example.com", ip="203.0.113.9")
     assert await iam_service.login(session, login_str=ANN, password=GOOD, client_ip="203.0.113.9")
+
+
+async def test_a_malformed_login_is_refused_as_input_and_not_counted(
+    engine, session, monkeypatch
+) -> None:
+    async def _session():
+        s = AsyncSession(engine, expire_on_commit=False)
+        try:
+            yield s
+        finally:
+            await s.close()
+
+    import tuvl.core.datasources.postgres as pg
+
+    monkeypatch.setattr(pg, "get_primary_rw_session", _session)
+    app = FastAPI()
+    app.include_router(auth_router.router)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as client:
+        for login in ("ann\0@example.com", "ann\x07@example.com", "a\nb", "a\x85b"):
+            answer = await client.post("/auth/token", data={"username": login, "password": GOOD})
+            assert answer.status_code == 422, repr(login)
+            assert login not in answer.json()["detail"]
+        # white space around a login is trimmed, as before
+        spaced = await client.post("/auth/token", data={"username": f" {ANN}\n", "password": GOOD})
+        assert spaced.status_code == 200
+    for login, password in (("ann\ud800@example.com", GOOD), (ANN, "pw-\ud800-123456")):
+        with pytest.raises(iam_service.ValidationError):
+            await iam_service.login(session, login_str=login, password=password)
+    assert (await session.exec(select(IAMLoginAttempt))).all() == []

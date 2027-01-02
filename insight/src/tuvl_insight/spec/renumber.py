@@ -7,7 +7,6 @@ supersedes it. The whole-spec hash recorded in a task list is refreshed because 
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,9 +23,6 @@ class Renumbered:
     old: str
     new: str
     changed: list[str] = field(default_factory=list)
-
-
-_SPEC_HASH = re.compile(r"^(\s*spec_hash:\s*)\S+", re.M)
 
 
 def _remapper(old: str, new: str) -> Callable[[str], str]:
@@ -99,14 +95,14 @@ def renumber_idea(project: Path, old: str, new: str | None = None) -> Renumbered
                 spec_text[dst.name] = text
             ops.append(_Op(path, dst, text))
 
+    from tuvl_insight.spec.lifecycle import with_spec_hash
     from tuvl_insight.spec.parse import content_hash
 
     for op in ops:
         if op.text is not None and op.dst.name.endswith(".tasks.yaml") and op.dst.parent == specs:
             body = spec_text.get(op.dst.name.replace(".tasks.yaml", ".md"))
             if body is not None:
-                digest = content_hash(body)
-                op.text = _SPEC_HASH.sub(rf"\g<1>{digest}", op.text)
+                op.text = with_spec_hash(op.text, content_hash(body))
 
     changed: list[str] = []
     for op in ops:

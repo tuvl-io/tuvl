@@ -129,6 +129,12 @@ class TokenBlacklist:
 
         return get_redis_client()
 
+    async def _ask_redis(self, command: Callable[[Any], Awaitable[Any]]) -> Any:
+        try:
+            return await command(self._redis())
+        except Exception as exc:
+            raise SessionStoreUnavailableError(f"{type(exc).__name__}: {exc}") from exc
+
     def reset_cache(self) -> None:
         self._cache.clear()
 
@@ -192,7 +198,7 @@ class TokenBlacklist:
         ident, exp = _identity(token, claims)
         if self._use_redis():
             ttl = max(1, int(exp - time.time())) if exp is not None else ttl_seconds
-            await self._redis().set(_key(_REVOKED_KEY, ident), "1", ex=ttl)
+            await self._ask_redis(lambda r: r.set(_key(_REVOKED_KEY, ident), "1", ex=ttl))
             return
 
         async def write(s: AsyncSession) -> None:
@@ -229,7 +235,9 @@ class TokenBlacklist:
         mark lives as long as a token can (*ttl_seconds*; ``None``: tokens never expire, so neither does it)."""
         now_ms = int(time.time() * 1000)
         if self._use_redis():
-            await self._redis().set(_key(_SESSIONS_KEY, user_id), str(now_ms), ex=ttl_seconds)
+            await self._ask_redis(
+                lambda r: r.set(_key(_SESSIONS_KEY, user_id), str(now_ms), ex=ttl_seconds)
+            )
             return
 
         async def write(s: AsyncSession) -> None:
@@ -268,7 +276,9 @@ class TokenBlacklist:
         issued_ms = int(float(claims.get("iat", 0)) * 1000)
         if self._use_redis():
             keys = [_key(_REVOKED_KEY, i) for i in _identities(token, claims)]
-            *revoked, ended = await self._redis().mget([*keys, _key(_SESSIONS_KEY, sub)])
+            *revoked, ended = await self._ask_redis(
+                lambda r: r.mget([*keys, _key(_SESSIONS_KEY, sub)])
+            )
             return _refusal(
                 any(found is not None for found in revoked),
                 int(ended) if ended is not None else None,

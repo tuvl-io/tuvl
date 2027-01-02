@@ -18,6 +18,10 @@ set-password link here and sends it::
 
 The token is the secret of the link. Keep it out of the agent's output, its logs and any URL the agent
 calls: what an agent returns is stored with the run.
+
+``invitation.reason`` says why the link is sent, for the words of the mail: ``invitation`` (a first
+password for a new person), ``reset`` (a client or an administrator has a new link sent to a person who
+has a password) or ``forgot`` (the person asked for it themself).
 """
 
 from __future__ import annotations
@@ -34,8 +38,8 @@ async def take_invitation(invitation_id: str | uuid.UUID) -> InvitationLink | No
     to send: the invitation is unknown, expired or replaced by a newer one, the person is gone or
     switched off, or has signed in since a client asked.
 
-    Each call makes a new link and ends the person's earlier ones, so a step that runs again after a
-    failure sends a link that works.
+    Each call makes a new link and ends the person's earlier ones (a link the person asked for themself
+    ends no other), so a step that runs again after a failure sends a link that works.
     """
     from tuvl.core.datasources.postgres import get_primary_rw_session
     from tuvl.core.oidc.directory import take_link

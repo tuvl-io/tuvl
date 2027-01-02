@@ -1,6 +1,6 @@
 ---
 name: ui-auth
-description: "Sign users in from a UI with @tuvl/client: TuvlAuth password and OAuth login, set-password links, where the token lives, refresh before expiry, current user and scopes, 401 and 403."
+description: "Sign users in from a UI with @tuvl/client: TuvlAuth password and OAuth login, set-password links, forgot and change password, where the token lives, refresh before expiry, current user and scopes, 401 and 403."
 ---
 # Sign-in and tokens
 
@@ -38,11 +38,24 @@ From tuvl 2.2.0. When the project has a `provider: tuvl` federation file (say `c
 - Sign out: `auth.logout(token)`, then send the browser to `${BASE}/auth/oauth/central/logout?post_logout_redirect_uri=<your page>` to end the
   single sign-on session too. Details: https://github.com/tuvl-io/tuvl/blob/main/docs/sso.md
 
+## Forgot and change password
+From tuvl 2.3.1. `@tuvl/client` 2.2 has no function for these two: call them with `fetch` (the one exception to "no hand-written `fetch`").
+- `POST ${BASE}/auth/password/change` with the token and `{ current_password, new_password }` → `204`, and **every session of the person ends, this one too**:
+  drop the token and show sign-in. `400`: the present password is wrong (it counts like a wrong sign-in; `429` follows). `409`: the account has no password
+  here (it signs in through a provider).
+- `POST ${BASE}/auth/password/forgot` with `{ email }`, no token → `202` whoever the address belongs to: show one sentence and never say whether it has an
+  account. The mail's link opens the set-password page above and works for one hour. `409`: this backend sends no links (only an OpenID provider with
+  `TUVL_OIDC_INVITE_WORKFLOW` does): show no "Forgot password?" there. `429`: wait `Retry-After`.
+- With central sign-in people ask at the IAM, whose sign-in page shows "Forgot password?" itself. An app that serves the IAM's sign-in page (`sign_in_page`)
+  shows the link only when its query has `forgot=1`, and links to `<IAM>/oidc/forgot?<the request fields it was given>`.
+
 ## Status handling
 - `401`: no token, or it expired or was revoked (logout, refresh, a deactivated user) → show sign-in. An expired token cannot be refreshed; do not retry in a loop.
 - `403`: signed in but not allowed (missing scope or group) → a no-access state, do not retry, do not sign out.
 - `429` on sign-in: too many wrong passwords for that login or address. Show a wait message using `Retry-After` (seconds); do not retry automatically.
-- `422` when setting a password: it breaks the rule (8 characters to 72 bytes). Say so next to the field. Emails are case-insensitive.
+- `422` when setting or changing a password: it breaks the rule (8 characters to 72 bytes), or equals the present one. Say so next to the field.
+  On sign-in: control characters in the login; show it like a wrong login. Emails are case-insensitive.
+- `503`: the session store cannot be reached and nothing was changed. Keep the token and offer a retry; it is not a sign-out.
 
 ## Where the token lives
 - In memory (a module variable or state) or in an `HttpOnly` cookie set by your own backend. Not in `localStorage`, the repository, the bundle, logs or analytics.

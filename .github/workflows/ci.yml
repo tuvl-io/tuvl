@@ -175,11 +175,15 @@ jobs:
           uv build --package tuvl --no-sources
           uv build --package tuvl-insight --no-sources
       - name: Install them fresh and import every module
+        shell: bash  # with pipefail: a failed sweep must fail the step through `tee`
         run: |
           uv venv --clear --python 3.14 $RUNNER_TEMP/fresh
           uv pip install --python $RUNNER_TEMP/fresh/bin/python dist/tuvl-*.whl
           # the production wheel alone: no tuvl_insight, and the engine imports
-          ! $RUNNER_TEMP/fresh/bin/python -c "import tuvl_insight" 2> /dev/null
+          if $RUNNER_TEMP/fresh/bin/python -c "import tuvl_insight" 2> /dev/null; then
+            echo "::error::the production wheel alone must not provide tuvl_insight"
+            exit 1
+          fi
           $RUNNER_TEMP/fresh/bin/python scripts/import_sweep.py
           # a bare install is the production CLI: toolchain commands answer with the install hint
           $RUNNER_TEMP/fresh/bin/tuvl --version
@@ -192,7 +196,10 @@ jobs:
           # the bare install may skip only the modules that need an extra; with every extra and tuvl-insight, none
           uv pip install --python $RUNNER_TEMP/fresh/bin/python "$(ls dist/tuvl-*.whl)[mcp,redis,vector,otel-grpc]" dist/tuvl_insight-*.whl
           $RUNNER_TEMP/fresh/bin/python scripts/import_sweep.py | tee $RUNNER_TEMP/sweep.txt
-          ! grep -q "needs an extra" $RUNNER_TEMP/sweep.txt
+          if grep -q "needs an extra" $RUNNER_TEMP/sweep.txt; then
+            echo "::error::a module still needs an extra with every extra installed"
+            exit 1
+          fi
       - name: A sample project passes validation
         run: |
           cd "$RUNNER_TEMP" && rm -rf demo && $RUNNER_TEMP/fresh/bin/tuvl init demo --sample -y

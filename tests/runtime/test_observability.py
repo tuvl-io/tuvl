@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from typing import Any
-from unittest.mock import MagicMock
 
 import pytest
+import structlog
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -16,7 +16,7 @@ import tuvl.runtime.runner as runner_mod
 from tuvl.contract.schema import WorkflowDocument
 from tuvl.core.artifacts import registry as artifacts
 from tuvl.core.artifacts.registry import ArtifactEntry, ArtifactVersion
-from tuvl.core.engine import hooks as hooks_mod
+from tuvl.core.engine.hooks import emit_hooks
 from tuvl.runtime import queue
 from tuvl.runtime.code import AGENT_REGISTRY
 from tuvl.runtime.queue import Worker
@@ -32,26 +32,24 @@ def spans(monkeypatch: pytest.MonkeyPatch) -> InMemorySpanExporter:
     return exporter
 
 
-@pytest.fixture
-def hook_log(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
-    for name, event in (
-        ("on-start", "before_step"),
-        ("on-end", "after_step"),
-        ("on-fail", "on_error"),
-    ):
-        spec = {"type": "hook", "on": event, "action": "log"}
-        monkeypatch.setitem(
-            artifacts.ARTIFACT_REGISTRY,
+def _register_hook(monkeypatch: pytest.MonkeyPatch, name: str, **spec: str) -> None:
+    content = {"type": "hook", **spec}
+    monkeypatch.setitem(
+        artifacts.ARTIFACT_REGISTRY,
+        name,
+        ArtifactEntry(
             name,
-            ArtifactEntry(
-                name,
-                "hook",
-                versions={1: ArtifactVersion(content=spec, content_hash="x", source="file")},
-            ),
-        )
-    log = MagicMock()
-    monkeypatch.setattr(hooks_mod, "logger", log)
-    return log
+            "hook",
+            versions={1: ArtifactVersion(content=content, content_hash="x", source="file")},
+        ),
+    )
+
+
+@pytest.fixture
+def log_hooks(monkeypatch: pytest.MonkeyPatch) -> None:
+    _register_hook(monkeypatch, "on-start", on="before_step", action="log")
+    _register_hook(monkeypatch, "on-end", on="after_step")
+    _register_hook(monkeypatch, "on-fail", on="on_error", action="log")
 
 
 async def _ok(inp: Any, ctx: Any) -> dict[str, Any]:
@@ -65,7 +63,7 @@ async def _boom(inp: Any, ctx: Any) -> None:
 async def test_spans_and_hooks(
     pg_engine: AsyncEngine,
     spans: InMemorySpanExporter,
-    hook_log: MagicMock,
+    log_hooks: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setitem(AGENT_REGISTRY, "ok_agent", _ok)
@@ -105,8 +103,9 @@ async def test_spans_and_hooks(
         )
         await s.commit()
     worker = Worker(pg_engine, Runner(pg_engine, {"wf": doc}), owner="w")
-    await worker.claim_some()
-    await worker.drain()
+    with structlog.testing.capture_logs() as logs:
+        await worker.claim_some()
+        await worker.drain()
 
     finished = {s.name: s for s in spans.get_finished_spans()}
     assert set(finished) == {"tuvl.run", "tuvl.agent first", "tuvl.agent second"}
@@ -129,8 +128,44 @@ async def test_spans_and_hooks(
     assert second.status.status_code.name == "ERROR"
 
     fired = [
-        (c.kwargs["hook"], c.kwargs["step_id"])
-        for c in hook_log.info.call_args_list
-        if c.args == ("workflow.hook",)
+        (e["hook"], e["hook_event"], e["step_id"], e.get("signal"))
+        for e in logs
+        if e["event"] == "workflow.hook"
     ]
-    assert fired == [("on-start", "first"), ("on-end", "first"), ("on-fail", "second")]
+    assert fired == [
+        ("on-start", "before_step", "first", None),
+        ("on-end", "after_step", "first", "default"),
+        ("on-fail", "on_error", "second", "error"),
+    ]
+
+
+async def _emit(name: str, **kwargs: Any) -> list[Any]:
+    with structlog.testing.capture_logs() as logs:
+        await emit_hooks(
+            [f"artifact://{name}@1"], "before_step", workflow="wf", step_id="first", **kwargs
+        )
+    return logs
+
+
+async def test_a_notify_hook_without_a_runner_is_logged(monkeypatch: pytest.MonkeyPatch) -> None:
+    _register_hook(monkeypatch, "tell", on="before_step", action="notify")
+    (entry,) = await _emit("tell")
+    assert (entry["event"], entry["hook"], entry["hook_event"]) == (
+        "hook.notify_unavailable",
+        "tell",
+        "before_step",
+    )
+
+
+async def test_a_failing_hook_is_logged_and_swallowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def refuse(spec: dict[str, Any], payload: dict[str, Any]) -> None:
+        assert payload["event"] == "before_step"
+        raise RuntimeError("no")
+
+    _register_hook(monkeypatch, "tell", on="before_step", action="notify")
+    (entry,) = await _emit("tell", notify_runner=refuse)
+    assert (entry["event"], entry["hook_event"], entry["exc_type"]) == (
+        "hook.failed",
+        "before_step",
+        "RuntimeError",
+    )

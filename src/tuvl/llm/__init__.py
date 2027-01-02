@@ -8,6 +8,7 @@ endpoints (OpenAI, Gemini, Ollama, Groq, Mistral, vLLM, any gateway through
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 import weakref
 from collections.abc import AsyncIterator
@@ -178,11 +179,32 @@ async def acompletion(
     return result
 
 
+_LINE_END = re.compile(r"\r\n|\r|\n")
+
+
+async def _lines(response: httpx.Response) -> AsyncIterator[str]:
+    """The lines of an event stream, which end at CR LF, CR or LF. ``aiter_lines`` also ends one at
+    characters that may stand unescaped in JSON text (U+2028, U+2029, U+0085)."""
+    partial: list[str] = []
+    after_cr = False
+    async for text in response.aiter_text():
+        if after_cr:  # a CR LF cut in two by the chunks
+            text = text.removeprefix("\n")
+        after_cr = text.endswith("\r")
+        *ended, rest = _LINE_END.split(text)
+        for line in ended:
+            yield "".join([*partial, line])
+            partial.clear()
+        partial.append(rest)
+    if last := "".join(partial):
+        yield last
+
+
 async def _sse(response: httpx.Response) -> AsyncIterator[tuple[str, str]]:
     """``(event, data)`` of each server-sent event; comments and keep-alives are skipped."""
     event = ""
     data: list[str] = []
-    async for line in response.aiter_lines():
+    async for line in _lines(response):
         if not line:
             if data:
                 yield event, "\n".join(data)

@@ -13,6 +13,11 @@ which is invoked from the FastAPI lifespan shutdown handler in
 ``tuvl.core.app``.  Until shutdown, the same client instance is reused for
 every caller with a matching timeout value.
 
+Cookies
+-------
+The clients keep no cookies: what one response sets is readable on that
+response (``resp.cookies``) and is not sent with any later request.
+
 Usage
 -----
 >>> from tuvl.core.infra.http_client import get_http_client
@@ -23,6 +28,7 @@ Usage
 from __future__ import annotations
 
 import asyncio
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 
 import httpx
 
@@ -30,6 +36,11 @@ import httpx
 _clients: dict[float, httpx.AsyncClient] = {}
 _proxied: dict[tuple[str, float], httpx.AsyncClient] = {}
 _lock = asyncio.Lock()
+
+
+def _no_cookies() -> CookieJar:
+    """A jar that stores nothing a response sets: these clients serve every run, user and tenant."""
+    return CookieJar(policy=DefaultCookiePolicy(allowed_domains=()))
 
 
 def get_http_client(timeout: float = 30.0) -> httpx.AsyncClient:
@@ -51,7 +62,7 @@ def get_http_client(timeout: float = 30.0) -> httpx.AsyncClient:
     key = round(float(timeout), 1)
     client = _clients.get(key)
     if client is None or client.is_closed:
-        client = httpx.AsyncClient(timeout=key)
+        client = httpx.AsyncClient(timeout=key, cookies=_no_cookies())
         _clients[key] = client
     return client
 
@@ -63,7 +74,9 @@ def get_proxied_http_client(proxy: str, timeout: float = 30.0) -> httpx.AsyncCli
     key = (proxy, round(float(timeout), 1))
     client = _proxied.get(key)
     if client is None or client.is_closed:
-        client = httpx.AsyncClient(timeout=key[1], proxy=proxy, trust_env=False)
+        client = httpx.AsyncClient(
+            timeout=key[1], proxy=proxy, trust_env=False, cookies=_no_cookies()
+        )
         _proxied[key] = client
     return client
 

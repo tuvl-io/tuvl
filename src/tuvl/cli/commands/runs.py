@@ -44,6 +44,8 @@ _STYLES = {
     "paused": "yellow",
 }
 _FAILED = ("run_failed", "run_aborted")
+#: The final statuses of a run that did not complete (``compensated``: its work was rolled back).
+_FAILED_STATUSES = ("failed", "aborted", "compensated")
 
 
 def _client(url: str, token: str | None) -> httpx.Client:
@@ -176,6 +178,11 @@ def tail_cmd(
             for event in parse_sse(response.iter_lines()):
                 console.print(render(event))
                 failed = failed or event["type"] in _FAILED
+        # A run that rolled back at its end is journaled as ``run_completed``: only its status tells.
+        status = _ok(client.get(f"/api/runs/{run_id}"))["status"]
+        if status in _FAILED_STATUSES and not failed:
+            console.print(f"[bold red]the run ended {status}[/bold red]")
+            failed = True
     raise typer.Exit(1 if failed else 0)
 
 

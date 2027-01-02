@@ -10,6 +10,8 @@ description: "Prepare a tuvl project for production: lock, the CI gate, tuvl shi
    ```bash
    tuvl lint spec && tuvl lint project --strict && tuvl generate code --check && tuvl verify lock && tuvl run tests --strict && tuvl verify spec --strict && tuvl list tasks --strict && tuvl review code --strict
    ```
+   A CI checkout has no `.env`: give `POSTGRES_PASSWORD`, and every other `${VAR}` without a default, a placeholder in the job (the gate opens no
+   connection). `tuvl init --ci` writes it into a new CI file; add it to an existing one by hand.
 3. `tuvl ship [--no-image] [--format image|archive|both|bundle] [--push] [--extra NAME] [--force] [--allow-incomplete] [--allow-dirty]` validates, refuses a missing or stale lock
    (V024), writes `deploy/Dockerfile` and a Helm chart, then builds the image.
 
@@ -48,7 +50,7 @@ runs the same gate and writes `dist/<name>-<version>.tuvlpkg`: the runtime contr
   the project and never print or commit them.
 - A hardcoded credential or a symlink stops the ship: use an `${ENV_VAR}` reference, do not work around the scan.
 - `tuvl verify bundle <file> --verify-key <sign.pub>` checks one; `tuvl serve app --bundle <file> --verify-key …` runs it in
-  production mode.
+  production mode (exit 3 when the startup fails).
 - Before shipping, look with the `tuvl serve mcp` tool `bundle_preview`: the files that would be packed, the variable names and
   the outbound hosts, with nothing signed or written. `verify_bundle` checks a signature without a private key.
 - **Signing waits for the person.** It uses their private key, and the host trusts what it signs: show the stop format and let
@@ -71,11 +73,17 @@ runs the same gate and writes `dist/<name>-<version>.tuvlpkg`: the runtime contr
   The IAM admin API (`/auth/admin/*`) is the `iam` group and is off: manage users and roles with `tuvl iam` inside the
   deployment, or add the group to `spec.api.expose` / `TUVL_API_EXPOSE` (the list replaces the default, so keep `auth`).
   `POST /auth/bootstrap` is never mounted in production, even with `iam` exposed: make the first administrator with
-  `TUVL_BOOTSTRAP_ADMIN_EMAIL` and `TUVL_BOOTSTRAP_ADMIN_PASSWORD`, or `tuvl iam reset-admin`.
+  `TUVL_BOOTSTRAP_ADMIN_EMAIL` and `TUVL_BOOTSTRAP_ADMIN_PASSWORD`, or `tuvl iam reset-admin` (it also ends that person's sessions and open
+  set-password links).
 - A central tuvl IAM (2.2.0+, `docs/sso.md`) needs `TUVL_OIDC_ISSUER` (its public https address), `TUVL_OIDC_RSA_KEY`
   (`tuvl generate key --type oidc-rsa`) and each `OIDCClient` secret in the cluster Secret, and runs single-tenant. An app that signs in
   through one (`provider: tuvl`) needs its client secret, `TUVL_OAUTH_BASE_URL` and `TUVL_OAUTH_UI_REDIRECT_URL`; keep
   `TUVL_TOKEN_TTL_SECONDS` short (900) so a role change there arrives within one refresh. `tuvl iam publish-roles` resends its roles.
+- A central IAM sends set-password links (invitations, a client's password link, "Forgot password?") only with `TUVL_OIDC_INVITE_WORKFLOW` set to
+  a workflow without a public trigger: without it those calls answer `409` and the sign-in page shows no link. Its agent reads `reason` (`agent-code`).
+- A federation file with `allowed_domains` signs in only an address the provider verified (from 2.3.1). For Microsoft set `tenant_id` to your own
+  tenant: with `common`, `organizations` or `consumers` every sign-in is `403` and the log says `auth.federation.domains_need_tenant`. A provider of
+  your own must send `email_verified`.
 - IAM in a fresh database: keep the starting roles in a `kind: RoleSeed` file (`tuvl iam export --out iam/roles.yaml` writes it from
   development), and set `TUVL_BOOTSTRAP_ADMIN_EMAIL` and `TUVL_BOOTSTRAP_ADMIN_PASSWORD` (or `_PASSWORD_FILE`) in the cluster Secret. They are
   applied once in the life of a database; later changes go through `tuvl iam` (`tuvl iam check` reports drift from the seed).
@@ -94,6 +102,8 @@ runs the same gate and writes `dist/<name>-<version>.tuvlpkg`: the runtime contr
   (`TUVL_CLIENT_TOKEN`, standard input or `tuvl deploy --login`; never an argument). The backend is served at `api.<name>`; a `ui/` folder with an `index.html`
   is deployed too, on `<name>` (`--ui FOLDER`, `--no-ui`, `--ui-only`). To run it yourself instead, deploy the chart
   that ship writes with `helm`.
+- With `--admin-email` the new administrator's password is printed once, when the deployment starts (also with `--no-follow`), and the cloud keeps no
+  copy: hand that output to the person at once.
 - From tuvl 2.1.1, `tuvl deploy --prod` (and a plain `tuvl deploy`) run by a coding agent, or with no terminal outside CI, exits 3 and prints
   `tuvl approve deploy <digest>`. A person runs that in their own terminal; relay the line and wait. Never set `CI` or
   change the shell's variables to get past it, and never set `TUVL_AGENT_APPROVALS` or edit `agent_approvals` in

@@ -77,6 +77,7 @@ provider mounts:
 | `GET /oidc/logout` | ends the single sign-on session (`client_id` or `id_token_hint`, `post_logout_redirect_uri`, `state`) |
 | `POST /oidc/roles` | an application publishes its roles (client credentials) |
 | `/oidc/users`, `/oidc/users/{id}…` | an application creates, invites and gives roles to its own users (client credentials; [below](#users-an-application-creates)) |
+| `GET /oidc/forgot`, `POST /oidc/forgot` | the page where a person asks for a link to set a new password ([below](#forgot-password)) |
 
 Scopes: `openid` (required), `profile` (`name`, `given_name`, `family_name`), `email` (`email`,
 `email_verified`), `roles` (this client's roles only).
@@ -105,8 +106,8 @@ link; the address must be `https://`, or the provider refuses to start.
 **Single sign-on.** After a sign-in the provider sets `tuvl_sso` (`HttpOnly`, `SameSite=Lax`, `Secure` on
 https). A session lasts `TUVL_OIDC_SESSION_HOURS` (12) and ends after `TUVL_OIDC_SESSION_IDLE_MINUTES` (120;
 0: no idle limit) without use. Disabling or deleting the user, or a new password (set by an administrator,
-through a set-password link or by `tuvl iam reset-admin`), ends the user's sessions and the tokens issued under
-them.
+by the person with `POST /auth/password/change`, through a set-password link or by `tuvl iam reset-admin`), ends
+the user's sessions and the tokens issued under them.
 
 **Tokens.** Codes live 60 seconds and work once, only with their client, redirect address and PKCE
 verifier. Access and ID tokens live `TUVL_OIDC_ACCESS_TOKEN_SECONDS` (600). Refresh tokens rotate on every
@@ -310,6 +311,7 @@ unchanged (`client_id`, `redirect_uri`, `response_type`, `scope`, `state`, `nonc
 | `error`, `error_description` | why the last attempt was refused (below); the description is a sentence for the person |
 | `retry_after` | with `too_many_attempts`: seconds to wait |
 | `prompt` | `login` when the person must sign in again although a session exists; pass it on, as a hidden input of the form and on the provider links |
+| `forgot` | `1` when the central IAM can send set-password links: the page may show a "Forgot password?" link ([below](#forgot-password)) |
 
 The page then does two things, both as plain browser navigation (no script request, so no CORS setting):
 
@@ -376,6 +378,7 @@ credentials, and a body as `application/json`:
 | `POST /oidc/users` | Creates a user without a password, gives the roles and has the invitation sent. Body: `email`, and optionally `first_name`, `last_name`, `roles`, `invite_ttl_hours` (1 to 720, default 72), `directory` (the one to create in; left out: the only directory it has `write` on, `422` when it has several, `403` when none) | `201` and the user. `200` and the user as stored, with nothing sent and nothing changed, when this client made that address before and the person has not signed in yet |
 | `GET /oidc/users/{id}` | The user, as this client may see them | `200` |
 | `POST /oidc/users/{id}/invite` | A new invitation (optional `invite_ttl_hours`), or the one an earlier call stored and could not queue. The earlier link stops working when the new one is sent | `200` `{id, state, invite_expires_at}` |
+| `POST /oidc/users/{id}/password-link` | A new set-password link for a user who has a password already (optional `ttl_hours`, 1 to 720, default 24). Their present password works until they use it | `200` `{id, state, link_expires_at}` |
 | `DELETE /oidc/users/{id}` | Removes a user who has not signed in yet (a wrong address) | `204` |
 | `PUT /oidc/users/{id}/roles/{role}` | Gives a role | `204` |
 | `DELETE /oidc/users/{id}/roles/{role}` | Takes a role | `204` |
@@ -399,6 +402,10 @@ administrator disabled the account). `invite_expires_at` (UTC) is there while a 
 - It invites again and removes only users it created, in a directory it has `write` access to, and only
   until they sign in. A user who was given
   roles by an administrator or by another client in the meantime is no longer its to remove.
+- For a user it created who has a password it can have a new set-password link sent
+  (`POST /oidc/users/{id}/password-link`), in a directory it has `write` access to. The link counts in its
+  hour like an invitation. `409` for a user who has not signed in yet (invite them again), who signs in
+  through a federation provider, or who is switched off.
 - It gives and takes only its `assignable_roles` (a file's `directory.roles`), and only published ones. A role the user holds
   through a role of the central IAM is an administrator's to take.
 - It never gets or sets a password, a set-password link or its token, and it cannot list users, switch one
@@ -413,14 +420,15 @@ user and no role:
 | `401` | `invalid_client` | wrong or missing credentials |
 | `403` | `forbidden` | no `write` access to the directory, a role outside `assignable_roles`, a denied domain |
 | `404` | `not_found` | a user this client may not see |
-| `409` | `conflict` | the address is taken; a role that is not published; the user has signed in already; no delivery is set up |
+| `409` | `conflict` | the address is taken; a role that is not published; the user has signed in already; no delivery is set up; for a password link: the user has not signed in yet, signs in through another provider or is switched off |
 | `415` | `unsupported_media_type` | a body that is not sent as `application/json` |
 | `422` | `invalid_request` | an unknown field, an address the provider does not invite, a name over 100 characters, no `directory` named when it may write to several |
-| `429` | `too_many_requests` | the hour's invitations are used; `Retry-After` says when to try again |
+| `429` | `too_many_requests` | the hour's invitations and password links are used; `Retry-After` says when to try again |
 | `503` | `temporarily_unavailable` | the user and the invitation are stored but the run could not be queued: repeat the same call, and it is queued then |
 
 Addresses are plain ASCII (`name@domain.tld`); an administrator creates the others. The limit counts
-invitations over the last hour, first ones and repeated ones together, and a removed user still counts: a
+invitations and password links over the last hour, first ones and repeated ones together, and a removed user
+still counts: a
 client secret in the wrong hands creates at most that many accounts and mails an hour. A `409` for a taken
 address counts too, and a client that has used its hour gets `429` for every address, so the answer cannot be
 used to test addresses without end. Calls and refusals are logged as `oidc.directory.*` with the client and
@@ -487,12 +495,15 @@ async def send_invitation(inp: SendIn, ctx: Ctx) -> SendOut:
     if link is None:  # replaced by a newer invitation, expired, or the person has signed in
         return SendOut(sent=False)
     url = f"{ctx.params['page']}#token={link.token}"
+    app = link.client_name or "our services"
+    # a person who has a password (reason reset or forgot) is not told about a new account
+    subject = f"Your account for {app}" if link.reason == "invitation" else f"A new password for {app}"
     sent = await ctx.http.post(
         ctx.params["mail_api"],
         headers={"Authorization": f"Bearer {ctx.params['mail_key']}"},
         json={
             "to": link.email,
-            "subject": f"Your account for {link.client_name or 'our services'}",
+            "subject": subject,
             "text": f"Choose a password: {url}\nThe link works until {link.expires_at:%d %B %Y, %H:%M} UTC.",
         },
     )
@@ -501,10 +512,12 @@ async def send_invitation(inp: SendIn, ctx: Ctx) -> SendOut:
 ```
 
 `take_invitation` answers `email`, `first_name`, `last_name`, `expires_at` (UTC), `client_id` and
-`client_name` (the client that asked; `None` when an administrator did) and `token`, or `None` when there is
-nothing to send: the invitation is unknown, expired or replaced by a newer one, the person is gone or
-switched off, or has signed in since. Taking it makes the link and ends the person's earlier links; taking
-it again (a retried run) makes a new one. The page behind the link calls `POST /auth/password/set` with
+`client_name` (the client that asked; `None` when an administrator did), `reason` (below) and `token`, or
+`None` when there is nothing to send: the invitation is unknown, expired or replaced by a newer one, the
+person is gone or switched off, or a person a client invited has signed in since. Taking it makes the link
+and ends the person's earlier links, except for a link the person asked for themself (`forgot`), which ends
+no other; taking it again (a retried run) makes a new one.
+The page behind the link calls `POST /auth/password/set` with
 `{token, password}` ([Authentication](auth.md#6-the-iam-model)).
 
 Keep the token where it belongs:
@@ -516,14 +529,48 @@ Keep the token where it belongs:
   http trigger, because anyone could then have links sent. Whoever may start the workflow can have a pending
   invitation sent again, to the invited person only.
 
-When the variable is not set, or the workflow is missing, disabled or cannot run, `POST /oidc/users` and
-`POST /oidc/users/{id}/invite` answer `409` and create nothing, and the provider says why in its log at start
-and at each call (`oidc.invitation.no_delivery`). A delivery that fails is a failed run of that workflow,
+When the variable is not set, or the workflow is missing, disabled or cannot run, `POST /oidc/users`,
+`POST /oidc/users/{id}/invite` and `POST /oidc/users/{id}/password-link` answer `409` and create nothing,
+and the provider says why in its log at start and at each call (`oidc.invitation.no_delivery`);
+`POST /auth/password/forgot` answers `409` too, and the sign-in page shows no "Forgot password?".
+A delivery that fails is a failed run of that workflow,
 found where every run is; the client sends a new invitation with `POST /oidc/users/{id}/invite`.
 
 An administrator can use the same delivery: `POST /auth/admin/users/{id}/invite` with `{"deliver": true}`
 answers `expires_at` and a `token` of `null`, and the workflow mails the link (to a user who has a password
 too: a reset).
+
+The link says why it is sent, so the mail can say the right thing: `take_invitation` answers `reason`.
+
+| `reason` | |
+|---|---|
+| `invitation` | a first password for a new person; `client_id` is the client that asked, `None` for an administrator |
+| `reset` | a client or an administrator has a new link sent to a person who has a password |
+| `forgot` | the person asked for it themself; `client_id` is the application they came from, when they named one |
+
+### Forgot password
+
+A person who has a password and forgot it asks for a link with their address. The central IAM sends it
+through the delivery above, so this works once `TUVL_OIDC_INVITE_WORKFLOW` is set; the answer never says
+whether the address has an account ([Authentication](auth.md#6-the-iam-model) has the rules and the limits).
+
+- **The central IAM's own page.** Its sign-in page shows "Forgot password?" while links can be sent. The link
+  leads to `GET /oidc/forgot` with the authorization request's fields as the query; the page asks for the
+  address, says the same sentence after every ask, and offers the way back to the sign-in.
+- **An application's own sign-in page** is given `forgot=1` and links to
+  `https://iam.corp.example/oidc/forgot?<the eight request fields>`, a plain link to the central IAM it is
+  configured with. Without the fields the page still works and offers no way back. While the central IAM
+  has no delivery the page answers `409` and shows no form.
+- **A page of your own design** calls `POST /auth/password/forgot` with `{"email": "...", "client_id": "..."}`
+  from the central IAM's own web UI.
+
+The mail's link opens the same set-password page as an invitation. With the reason `forgot` the agent can
+name the application in `client_id` and send the person back to it afterwards. A link the person asked for
+ends no link a client or an administrator had sent, and is not counted in a client's hour.
+
+The answer tells the person nothing, so the provider's log says what came of an ask: `oidc.forgot.asked`, or
+`oidc.forgot.nothing_sent` with a `reason` (`unknown`, `off`, `no_password`, `no_delivery` or `limit`) and a
+hash of the address, never the address.
 
 ### What an administrator sees
 
@@ -598,8 +645,9 @@ What happens at sign-in:
 1. The ID token is checked against the provider's keys: signature, issuer, audience, expiry and the nonce of
    this sign-in. PKCE is always used.
 2. The user is found by their id at the provider, or linked to an existing account with the same address when
-   the provider says `email_verified` (otherwise the sign-in is refused with `403`), or created without a
-   password. A name changed at the provider, or a verified new address, is taken over at the next sign-in.
+   the provider says `email_verified` and the account's own address is verified (otherwise the sign-in is
+   refused with `403`), or created without a password. A name changed at the provider, or a verified new
+   address, is taken over at the next sign-in.
 3. **Roles.** The roles this application published are the provider's to give: the user gets exactly those
    the ID token names, and loses the others. Roles it never published (a local service role) are left alone.
    A name the application does not know is logged and ignored.

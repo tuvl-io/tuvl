@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import type { AgentView } from '../canvas/model'
 import type { ValidationIssue } from '../types'
 import { EngineIcon } from './EngineIcon'
-import { ENGINE_LABEL } from './style'
+import { engineLabel } from './style'
 
 const rec = (v: unknown) => (v && typeof v === 'object' ? (v as Record<string, unknown>) : {})
 const count = (v: unknown) => (Array.isArray(v) ? v.length : 0)
@@ -101,7 +101,7 @@ function Popover({ agent, messages, at }: { agent: AgentView; messages: Validati
       role="tooltip"
     >
       <div className="mb-1 flex items-center gap-1.5 text-[10px] uppercase tracking-wide text-slate-400">
-        <EngineIcon engine={agent.engine} className="h-3 w-3" />{ENGINE_LABEL[agent.engine]}
+        <EngineIcon engine={agent.engine} className="h-3 w-3" />{engineLabel(agent.engine)}
       </div>
       <p className="font-mono text-sm text-slate-100 break-all">{agent.id}</p>
       {agent.description && <p className="mt-1 leading-snug text-slate-300 line-clamp-4">{agent.description}</p>}

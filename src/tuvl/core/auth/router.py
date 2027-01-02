@@ -10,13 +10,23 @@ in :mod:`tuvl.core.auth.federation`.
 from __future__ import annotations
 
 import datetime
+import re
 import uuid
 from collections.abc import AsyncIterator
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    status,
+)
 from fastapi.security import OAuth2PasswordRequestForm
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from tuvl.core.auth import iam_service
@@ -95,6 +105,26 @@ class InviteResponse(BaseModel):
 class SetPasswordRequest(BaseModel):
     token: str = Field(..., min_length=20, max_length=200)
     password: str = Field(..., min_length=1, max_length=200)
+
+
+def _encodable(value: object) -> object:
+    """A 422 answer repeats the value it refuses, which fails for a lone surrogate: a NUL stands in for
+    it, and the route refuses that."""
+    return re.sub(r"[\ud800-\udfff]", "\0", value) if isinstance(value, str) else value
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: Annotated[str, BeforeValidator(_encodable)] = Field(..., min_length=3, max_length=254)
+    client_id: Annotated[str | None, BeforeValidator(_encodable)] = Field(
+        default=None,
+        max_length=128,
+        description="On an OpenID provider: the application the person came from.",
+    )
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=200)
+    new_password: str = Field(..., min_length=1, max_length=200)
 
 
 class UpdateUserRequest(BaseModel):
@@ -278,6 +308,111 @@ async def set_password(req: SetPasswordRequest, session: IamSession) -> None:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+async def send_forgot_link(email: str, client_id: str | None) -> None:
+    """After the answer has gone out, so its timing says nothing about the address."""
+    from tuvl.core.oidc import directory
+
+    try:
+        async for session in _get_iam_session():
+            await directory.forgot_password(session, email, client_id)
+    except Exception as exc:
+        # the kind only: a database error's text repeats the address it was given
+        logger.error("auth.password_forgot.failed", error=type(exc).__name__)
+
+
+@router.post(
+    "/password/forgot",
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Ask for a link to set a new password",
+)
+async def forgot_password(
+    req: ForgotPasswordRequest, request: Request, tasks: BackgroundTasks
+) -> Response:
+    """Public. The answer is **202** whoever the address belongs to, and is given before anything is
+    looked up: it does not say whether the address has an account. A link is sent, by the application's
+    delivery of invitations, only to an active person who has a password; their present password works
+    until they use the link, which lasts one hour. One person is sent at most three links an hour.
+
+    **429** with ``Retry-After`` when the asking network address has asked too often, **409** when this
+    application sends no links (it is not an OpenID provider with ``TUVL_OIDC_INVITE_WORKFLOW``) and **422**
+    for something that is not an email address or a malformed ``client_id``: none depends on whose address
+    it is.
+    """
+    from tuvl.core.oidc import directory
+
+    if directory.delivery_problem():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This application sends no set-password links.",
+        )
+    wait = iam_service.forgot_wait(request.client.host if request.client else None)
+    if wait:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Too many requests. Try again in {wait} seconds.",
+            headers={"Retry-After": str(wait)},
+        )
+    email = req.email.strip()
+    if not directory.is_address(email):
+        raise HTTPException(status_code=422, detail="Enter an email address.")
+    if req.client_id is not None and not iam_service.is_plain_text(req.client_id):
+        raise HTTPException(
+            status_code=422, detail="The client_id holds characters that are not allowed."
+        )
+    tasks.add_task(send_forgot_link, email, req.client_id)
+    return Response(status_code=status.HTTP_202_ACCEPTED)
+
+
+@router.post(
+    "/password/change",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Change your own password",
+)
+async def change_password(
+    req: ChangePasswordRequest,
+    request: Request,
+    claims: Annotated[Claims, Depends(verify_token)],
+    session: IamSession,
+) -> None:
+    """For the signed-in person: the present password and the new one. Every session of the person
+    ends, this one too, so the next step is to sign in with the new password.
+
+    **400** when the present password is wrong; wrong ones count like wrong sign-ins, and **429** with
+    ``Retry-After`` follows. **409** for an account without a password here (it signs in through another
+    provider), **422** for a new password that breaks the rule or equals the present one.
+    """
+    try:
+        user_id = uuid.UUID(user_from_claims(claims).user_id)
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="This token is not a person's."
+        ) from None
+    try:
+        await iam_service.change_own_password(
+            session,
+            user_id,
+            req.current_password,
+            req.new_password,
+            client_ip=request.client.host if request.client else None,
+        )
+    except ThrottledError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(exc),
+            headers={"Retry-After": str(exc.retry_after)},
+        ) from exc
+    except AuthenticationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="The present password is not correct."
+        ) from exc
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @router.post(
     "/token",
     response_model=TokenResponse,
@@ -298,6 +433,7 @@ async def login(
 
     After 5 wrong passwords a login waits 2, 4, 8 ... seconds (up to 15 minutes) before the next
     attempt is judged, and answers **429** with ``Retry-After`` meanwhile, whether or not the login exists.
+    **422** for a login with control characters or text that is not valid UTF-8.
 
     A module signed in through a central tuvl IAM (``provider: tuvl``) refuses it with **403** unless its
     federation file says ``local_login: admins`` (users holding ``iam:admin`` only) or ``all``.
@@ -341,6 +477,8 @@ async def login(
             detail=str(exc),
             headers={"WWW-Authenticate": "Bearer"},
         ) from exc
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return TokenResponse(access_token=token)
 
 

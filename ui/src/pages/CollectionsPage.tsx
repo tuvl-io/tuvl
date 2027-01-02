@@ -10,8 +10,10 @@ import { useState, useRef } from 'react'
 import { TopBar } from '../components/TopBar'
 import { ColorizedYaml } from '../components/ColorizedYaml'
 import { parseYaml } from '../lib/yaml'
+import { useAdjustOnChange } from '../hooks/useAdjustOnChange'
 import { useSaveFile, useRegistryFile, useSystemEmbeddings, useVectorStatus, usePgDatasources } from '../queries'
-import type { CollectionEntry, CollectionRegistryFile } from '../types'
+import type { CollectionEntry } from '../types'
+import { collectionRegistry, registryState, withEntry } from './forms/registry'
 import { SidebarHeader } from '../components/SidebarHeader'
 import { EmptyPanel } from '../components/EmptyPanel'
 
@@ -28,16 +30,15 @@ const EMPTY_ENTRY: CollectionEntry = { name: '', description: '', embedding: '',
 // ── Main page ─────────────────────────────────────────────────────────────────
 
 export function CollectionsPage() {
-  const { data: registryData, isLoading: loading } = useRegistryFile<CollectionRegistryFile | null>(
-    'models',
-    'collections.yaml',
-  )
-  const [entries, setEntries] = useState<CollectionEntry[]>([])
+  const registry = useRegistryFile<unknown>('models', 'collections.yaml')
+  const { entries, error: readError, canSave } = registryState<CollectionEntry>(registry, 'CollectionRegistry')
+  const loading = registry.isLoading
   const [selected, setSelected] = useState<CollectionEntry | null>(null)
   const [form, setForm] = useState<CollectionEntry>(EMPTY_ENTRY)
   const [isNew, setIsNew] = useState(false)
-  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved'>('idle')
   const [toast, setToast] = useState<string | null>(null)
+  const [saveError, setSaveError] = useState<string | null>(null)
 
   const saveMutation = useSaveFile()
   const { data: vectorStatus } = useVectorStatus()
@@ -45,24 +46,15 @@ export function CollectionsPage() {
   const embeddingOptions = Object.keys(embeddingsMap ?? {})
   const { data: pgDsInfo } = usePgDatasources()
 
-  // Sync the local list from the registry query — on initial load, and again
-  // whenever a save/delete (here or elsewhere) invalidates the cache. Done
-  // during render (React's documented "adjust state when a value changes"
-  // pattern), not in an effect, so it settles in the same commit.
-  const [seenRegistryData, setSeenRegistryData] = useState(registryData)
-  const [hydrated, setHydrated] = useState(false)
-  if (registryData !== seenRegistryData) {
-    setSeenRegistryData(registryData)
-    if (registryData !== undefined) {
-      const list = registryData?.spec?.collections ?? []
-      setEntries(list)
-      if (!hydrated && list.length > 0) {
-        setSelected(list[0])
-        setForm(list[0])
-      }
-      setHydrated(true)
+  const [opened, setOpened] = useState(false)
+  useAdjustOnChange([registry.data], () => {
+    if (opened || entries.length === 0) return
+    setOpened(true)
+    if (!isNew && !selected) {
+      setSelected(entries[0])
+      setForm(entries[0])
     }
-  }
+  })
 
   function showToast(msg: string) {
     setToast(msg)
@@ -82,45 +74,40 @@ export function CollectionsPage() {
     }
   }
 
-  function buildRegistryYaml(list: CollectionEntry[]): object {
-    return {
-      kind: 'CollectionRegistry',
-      version: 'v1',
-      metadata: { name: 'collections' },
-      spec: {
-        collections: list.map((e) => {
-          const row: Record<string, unknown> = { name: e.name.trim() }
-          if (e.description?.trim()) row.description = e.description.trim()
-          if (e.embedding?.trim()) row.embedding = e.embedding.trim()
-          if (e.datasource?.trim()) row.datasource = e.datasource.trim()
-          return row
-        }),
-      },
+  /** Writes the file; false, with the reason shown, when it was not written. */
+  async function persistEntries(change: () => CollectionEntry[]): Promise<boolean> {
+    setSaveError(null)
+    if (!canSave) {
+      setSaveError('Not saved: models/collections.yaml has not been read yet')
+      return false
     }
-  }
-
-  async function persistEntries(list: CollectionEntry[]) {
     setSaveState('saving')
     try {
-      await saveMutation.mutateAsync({ kind: 'models', name: 'collections.yaml', body: buildRegistryYaml(list) })
+      await saveMutation.mutateAsync({ kind: 'models', name: 'collections.yaml', body: collectionRegistry(change()) })
       setSaveState('saved')
       setTimeout(() => setSaveState('idle'), 1500)
-    } catch {
-      setSaveState('error')
-      setTimeout(() => setSaveState('idle'), 2000)
+      return true
+    } catch (e: unknown) {
+      setSaveState('idle')
+      setSaveError(`Not saved: ${e instanceof Error ? e.message : String(e)}`)
+      return false
     }
   }
 
   function handleSelectEntry(entry: CollectionEntry) {
+    if (saveState === 'saving') return
     setSelected(entry)
     setForm({ ...entry })
     setIsNew(false)
+    setSaveError(null)
   }
 
   function handleNew() {
+    if (saveState === 'saving') return
     setIsNew(true)
     setSelected(null)
     setForm({ ...EMPTY_ENTRY })
+    setSaveError(null)
   }
 
   async function handleSave() {
@@ -132,31 +119,18 @@ export function CollectionsPage() {
     }
     if (!trimmed.name) { showToast('Name is required'); return }
 
-    let updated: CollectionEntry[]
-    if (isNew) {
-      if (entries.some((e) => e.name === trimmed.name)) {
-        showToast(`Collection '${trimmed.name}' already exists`)
-        return
-      }
-      updated = [...entries, trimmed]
-    } else {
-      updated = entries.map((e) => (e.name === selected?.name ? trimmed : e))
-    }
-
-    setEntries(updated)
+    if (!(await persistEntries(() => withEntry(entries, trimmed, isNew ? null : selected?.name ?? null)))) return
     setSelected(trimmed)
     setIsNew(false)
-    await persistEntries(updated)
     showToast('Saved')
   }
 
   async function handleDelete() {
     if (!selected) return
     const updated = entries.filter((e) => e.name !== selected.name)
-    setEntries(updated)
+    if (!(await persistEntries(() => updated))) return
     setSelected(updated[0] ?? null)
     setForm(updated[0] ?? EMPTY_ENTRY)
-    await persistEntries(updated)
     showToast(`Deleted '${selected.name}'`)
   }
 
@@ -203,12 +177,8 @@ export function CollectionsPage() {
       datasource: form.datasource?.trim() || '',
     }
     if (!trimmed.name) { setYamlValidError('metadata.name is required.'); return }
-    const updated = isNew
-      ? [...entries, trimmed]
-      : entries.map((e) => (e.name === selected?.name ? trimmed : e))
     setYamlValidError(null)
-    await persistEntries(updated)
-    setEntries(updated)
+    if (!(await persistEntries(() => withEntry(entries, trimmed, isNew ? null : selected?.name ?? null)))) return
     setSelected(trimmed)
     setIsNew(false)
     setYamlAdvanced(false)
@@ -257,6 +227,15 @@ export function CollectionsPage() {
         </div>
       )}
 
+      {readError && (
+        <div role="alert" className="shrink-0 flex items-start gap-3 px-4 py-2.5 bg-rose-950/60 border-b border-rose-800/60 text-xs text-rose-300">
+          <span className="flex-1 font-mono break-words">models/collections.yaml: {readError}</span>
+          <button onClick={() => void registry.refetch()} disabled={registry.isFetching} className="shrink-0 underline disabled:opacity-50">
+            Read again
+          </button>
+        </div>
+      )}
+
       <div className="flex flex-1 overflow-hidden">
         {/* ── Left sidebar: listing ─────────────────────────────────── */}
         <aside className="w-56 shrink-0 border-r border-slate-700 bg-slate-900 flex flex-col">
@@ -264,6 +243,8 @@ export function CollectionsPage() {
 
           {loading ? (
             <div className="px-3 py-4 text-xs text-slate-500">Loading…</div>
+          ) : entries.length === 0 && readError ? (
+            <div className="px-3 py-4 text-xs text-rose-400">The file could not be read</div>
           ) : entries.length === 0 ? (
             <div className="px-3 py-4 text-xs text-slate-500 italic">No collections defined</div>
           ) : (
@@ -290,7 +271,7 @@ export function CollectionsPage() {
 
         {/* ── Centre: form ──────────────────────────────────────────── */}
         <main className="flex-1 flex flex-col overflow-hidden">
-          {(!selected && !isNew) ? (
+          {(!selected && !isNew) ? !canSave ? null : (
             <EmptyPanel
               icon="collection"
               title="No collection selected"
@@ -384,7 +365,7 @@ export function CollectionsPage() {
                 <div className="flex gap-2 pt-2">
                   <button
                     onClick={handleSave}
-                    disabled={saveState === 'saving'}
+                    disabled={saveState === 'saving' || !canSave}
                     className="px-3 py-1.5 text-xs rounded bg-sky-700 hover:bg-sky-600 text-white disabled:opacity-50"
                   >
                     {saveState === 'saving' ? 'Saving…' : saveState === 'saved' ? '✓ Saved' : 'Save'}
@@ -392,20 +373,23 @@ export function CollectionsPage() {
                   {!isNew && selected && (
                     <button
                       onClick={handleDelete}
-                      className="px-3 py-1.5 text-xs rounded bg-red-800 hover:bg-red-700 text-red-100"
+                      disabled={saveState === 'saving' || !canSave}
+                      className="px-3 py-1.5 text-xs rounded bg-red-800 hover:bg-red-700 text-red-100 disabled:opacity-50"
                     >
                       Delete
                     </button>
                   )}
                   {isNew && (
                     <button
-                      onClick={() => { setIsNew(false); setSelected(entries[0] ?? null); setForm(entries[0] ?? EMPTY_ENTRY) }}
+                      onClick={() => { setIsNew(false); setSelected(entries[0] ?? null); setForm(entries[0] ?? EMPTY_ENTRY); setSaveError(null) }}
+                      disabled={saveState === 'saving'}
                       className="px-3 py-1.5 text-xs rounded border border-slate-600 text-slate-300 hover:bg-slate-800"
                     >
                       Cancel
                     </button>
                   )}
                 </div>
+                {saveError && !yamlAdvanced && <p role="alert" className="text-xs text-rose-400 font-mono break-words">{saveError}</p>}
 
                 {/* Usage hint */}
                 {selected && !isNew && (
@@ -456,14 +440,14 @@ export function CollectionsPage() {
                       autoComplete="off"
                     />
                     <div className="flex-shrink-0 border-t border-slate-800 px-4 py-3 flex flex-col gap-2">
-                      {(yamlParseError || yamlValidError) && (
-                        <p className="text-xs text-rose-400 font-mono break-all">{yamlParseError ?? yamlValidError}</p>
+                      {(yamlParseError || yamlValidError || saveError) && (
+                        <p className="text-xs text-rose-400 font-mono break-all">{yamlParseError ?? yamlValidError ?? saveError}</p>
                       )}
                       <div className="flex gap-2">
                         <button
                           type="button"
                           onClick={handleAdvancedSave}
-                          disabled={saveState === 'saving' || !!yamlParseError}
+                          disabled={saveState === 'saving' || !canSave || !!yamlParseError}
                           className="flex-1 px-3 py-2 rounded-lg bg-sky-600 text-sm font-semibold text-white hover:bg-sky-500 disabled:opacity-40 transition-colors"
                         >
                           {saveState === 'saving' ? 'Saving…' : 'Validate & Save'}

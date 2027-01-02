@@ -182,6 +182,15 @@ def normalize_email(email: str) -> str:
     return email.strip().lower()
 
 
+#: control characters, and lone surrogates (text that is not valid UTF-8)
+_NOT_PLAIN_TEXT = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
+
+
+def is_plain_text(value: str) -> bool:
+    """Whether *value* can name an account or an application: no control character, valid UTF-8."""
+    return _NOT_PLAIN_TEXT.search(value) is None
+
+
 def _first_line(exc: BaseException) -> str:
     """The driver's own first line (the constraint). The rest can carry the failing row, password hash included."""
     orig = getattr(exc, "orig", None) or exc
@@ -420,13 +429,46 @@ _PURGE_EVERY_SECONDS = 60
 #: address -> (start of its window, failures in it); kept per process, so a restart forgets it
 _ip_failures: dict[str, tuple[datetime.datetime, int]] = {}
 _last_purge: datetime.datetime | None = None
+#: Times one address may ask for a set-password link in ``LOGIN_IP_WINDOW_SECONDS``, whoever it asks for.
+FORGOT_IP_ASKS = 10
+#: address -> (start of its window, asks in it); per process, like the failures
+_ip_asks: dict[str, tuple[datetime.datetime, int]] = {}
 
 
 def reset_login_throttle() -> None:
     """Forget the per-address counters this process keeps."""
     global _last_purge
     _ip_failures.clear()
+    _ip_asks.clear()
     _last_purge = None
+
+
+def forgot_wait(ip: str | None) -> int:
+    """Count one ask for a set-password link from *ip*; the seconds it has to wait (0: it may ask).
+
+    The answer depends on the asking address alone, never on whom it asks for.
+    """
+    if not ip:
+        return 0
+    now = _now()
+    entry = _ip_asks.get(ip)
+    if entry is None or (now - entry[0]).total_seconds() >= LOGIN_IP_WINDOW_SECONDS:
+        if len(_ip_asks) >= _IP_TABLE_MAX:
+            for stale in [
+                a
+                for a, (s, _) in _ip_asks.items()
+                if (now - s).total_seconds() >= LOGIN_IP_WINDOW_SECONDS
+            ]:
+                del _ip_asks[stale]
+            if len(_ip_asks) >= _IP_TABLE_MAX:
+                _ip_asks.pop(next(iter(_ip_asks)))
+        _ip_asks[ip] = (now, 1)
+        return 0
+    started, asks = entry
+    if asks >= FORGOT_IP_ASKS:
+        return max(1, math.ceil(LOGIN_IP_WINDOW_SECONDS - (now - started).total_seconds()))
+    _ip_asks[ip] = (started, asks + 1)
+    return 0
 
 
 def _login_key(login_str: str) -> str:
@@ -532,8 +574,12 @@ async def _verified_user(
     login that has failed too often waits (:class:`ThrottledError`) whether or not it exists. While it
     waits even the right password is refused, and no password is checked. With *admin_only* a user
     without ``iam:admin`` fails in the same way and counts the same, so the answer does not confirm
-    their password.
+    their password. Malformed text is a :class:`ValidationError` before anything is looked up or counted.
     """
+    if not is_plain_text(login_str.strip()):
+        raise ValidationError("The login holds characters that are not allowed.")
+    if re.search(r"[\ud800-\udfff]", password):
+        raise ValidationError("The password is not valid UTF-8 text.")
     now = _now()
     key = _login_key(login_str)
     attempt = await session.get(IAMLoginAttempt, key, populate_existing=True)
@@ -941,7 +987,8 @@ async def update_user(
 ) -> tuple[IAMUser, list[str]]:
     """Update only the fields whose caller-supplied value is not :data:`UNSET`
     and not ``None`` — matching the original REST ``is not None`` semantics
-    exactly (including: an explicitly-empty string IS applied).
+    exactly (including: an explicitly-empty string IS applied). A new password ends the
+    user's sessions and every set-password link they still have.
     """
     user = await get_user_by_id(session, user_id)
     if user is None:
@@ -972,6 +1019,8 @@ async def update_user(
 
     await session.flush()
     await _keep_an_admin(session, before)
+    if password is not UNSET and password is not None:
+        await _end_links(session, user_id)
     if ends_sessions:
         await end_sessions(session, [user_id])
         await _end_sign_on(session, user_id)
@@ -1001,11 +1050,13 @@ async def issue_password_token(
     *,
     ttl_hours: int = PASSWORD_TOKEN_DEFAULT_HOURS,
     until: datetime.datetime | None = None,
+    keep_earlier: bool = False,
 ) -> tuple[str, datetime.datetime]:
     """A one-time token that lets the user set their own password; earlier unused ones stop working.
 
     Only its hash is stored, so the token cannot be read back: hand it to the user now. With *until*
-    (UTC, naive) the link ends then, whatever *ttl_hours* says.
+    (UTC, naive) the link ends then, whatever *ttl_hours* says. With *keep_earlier* the earlier links
+    stay: a link anyone can ask for by naming an address must not end one an administrator sent.
     """
     longest = datetime.timedelta(hours=PASSWORD_TOKEN_MAX_HOURS)
     if until is not None:
@@ -1018,13 +1069,14 @@ async def issue_password_token(
         raise NotFoundError("User not found.")
     if not user.is_active:
         raise ValidationError("An inactive user cannot be given a link.")
-    old = await session.exec(
-        select(IAMPasswordToken).where(
-            IAMPasswordToken.user_id == user_id, col(IAMPasswordToken.used_at).is_(None)
+    if not keep_earlier:
+        old = await session.exec(
+            select(IAMPasswordToken).where(
+                IAMPasswordToken.user_id == user_id, col(IAMPasswordToken.used_at).is_(None)
+            )
         )
-    )
-    for row in old.all():
-        await session.delete(row)
+        for row in old.all():
+            await session.delete(row)
     raw = secrets.token_urlsafe(32)
     expires = until or _now() + datetime.timedelta(hours=ttl_hours)
     session.add(IAMPasswordToken(user_id=user_id, token_hash=_digest(raw), expires_at=expires))
@@ -1044,7 +1096,8 @@ async def set_password_with_token(session: AsyncSession, raw_token: str, passwor
     row = found.first()
     if row is None or row.used_at is not None or row.expires_at < _now():
         raise invalid
-    user = await get_user_by_id(session, row.user_id)
+    # the user's row is held first, then the link: the order a password change takes them in
+    user = await session.get(IAMUser, row.user_id, populate_existing=True, with_for_update=True)
     if user is None or not user.is_active:
         raise invalid
     # claim it first: of two requests with the same token only one changes a row
@@ -1056,10 +1109,79 @@ async def set_password_with_token(session: AsyncSession, raw_token: str, passwor
     if claimed.rowcount != 1:
         raise invalid
     user.hashed_password = await aget_password_hash(password)
+    await _end_links(session, user.id)
+    # whoever holds the link owns the mailbox: the wait that wrong passwords earned this login is over
+    keys = [_login_key(login) for login in (user.email, user.phone_number) if login]
+    await session.exec(delete(IAMLoginAttempt).where(col(IAMLoginAttempt.key).in_(keys)))
     await end_sessions(session, [user.id])
     await _end_sign_on(session, user.id)
     await session.commit()
     logger.info("auth.password_token.used", user_id=str(user.id))
+
+
+async def _end_links(session: AsyncSession, user_id: uuid.UUID) -> None:
+    """A new password ends every set-password link the user still has and, on an OpenID provider, the
+    invitations a delivery could still make a link from. Before the commit of the new password."""
+    await session.exec(
+        delete(IAMPasswordToken).where(
+            col(IAMPasswordToken.user_id) == user_id, col(IAMPasswordToken.used_at).is_(None)
+        )
+    )
+    if settings.tuvl_oidc_issuer:
+        from tuvl.core.oidc.models import OIDCInvitation
+
+        now = _now()
+        await session.exec(
+            update(OIDCInvitation)
+            .where(col(OIDCInvitation.user_id) == user_id, col(OIDCInvitation.expires_at) > now)
+            .values(expires_at=now)
+        )
+
+
+async def change_own_password(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    current: str,
+    new: str,
+    *,
+    client_ip: str | None = None,
+) -> None:
+    """A signed-in person changes their password: the present one proves it is them.
+
+    A wrong present password counts like a wrong sign-in (:class:`AuthenticationError`, then
+    :class:`ThrottledError`), so a session that fell into other hands cannot be used to guess it. Every
+    session of the person ends, the calling one too, and a set-password link that is still open stops working,
+    as does an invitation a delivery has not sent yet.
+    """
+    validate_password(new)
+    user = await get_user_by_id(session, user_id)
+    if user is None or not user.is_active:
+        raise NotFoundError("User not found.")
+    if user.hashed_password is None:
+        raise ConflictError(
+            f"This account signs in through {user.federated_provider} and has no password here."
+            if user.federated_provider
+            else "This account has no password yet."
+        )
+    login_str = user.email  # before the check: a counted failure rolls back and expires `user`
+    verified = await _verified_user(
+        session, login_str=login_str, password=current, client_ip=client_ip
+    )
+    if verified.id != user_id:
+        raise AuthenticationError("Incorrect email or password.")
+    if current == new:
+        raise ValidationError("The new password must differ from the present one.")
+    proven = verified.hashed_password
+    # held from here: a password set with a link in this very moment is not replaced on the strength of the old one
+    held = await session.get(IAMUser, user_id, populate_existing=True, with_for_update=True)
+    if held is None or not held.is_active or held.hashed_password != proven:
+        raise AuthenticationError("Incorrect email or password.")
+    held.hashed_password = await aget_password_hash(new)
+    await _end_links(session, user_id)
+    await end_sessions(session, [user_id])
+    await _end_sign_on(session, user_id)
+    await session.commit()
+    logger.info("auth.password.changed", user_id=str(user_id))
 
 
 # ── Roles ──────────────────────────────────────────────────────────────────────
@@ -1384,7 +1506,7 @@ async def reset_admin(
 
     Creates the user when absent, re-enables a disabled account, and makes sure the
     ``superadmin`` role exists, is active, grants ``iam:admin`` and is held by the user. Their
-    sessions end. There is no authentication here: only code that already reaches the database
+    sessions and open set-password links end. There is no authentication here: only code that already reaches the database
     (a shell in the cluster) can call it.
     """
     email = normalize_email(email)
@@ -1407,6 +1529,8 @@ async def reset_admin(
     waiting = await session.get(IAMLoginAttempt, _login_key(email), populate_existing=True)
     if waiting is not None:
         await session.delete(waiting)
+    await session.flush()
+    await _end_links(session, user.id)
     await end_sessions(session, [user.id])
     await _end_sign_on(session, user.id)
     await session.commit()

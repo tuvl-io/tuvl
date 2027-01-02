@@ -289,6 +289,7 @@ def _serve_bundle(
     import asyncio
 
     import uvicorn
+    from uvicorn.main import STARTUP_FAILURE
 
     extra = {
         "TUVL_WORKER_CONCURRENCY": str(concurrency),
@@ -340,6 +341,9 @@ def _serve_bundle(
             asyncio.run(serve())
         finally:
             prepared.cleanup()
+        # After a failed startup ``Server.serve`` just returns; the exit code is ``uvicorn.run``'s.
+        if not server.started and not stop.received:
+            raise typer.Exit(STARTUP_FAILURE)
 
 
 class _StopSignals:

@@ -15,6 +15,7 @@ from tuvl.core.api.artifacts_router import router as artifacts_router
 from tuvl.core.api.crud_router import build_crud_routers
 from tuvl.core.api.system_router import require_dev_mode
 from tuvl.core.api.system_router import router as system_router
+from tuvl.core.auth.blacklist import SessionStoreUnavailableError
 from tuvl.core.auth.federation import admin_router as federation_admin_router
 from tuvl.core.auth.federation import router as federation_router
 from tuvl.core.auth.roles_router import roles_router
@@ -352,6 +353,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 _STARTED = time.time()
 
 
+async def _session_store_unavailable(_request: Request, exc: Exception) -> JSONResponse:
+    """A session end or a revocation that could not be recorded; a check that fails answers the same
+    from ``verify_bearer_token``."""
+    logger.error("auth.session_store.unavailable", error=str(exc))
+    return JSONResponse({"detail": "Sessions cannot be ended right now."}, status_code=503)
+
+
 def create_app(*, bundle: Any = None) -> FastAPI:
     """A new engine application from the current ``settings``.
 
@@ -377,6 +385,7 @@ def create_app(*, bundle: Any = None) -> FastAPI:
         openapi_url="/openapi.json" if docs_mode != "off" else None,
     )
     app.state.bundle = bundle
+    app.add_exception_handler(SessionStoreUnavailableError, _session_store_unavailable)
 
     if dev_mode:
         from tuvl.api.dev import router as dev_live_router

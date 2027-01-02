@@ -12,7 +12,8 @@ import { TopBar } from '../components/TopBar'
 import { ColorizedYaml } from '../components/ColorizedYaml'
 import { parseYaml } from '../lib/yaml'
 import { useSaveFile, useRegistryFile, useVectorStatus, usePgDatasources, useUpdateVectorDatasource } from '../queries'
-import type { EmbeddingEntry, EmbeddingRegistryFile } from '../types'
+import type { EmbeddingEntry } from '../types'
+import { embeddingRegistry, registryState, withEntry } from './forms/registry'
 import { SidebarHeader } from '../components/SidebarHeader'
 import { EmptyPanel } from '../components/EmptyPanel'
 
@@ -63,16 +64,15 @@ const EMPTY_ENTRY: EmbeddingEntry = {
 // ── Main page ─────────────────────────────────────────────────────────────────
 
 export function EmbeddingsPage() {
-  const { data: registryData, isLoading: loading } = useRegistryFile<EmbeddingRegistryFile | null>(
-    'models',
-    'embeddings.yaml',
-  )
-  const [entries, setEntries] = useState<EmbeddingEntry[]>([])
+  const registry = useRegistryFile<unknown>('models', 'embeddings.yaml')
+  const { entries, error: readError, canSave } = registryState<EmbeddingEntry>(registry, 'EmbeddingRegistry')
+  const loading = registry.isLoading
   const [selected, setSelected] = useState<EmbeddingEntry | null>(null)
   const [form, setForm] = useState<EmbeddingEntry>(EMPTY_ENTRY)
   const [isNew, setIsNew] = useState(false)
-  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved'>('idle')
   const [toast, setToast] = useState<string | null>(null)
+  const [saveError, setSaveError] = useState<string | null>(null)
 
   const saveMutation = useSaveFile()
   const { data: vectorStatus } = useVectorStatus()
@@ -87,24 +87,15 @@ export function EmbeddingsPage() {
     if (currentVectorDs && !selectedVectorDs) setSelectedVectorDs(currentVectorDs)
   })
 
-  // Sync the local list from the registry query — on initial load, and again
-  // whenever a save/delete (here or elsewhere) invalidates the cache. Done
-  // during render (React's documented "adjust state when a value changes"
-  // pattern), not in an effect, so it settles in the same commit.
-  const [seenRegistryData, setSeenRegistryData] = useState(registryData)
-  const [hydrated, setHydrated] = useState(false)
-  if (registryData !== seenRegistryData) {
-    setSeenRegistryData(registryData)
-    if (registryData !== undefined) {
-      const list = registryData?.spec?.embeddings ?? []
-      setEntries(list)
-      if (!hydrated && list.length > 0) {
-        setSelected(list[0])
-        setForm(list[0])
-      }
-      setHydrated(true)
+  const [opened, setOpened] = useState(false)
+  useAdjustOnChange([registry.data], () => {
+    if (opened || entries.length === 0) return
+    setOpened(true)
+    if (!isNew && !selected) {
+      setSelected(entries[0])
+      setForm(entries[0])
     }
-  }
+  })
 
   function showToast(msg: string) {
     setToast(msg)
@@ -117,7 +108,7 @@ export function EmbeddingsPage() {
       version: 'v1',
       metadata: { name: entry.name || 'new-embedding' },
       spec: {
-        provider: entry.provider,
+        ...(entry.provider ? { provider: entry.provider } : {}),
         model: entry.model,
         dimensions: entry.dimensions,
         ...(entry.api_base ? { api_base: entry.api_base } : {}),
@@ -126,78 +117,59 @@ export function EmbeddingsPage() {
     }
   }
 
-  function buildRegistryYaml(list: EmbeddingEntry[]): object {
-    return {
-      kind: 'EmbeddingRegistry',
-      version: 'v1',
-      metadata: { name: 'embeddings' },
-      spec: {
-        embeddings: list.map((e) => ({
-          name: e.name.trim(),
-          provider: e.provider.trim(),
-          model: e.model.trim(),
-          dimensions: Number(e.dimensions) || 1536,
-          ...(e.api_base?.trim() ? { api_base: e.api_base.trim() } : {}),
-          ...(e.api_key?.trim() ? { api_key: e.api_key.trim() } : {}),
-        })),
-      },
+  /** Writes the file; false, with the reason shown, when it was not written. */
+  async function persistEntries(change: () => EmbeddingEntry[]): Promise<boolean> {
+    setSaveError(null)
+    if (!canSave) {
+      setSaveError('Not saved: models/embeddings.yaml has not been read yet')
+      return false
     }
-  }
-
-  async function persistEntries(list: EmbeddingEntry[]) {
     setSaveState('saving')
     try {
-      await saveMutation.mutateAsync({ kind: 'models', name: 'embeddings.yaml', body: buildRegistryYaml(list) })
+      await saveMutation.mutateAsync({ kind: 'models', name: 'embeddings.yaml', body: embeddingRegistry(change()) })
       setSaveState('saved')
       setTimeout(() => setSaveState('idle'), 1500)
-    } catch {
-      setSaveState('error')
-      setTimeout(() => setSaveState('idle'), 2000)
+      return true
+    } catch (e: unknown) {
+      setSaveState('idle')
+      setSaveError(`Not saved: ${e instanceof Error ? e.message : String(e)}`)
+      return false
     }
   }
 
   function handleSelectEntry(entry: EmbeddingEntry) {
+    if (saveState === 'saving') return
     setSelected(entry)
     setForm({ ...entry })
     setIsNew(false)
+    setSaveError(null)
   }
 
   function handleNew() {
+    if (saveState === 'saving') return
     setIsNew(true)
     setSelected(null)
     setForm({ ...EMPTY_ENTRY })
+    setSaveError(null)
   }
 
   async function handleSave() {
-    const trimmed = { ...form, name: form.name.trim(), model: form.model.trim(), provider: form.provider.trim() }
+    const trimmed = { ...form, name: form.name.trim(), model: form.model.trim(), provider: form.provider?.trim() || undefined }
     if (!trimmed.name) { showToast('Name is required'); return }
     if (!trimmed.model) { showToast('Model string is required'); return }
 
-    let updated: EmbeddingEntry[]
-    if (isNew) {
-      if (entries.some((e) => e.name === trimmed.name)) {
-        showToast(`Embedding '${trimmed.name}' already exists`)
-        return
-      }
-      updated = [...entries, trimmed]
-    } else {
-      updated = entries.map((e) => (e.name === selected?.name ? trimmed : e))
-    }
-
-    setEntries(updated)
+    if (!(await persistEntries(() => withEntry(entries, trimmed, isNew ? null : selected?.name ?? null)))) return
     setSelected(trimmed)
     setIsNew(false)
-    await persistEntries(updated)
     showToast('Saved')
   }
 
   async function handleDelete() {
     if (!selected) return
     const updated = entries.filter((e) => e.name !== selected.name)
-    setEntries(updated)
+    if (!(await persistEntries(() => updated))) return
     setSelected(updated[0] ?? null)
     setForm(updated[0] ?? EMPTY_ENTRY)
-    await persistEntries(updated)
     showToast(`Deleted '${selected.name}'`)
   }
 
@@ -248,15 +220,11 @@ export function EmbeddingsPage() {
 
   async function handleAdvancedSave() {
     if (yamlParseError) { setYamlValidError('Fix YAML syntax errors before saving.'); return }
-    const trimmed = { ...form, name: form.name.trim(), model: form.model.trim(), provider: form.provider.trim() }
+    const trimmed = { ...form, name: form.name.trim(), model: form.model.trim(), provider: form.provider?.trim() || undefined }
     if (!trimmed.name) { setYamlValidError('metadata.name is required.'); return }
     if (!trimmed.model) { setYamlValidError('spec.model is required.'); return }
-    const updated = isNew
-      ? [...entries, trimmed]
-      : entries.map((e) => (e.name === selected?.name ? trimmed : e))
     setYamlValidError(null)
-    await persistEntries(updated)
-    setEntries(updated)
+    if (!(await persistEntries(() => withEntry(entries, trimmed, isNew ? null : selected?.name ?? null)))) return
     setSelected(trimmed)
     setIsNew(false)
     setYamlAdvanced(false)
@@ -337,6 +305,15 @@ export function EmbeddingsPage() {
         </div>
       )}
 
+      {readError && (
+        <div role="alert" className="shrink-0 flex items-start gap-3 px-4 py-2.5 bg-rose-950/60 border-b border-rose-800/60 text-xs text-rose-300">
+          <span className="flex-1 font-mono break-words">models/embeddings.yaml: {readError}</span>
+          <button onClick={() => void registry.refetch()} disabled={registry.isFetching} className="shrink-0 underline disabled:opacity-50">
+            Read again
+          </button>
+        </div>
+      )}
+
       <div className="flex flex-1 overflow-hidden">
         {/* ── Left sidebar: listing ─────────────────────────────────────── */}
         <aside className="w-56 shrink-0 border-r border-slate-700 bg-slate-900 flex flex-col">
@@ -344,6 +321,8 @@ export function EmbeddingsPage() {
 
           {loading ? (
             <div className="px-3 py-4 text-xs text-slate-500">Loading…</div>
+          ) : entries.length === 0 && readError ? (
+            <div className="px-3 py-4 text-xs text-rose-400">The file could not be read</div>
           ) : entries.length === 0 ? (
             <div className="px-3 py-4 text-xs text-slate-500 italic">No embeddings defined</div>
           ) : (
@@ -368,7 +347,7 @@ export function EmbeddingsPage() {
 
         {/* ── Centre: form ──────────────────────────────────────────────── */}
         <main className="flex-1 flex flex-col overflow-hidden">
-          {(!selected && !isNew) ? (
+          {(!selected && !isNew) ? !canSave ? null : (
             <EmptyPanel
               icon="embedding"
               title="No embedding selected"
@@ -423,7 +402,7 @@ export function EmbeddingsPage() {
                   <label className={labelCls}>Provider</label>
                   <input
                     className={inputCls}
-                    value={form.provider}
+                    value={form.provider ?? ''}
                     onChange={(e) => setForm((f) => ({ ...f, provider: e.target.value }))}
                     placeholder="openai"
                   />
@@ -484,7 +463,7 @@ export function EmbeddingsPage() {
                 <div className="flex gap-2 pt-2">
                   <button
                     onClick={handleSave}
-                    disabled={saveState === 'saving'}
+                    disabled={saveState === 'saving' || !canSave}
                     className="px-3 py-1.5 text-xs rounded bg-sky-700 hover:bg-sky-600 text-white disabled:opacity-50"
                   >
                     {saveState === 'saving' ? 'Saving…' : saveState === 'saved' ? '✓ Saved' : 'Save'}
@@ -492,20 +471,23 @@ export function EmbeddingsPage() {
                   {!isNew && selected && (
                     <button
                       onClick={handleDelete}
-                      className="px-3 py-1.5 text-xs rounded bg-red-800 hover:bg-red-700 text-red-100"
+                      disabled={saveState === 'saving' || !canSave}
+                      className="px-3 py-1.5 text-xs rounded bg-red-800 hover:bg-red-700 text-red-100 disabled:opacity-50"
                     >
                       Delete
                     </button>
                   )}
                   {isNew && (
                     <button
-                      onClick={() => { setIsNew(false); setSelected(entries[0] ?? null); setForm(entries[0] ?? EMPTY_ENTRY) }}
+                      onClick={() => { setIsNew(false); setSelected(entries[0] ?? null); setForm(entries[0] ?? EMPTY_ENTRY); setSaveError(null) }}
+                      disabled={saveState === 'saving'}
                       className="px-3 py-1.5 text-xs rounded border border-slate-600 text-slate-300 hover:bg-slate-800"
                     >
                       Cancel
                     </button>
                   )}
                 </div>
+                {saveError && !yamlAdvanced && <p role="alert" className="text-xs text-rose-400 font-mono break-words">{saveError}</p>}
               </div>
 
               {/* YAML panel */}
@@ -534,14 +516,14 @@ export function EmbeddingsPage() {
                       autoComplete="off"
                     />
                     <div className="flex-shrink-0 border-t border-slate-800 px-4 py-3 flex flex-col gap-2">
-                      {(yamlParseError || yamlValidError) && (
-                        <p className="text-xs text-rose-400 font-mono break-all">{yamlParseError ?? yamlValidError}</p>
+                      {(yamlParseError || yamlValidError || saveError) && (
+                        <p className="text-xs text-rose-400 font-mono break-all">{yamlParseError ?? yamlValidError ?? saveError}</p>
                       )}
                       <div className="flex gap-2">
                         <button
                           type="button"
                           onClick={handleAdvancedSave}
-                          disabled={saveState === 'saving' || !!yamlParseError}
+                          disabled={saveState === 'saving' || !canSave || !!yamlParseError}
                           className="flex-1 px-3 py-2 rounded-lg bg-sky-600 text-sm font-semibold text-white hover:bg-sky-500 disabled:opacity-40 transition-colors"
                         >
                           {saveState === 'saving' ? 'Saving…' : 'Validate & Save'}
