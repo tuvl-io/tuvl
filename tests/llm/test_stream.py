@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
@@ -160,6 +161,54 @@ async def test_comments_and_multiline_data_are_handled(http: Http) -> None:  # n
     serve(http, lambda r: httpx.Response(200, content=text.encode()))
     deltas, done = await collect(model="openai/gpt-4o")
     assert deltas == ["ok"] and done.choices[0].message.content == "ok"
+
+
+SEPARATORS = "one\u2028two\u2029three\x85four"
+
+
+@pytest.mark.parametrize("model", ["openai/gpt-4o", "anthropic/claude-sonnet-4-5"])
+async def test_line_separators_inside_the_text_are_kept(http: Http, model: str) -> None:  # noqa: F811
+    if model.startswith("openai"):
+        events = [chunk({"content": SEPARATORS}), chunk({}, "stop"), "[DONE]"]
+    else:
+        events = [
+            {"type": "message_start", "message": {"model": "m", "usage": {"input_tokens": 1}}},
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "text"}},
+            {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "text_delta", "text": SEPARATORS},
+            },
+            {"type": "message_delta", "delta": {"stop_reason": "end_turn"}},
+            {"type": "message_stop"},
+        ]
+    raw = [e if isinstance(e, str) else json.dumps(e, ensure_ascii=False) for e in events]
+    serve(http, lambda r: sse(*raw))
+    deltas, done = await collect(model=model)
+    assert deltas == [SEPARATORS] and done.choices[0].message.content == SEPARATORS
+
+
+@pytest.mark.parametrize("end", ["\n", "\r", "\r\n"])
+@pytest.mark.parametrize("size", [1, 2, 7, 10_000])
+async def test_lines_end_at_cr_lf_or_both_wherever_the_chunks_are_cut(end: str, size: int) -> None:
+    text = end.join(
+        [": hello", "", "event: a", "data: x\u2028y", "data:", "", "data: [DONE]", "", ""]
+    )
+    raw = text.encode()
+
+    async def pieces() -> AsyncIterator[bytes]:
+        for i in range(0, len(raw), size):
+            yield raw[i : i + size]
+
+    events = [e async for e in llm._sse(httpx.Response(200, content=pieces()))]
+    assert events == [("a", "x\u2028y\n"), ("", "[DONE]")]
+
+
+async def test_data_that_is_not_json_is_passed_over(http: Http) -> None:  # noqa: F811
+    events = ["", "ping", chunk({"content": "ok"}), " ", chunk({}, "stop"), "[DONE]"]
+    serve(http, lambda r: sse(*events))
+    deltas, _ = await collect(model="openai/gpt-4o")
+    assert deltas == ["ok"]
 
 
 async def test_a_server_that_rejects_stream_options_is_asked_again_without_them(http: Http) -> None:  # noqa: F811
